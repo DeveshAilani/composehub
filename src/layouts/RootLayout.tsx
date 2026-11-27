@@ -6,6 +6,7 @@ import { MobileHeader } from '../components/MobileHeader'
 import { Sidebar } from '../components/Sidebar'
 import { SearchModal } from '../components/SearchModal'
 import { BottomTabBar } from '../components/BottomTabBar'
+import { AuthorLink } from '../components/AuthorLink'
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
@@ -17,7 +18,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   }, [pathname])
 
   return (
-    <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-fg)]">
+    <div className="min-h-screen flex flex-col bg-[var(--color-bg)] text-[var(--color-fg)]">
       <a href="#main-content" className="skip-link">
         Skip to main content
       </a>
@@ -35,11 +36,21 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 
       <main
         id="main-content"
-        className="pt-[var(--header-height)] pb-20 lg:pb-12 lg:pl-[var(--sidebar-width)] min-h-screen"
+        className="flex-1 pt-[var(--header-height)] pb-10 lg:pb-12 lg:pl-[var(--sidebar-width)]"
         role="main"
       >
         {children}
       </main>
+
+      <footer className="lg:pl-[var(--sidebar-width)] pb-20 lg:pb-6">
+        <div className="max-w-5xl mx-auto px-4 sm:px-8 pt-6 border-t border-[var(--color-border)] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs sm:text-sm text-[var(--color-fg-muted)]">
+          <span>ComposeHub — Android Jetpack Compose Knowledge Base</span>
+          <div className="flex items-center gap-2">
+            <span className="text-[var(--color-fg-subtle)]">Created by</span>
+            <AuthorLink variant="footer" />
+          </div>
+        </div>
+      </footer>
 
       <BottomTabBar />
     </div>

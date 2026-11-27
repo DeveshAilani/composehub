@@ -6,6 +6,7 @@ import { formatTitle, getModuleLabel } from '../utils/content'
 import { useProgress } from '../contexts/ProgressContext'
 import { useLayout } from '../contexts/LayoutContext'
 import { DrawerOverlay } from './DrawerOverlay'
+import { AuthorLink } from './AuthorLink'
 
 interface SidebarProps {
   modules: Module[]
@@ -272,16 +273,19 @@ export function Sidebar({ modules }: SidebarProps) {
           )}
         </nav>
 
-        {/* Footer stats */}
-        <div className="px-4 py-3 border-t border-[var(--color-border)] flex items-center justify-between text-xs text-[var(--color-fg-subtle)]">
-          <span className="flex items-center gap-1.5">
-            <BookOpen size={13} />
-            {totalTopics} lessons
-          </span>
-          <span className="flex items-center gap-1.5">
-            <Clock size={13} />
-            {totalMinutes} min
-          </span>
+        {/* Footer stats & author */}
+        <div className="px-3.5 py-3 border-t border-[var(--color-border)] space-y-2.5">
+          <div className="px-0.5 flex items-center justify-between text-xs text-[var(--color-fg-subtle)]">
+            <span className="flex items-center gap-1.5">
+              <BookOpen size={13} />
+              {totalTopics} lessons
+            </span>
+            <span className="flex items-center gap-1.5">
+              <Clock size={13} />
+              {totalMinutes} min
+            </span>
+          </div>
+          <AuthorLink variant="compact" />
         </div>
       </aside>
     </>
