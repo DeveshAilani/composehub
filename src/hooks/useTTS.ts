@@ -227,21 +227,22 @@ export function useTTS() {
 
       // Primary Neural Engine: Kokoro-82M running locally in Web Worker
       const kokoroVoiceKey = selectedVoice?.voiceKey || 'af_heart'
-      setState((prev) => ({ ...prev, loading: true, error: null }))
+      const isCached = ttsService.hasCached(chunk.text, kokoroVoiceKey, 1)
+      if (!isCached) {
+        setState((prev) => ({ ...prev, loading: true, error: null }))
+      }
 
       try {
         // Synthesize at 1.0x and control playbackRate on Audio element for instant speed changes & cache hits
         const audioUrl = await ttsService.synthesizeKokoro(chunk.text, kokoroVoiceKey, 1)
         if (sessionRef.current !== sessionId) return
 
-        // Pre-fetch next 2 chunks in background while current chunk plays
-        const nextChunk = chunks[index + 1]
-        if (nextChunk) {
-          ttsService.prefetchKokoro(nextChunk.text, kokoroVoiceKey, 1)
-        }
-        const secondNextChunk = chunks[index + 2]
-        if (secondNextChunk) {
-          ttsService.prefetchKokoro(secondNextChunk.text, kokoroVoiceKey, 1)
+        // Rolling 4-chunk lookahead buffer so playback never stalls on long lessons
+        for (let offset = 1; offset <= 4; offset++) {
+          const upcoming = chunks[index + offset]
+          if (upcoming) {
+            ttsService.prefetchKokoro(upcoming.text, kokoroVoiceKey, 1)
+          }
         }
 
         const audio = new Audio(audioUrl)
@@ -437,11 +438,8 @@ export function useTTS() {
 
     ttsService.warmUp()
     const chunks = extractNarrationChunks(target)
-    if (chunks[0]) {
-      ttsService.prefetchKokoro(chunks[0].text, selectedVoice.voiceKey, 1)
-    }
-    if (chunks[1]) {
-      ttsService.prefetchKokoro(chunks[1].text, selectedVoice.voiceKey, 1)
+    for (let i = 0; i < 3 && i < chunks.length; i++) {
+      ttsService.prefetchKokoro(chunks[i].text, selectedVoice.voiceKey, 1)
     }
   }, [])
 

@@ -112,3 +112,23 @@ Use this file to persist context across tasks. Always read this before making up
 - **Included Changes**:
   - `package.json`, `package-lock.json`, `src/workers/ttsWorker.ts`, `src/services/ttsService.ts`, `src/utils/ttsTextProcessor.ts`, `src/hooks/useTTS.ts`, `src/pages/TopicPage.tsx`, `.agents/memory/MEMORY.md`.
 - **Pending**: None.
+
+## 2026-11-27 — Seamless Rolling-Buffer TTS Streaming
+- **Goal**: Make long-topic listening non-stop and flicker-free by keeping background synthesis ahead of playback.
+- **Changes**:
+  - `src/services/ttsService.ts` — Added `hasCached()` check and increased LRU audio cache capacity to `250` chunks.
+  - `src/utils/ttsTextProcessor.ts` — Tuned chunk lengths (`120` chars for first 2 chunks, `165` chars thereafter) so each chunk synthesizes quickly while playing smoothly.
+  - `src/hooks/useTTS.ts` — Skips `loading: true` UI flicker on cache hits, pre-warms the first `3` chunks on lesson load, and maintains a rolling **4-chunk lookahead prefetch buffer** during playback.
+- **Pending**: None.
+
+## 2026-11-27 — Update Build & Run Rule and Stop Old Dev Server
+- **Goal**: Stop the running `npm run dev` background task (`task-66`) and update `GEMINI.md` so every code-change task ends with build & run.
+- **Files Modified**:
+  - `GEMINI.md` — Updated Section 2 to "Always Build & Run at the End".
+- **Pending**: None.
+
+## 2026-11-27 — Commit & Push Rolling-Buffer TTS & Updated Rules
+- **Goal**: Create a new commit with rolling-buffer TTS streaming and updated `GEMINI.md` build-and-run rule, and push to `origin/main`.
+- **Included Changes**:
+  - `GEMINI.md`, `.agents/memory/MEMORY.md`, `src/hooks/useTTS.ts`, `src/services/ttsService.ts`, `src/utils/ttsTextProcessor.ts`.
+- **Pending**: None.
