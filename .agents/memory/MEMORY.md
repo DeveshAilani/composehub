@@ -232,3 +232,20 @@ Use this file to persist context across tasks. Always read this before making up
 - **Included Changes**:
   - `src/contexts/ThemeContext.tsx`, `src/index.css`, `src/components/MobileHeader.tsx`, `.agents/memory/MEMORY.md`.
 - **Pending**: None.
+
+## 2026-11-27 — Enforce Teacher Female Default Voice & App-Wide Kernel Pre-Warming
+- **Goal**: Always default to `Heart · Teacher Female (Neural)` (`kokoro:af_heart`) and start model/audio preparation immediately in the background before the user clicks Listen.
+- **Changes**:
+  - `src/services/ttsService.ts` — Forced `getDefaultVoiceId()` to return `'kokoro:af_heart'`.
+  - `src/hooks/useTTS.ts` — Removed `voiceschanged` override that switched away from `'kokoro:af_heart'`.
+  - `src/layouts/RootLayout.tsx` — Added app-wide `ttsService.warmUp()` 800ms after mount so Kokoro loads while browsing any page.
+  - `src/workers/ttsWorker.ts` — Added silent 1-word ONNX WASM kernel warmup during `init` so the first real sentence synthesizes without cold-start delay.
+  - `src/utils/ttsTextProcessor.ts` — Tuned chunk 0 to `120` chars (instant start) and subsequent chunks to `420` chars (~25–30s of speech per chunk) for non-stop playback margin.
+  - `src/pages/TopicPage.tsx` — Triggered `warmUp(contentRef)` immediately (`0ms` delay) when a lesson mounts.
+- **Pending**: None.
+
+## 2026-11-27 — Commit & Push Default Teacher Voice & App-Wide Pre-Warming
+- **Goal**: Create a new commit with Teacher Female default voice and app-wide TTS kernel/topic pre-warming, and push to `origin/main`.
+- **Included Changes**:
+  - `src/services/ttsService.ts`, `src/hooks/useTTS.ts`, `src/layouts/RootLayout.tsx`, `src/workers/ttsWorker.ts`, `src/utils/ttsTextProcessor.ts`, `src/pages/TopicPage.tsx`, `.agents/memory/MEMORY.md`.
+- **Pending**: None.

@@ -164,9 +164,9 @@ export function extractNarrationChunks(container: HTMLElement): NarrationChunk[]
     const normalized = normalizeTextForSpeech(rawText, isHeading)
     if (!normalized) continue
 
-    // Keep the very first chunk short for fast startup, and subsequent chunks
-    // ~320 chars (~18-22s of speech) so background synthesis stays well ahead
-    const maxLen = chunkCounter === 0 ? 140 : 320
+    // Keep chunk 0 short (120 chars) for instant playback start, and subsequent chunks
+    // ~420 chars (~25-30s of speech) so background synthesis stays far ahead of playback
+    const maxLen = chunkCounter === 0 ? 120 : 420
     const parts = splitIntoSentences(normalized, maxLen)
     parts.forEach((part, idx) => {
       const isLastPart = idx === parts.length - 1

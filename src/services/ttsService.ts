@@ -152,8 +152,6 @@ export function getAvailableVoiceOptions(): VoiceOption[] {
 }
 
 export function getDefaultVoiceId(): string {
-  const neerja = findNeerjaSystemVoice()
-  if (neerja) return 'system:neerja'
   return 'kokoro:af_heart'
 }
 
