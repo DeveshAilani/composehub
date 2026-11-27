@@ -10,12 +10,24 @@ import { AuthorLink } from '../components/AuthorLink'
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
-  const { toggleSidebar, openSearch, closeSearch, searchOpen, toggleToc, hasToc } = useLayout()
+  const {
+    toggleSidebar,
+    openSearch,
+    closeSearch,
+    searchOpen,
+    toggleToc,
+    hasToc,
+    focusMode,
+    exitFocusMode,
+  } = useLayout()
   const modules = useMemo(() => getOrderedModules(), [])
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' })
-  }, [pathname])
+    if (!pathname.startsWith('/topics/')) {
+      exitFocusMode()
+    }
+  }, [pathname, exitFocusMode])
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--color-bg)] text-[var(--color-fg)]">
@@ -23,26 +35,32 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         Skip to main content
       </a>
 
-      <MobileHeader
-        onOpenMenu={toggleSidebar}
-        onOpenSearch={openSearch}
-        onOpenToc={toggleToc}
-        showTocButton={hasToc}
-      />
+      {!focusMode && (
+        <MobileHeader
+          onOpenMenu={toggleSidebar}
+          onOpenSearch={openSearch}
+          onOpenToc={toggleToc}
+          showTocButton={hasToc}
+        />
+      )}
 
-      <Sidebar modules={modules} />
+      {!focusMode && <Sidebar modules={modules} />}
 
       <SearchModal open={searchOpen} onClose={closeSearch} modules={modules} />
 
       <main
         id="main-content"
-        className="flex-1 pt-[var(--header-height)] pb-10 lg:pb-12 lg:pl-[var(--sidebar-width)]"
+        className={`flex-1 pb-10 lg:pb-12 ${
+          focusMode
+            ? 'pt-6'
+            : 'pt-[var(--header-height)] lg:pl-[var(--sidebar-width)]'
+        }`}
         role="main"
       >
         {children}
       </main>
 
-      <footer className="lg:pl-[var(--sidebar-width)] pb-20 lg:pb-6">
+      <footer className={`${focusMode ? '' : 'lg:pl-[var(--sidebar-width)]'} pb-20 lg:pb-6`}>
         <div className="max-w-5xl mx-auto px-4 sm:px-8 pt-6 border-t border-[var(--color-border)] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs sm:text-sm text-[var(--color-fg-muted)]">
           <span>ComposeHub — Android Jetpack Compose Knowledge Base</span>
           <div className="flex items-center gap-2">
@@ -52,7 +70,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         </div>
       </footer>
 
-      <BottomTabBar />
+      {!focusMode && <BottomTabBar />}
     </div>
   )
 }
