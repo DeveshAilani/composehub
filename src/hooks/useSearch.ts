@@ -4,7 +4,7 @@ import type { Module, SearchResult } from '../utils/content'
 import { formatTitle, getModuleLabel } from '../utils/content'
 import { getSearchIndex, searchIndex } from '../utils/search'
 
-export function useSearch(modules: Module[]) {
+export function useSearch(modules: Module[], onNavigate?: () => void) {
   const navigate = useNavigate()
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<SearchResult[]>([])
@@ -52,8 +52,9 @@ export function useSearch(modules: Module[]) {
       setOpen(false)
       setQuery('')
       setResults([])
+      onNavigate?.()
     },
-    [navigate]
+    [navigate, onNavigate]
   )
 
   const handleKeyDown = useCallback(

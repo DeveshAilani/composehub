@@ -91,11 +91,19 @@ export default function TopicPage() {
     return allModules.findIndex((m) => m.slug === meta.module) + 1
   }, [allModules, meta])
 
-  // Scroll to top & stop TTS when changing topic
+  // Scroll to top, update page title & stop TTS when changing topic
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' })
     stop()
-  }, [slug, stop])
+    if (meta?.title) {
+      document.title = `${formatTitle(meta.title)} — ComposeHub`
+    } else if (slug) {
+      document.title = `${formatTitle(slug)} — ComposeHub`
+    }
+    return () => {
+      document.title = 'ComposeHub — Android Jetpack Compose Tutorial'
+    }
+  }, [slug, meta, stop])
 
   // Extract headings for Table of Contents
   useEffect(() => {
@@ -206,9 +214,6 @@ export default function TopicPage() {
               <div className="flex items-center gap-2.5 flex-wrap">
                 {meta && (
                   <>
-                    <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-[var(--color-accent-light)] text-[var(--color-accent)] border border-[var(--color-accent-ring)]">
-                      {getModuleLabel(meta.module)}
-                    </span>
                     <span
                       className="px-2.5 py-1 rounded-full text-xs font-medium"
                       style={{

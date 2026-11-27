@@ -145,9 +145,8 @@ Only Composition is re-run on state change. Layout/Draw run every frame but are 
 - Hoist state, avoid side effects in composition
 - `remember` stores in slot table; survives recomposition if group reused
 
-<Callout type="exercise" title="Hands-On Exercise">
+## Try It Yourself
 Write a stateless `StockBadge(inStock: Boolean)` composable that renders `"In Stock"` in green when `true` and `"Out of Stock"` in red when `false`, without mutating any external View objects.
-</Callout>
 
 <QuickCheck
   question="What are the three sequential phases Jetpack Compose runs to render a frame?"

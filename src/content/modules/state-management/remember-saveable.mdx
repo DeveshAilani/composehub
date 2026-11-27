@@ -149,9 +149,8 @@ fun <T> rememberSaveable(
 - UI state (scroll, input) → `rememberSaveable`. Business data → ViewModel.
 - `Bundle` size limit ~1MB — store IDs, not objects
 
-<Callout type="exercise" title="Hands-On Exercise">
+## Try It Yourself
 Implement a `listSaver` for a custom `RangeFilter(val minPrice: Int, val maxPrice: Int)` class and use it with `rememberSaveable(stateSaver = RangeFilterSaver)` so a user's price slider survives screen rotation.
-</Callout>
 
 <QuickCheck
   question="Which state survives BOTH configuration changes AND OS process death?"

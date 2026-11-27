@@ -13,7 +13,7 @@ interface SearchModalProps {
 export function SearchModal({ open, onClose, modules }: SearchModalProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   const { query, performSearch, results, selectedIndex, selectResult, handleKeyDown, setOpen } =
-    useSearch(modules)
+    useSearch(modules, onClose)
 
   useEffect(() => {
     if (open) {
@@ -91,12 +91,17 @@ export function SearchModal({ open, onClose, modules }: SearchModalProps) {
                       role="option"
                       aria-selected={index === selectedIndex}
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="text-sm font-medium truncate">
                           {formatTitle(result.title)}
                         </div>
-                        <div className="text-xs text-[var(--color-fg-muted)] mt-0.5 truncate">
-                          {getModuleLabel(result.module)}
+                        <div className="flex items-center gap-2 text-xs text-[var(--color-fg-muted)] mt-0.5 truncate">
+                          <span>{getModuleLabel(result.module)}</span>
+                          {result.tags.length > 0 && (
+                            <span className="hidden sm:inline font-mono text-[11px] text-[var(--color-fg-subtle)] truncate">
+                              · {result.tags.slice(0, 3).join(', ')}
+                            </span>
+                          )}
                         </div>
                       </div>
                       <ArrowRight size={15} className="flex-shrink-0 opacity-60" />

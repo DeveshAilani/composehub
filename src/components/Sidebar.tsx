@@ -80,7 +80,8 @@ export function Sidebar({ modules }: SidebarProps) {
         const matchingTopics = m.topics.filter(
           (t) =>
             formatTitle(t.title).toLowerCase().includes(normalizedFilter) ||
-            t.slug.toLowerCase().includes(normalizedFilter)
+            t.slug.toLowerCase().includes(normalizedFilter) ||
+            t.tags.some((tag) => tag.toLowerCase().includes(normalizedFilter))
         )
         if (modMatches) return m
         if (matchingTopics.length > 0) return { ...m, topics: matchingTopics }

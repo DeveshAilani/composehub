@@ -104,18 +104,16 @@ class UserPreferencesRepository @Inject constructor(
 ```
 
 <Callout type="lenskart">
-When a shopper taps the heart icon on a frame on the Home screen and immediately opens the Wishlist tab—or kills the app and reopens it offline—Room's `observeWishlist(): Flow` emits the updated list instantaneously across every screen subscribed to it.
+When a shopper taps the heart icon on a frame on the Home screen and immediately opens the Wishlist tab—or kills the app and reopens it offline—Room's `observeWishlist(): Flow` emits the updated list instantaneously across every subscribed screen.
 </Callout>
 
-<Callout type="mistake" title="Common Persistence Pitfalls">
-- **Reading `SharedPreferences` inside a `@Composable`**: Performs synchronous disk I/O on the main thread during composition and causes frame drops (StrictMode violations). Use `DataStore` + `ViewModel` `StateFlow`.
-- **Returning `List<T>` instead of `Flow<List<T>>` from Room DAO**: Forces manual re-querying after every insert/delete. Returning `Flow` makes UI updates automatic!
+## Common Persistence Mistakes
+- **Reading `SharedPreferences` inside a `@Composable`**: Performs synchronous disk I/O on the main thread during composition and causes frame drops. Use `DataStore` + `ViewModel` `StateFlow`.
+- **Returning `List<T>` instead of `Flow<List<T>>` from Room DAO**: Forces manual re-querying after every write. Returning `Flow` makes UI updates automatic.
 - **Using `.allowMainThreadQueries()` in Room**: Blocks the UI thread and freezes Compose animations. Always use `suspend` or `Flow`.
-</Callout>
 
-<Callout type="exercise" title="Hands-On Exercise">
-Add a `suspend fun upsertAndSync(frames: List<FrameEntity>)` method using `@Transaction` in a Room DAO that clears stale cached catalog frames and inserts the fresh API batch atomically so Compose never sees a blank intermediate frame!
-</Callout>
+## Try It Yourself
+Add a `suspend fun upsertAndSync(frames: List<FrameEntity>)` method using `@Transaction` in a Room DAO that clears stale cached catalog frames and inserts the fresh API batch atomically so Compose never renders a blank intermediate frame.
 
 <QuickCheck
   question="Why should Room DAOs wrap delete + insert operations in @Transaction when refreshing cached catalog data?"
@@ -149,9 +147,8 @@ A: Keeps the Room query active for 5 seconds after the last UI collector stops (
 **Q: A user opens the app in an elevator with no internet. You want to show cached eyeglasses immediately, refresh silently when online, and show a subtle banner if refresh fails. How do you design it?**
 A: Repository exposes `dao.observeCatalog(): Flow<List<Product>>` as the single source of truth for the list, plus a `suspend fun refreshCatalog(): Result<Unit>` that fetches Retrofit and upserts into Room inside `@Transaction`. ViewModel combines the Room `StateFlow` with a lightweight `isRefreshing` / `syncError` flag.
 
-<Callout type="takeaway" title="Quick Revision">
+## Quick Revision
 - **Room** = structured relational data; **DataStore** = small key-value preferences
 - Observe Room with `Flow<List<T>>` + `stateIn(WhileSubscribed(5000))` + `collectAsStateWithLifecycle()`
 - Wrap multi-step cache refreshes in `@Transaction` to prevent empty-list UI flicker
 - Never run `SharedPreferences` or blocking Room queries during composition
-</Callout>

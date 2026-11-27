@@ -116,9 +116,8 @@ A: No subscription occurs. The read returns current value but won't trigger reco
 **Q: User types in search box. You want to show suggestions after 300ms delay. How to implement without triggering network calls on every keystroke?**
 A: Hoist `query` in parent, then use `LaunchedEffect(query) { delay(300); onDebouncedQuery(query) }` (or `snapshotFlow { query }.debounce(300)` in `ViewModel`/`LaunchedEffect`). When `query` changes again before 300ms, `LaunchedEffect` cancels the pending delay and restarts cleanly!
 
-<Callout type="exercise" title="Hands-On Exercise">
+## Try It Yourself
 Refactor a stateful `CouponBox()` that stores `var code by remember { mutableStateOf("") }` internally into a stateless `CouponBox(code: String, onCodeChange: (String) -> Unit, onApply: () -> Unit)` composable with state hoisted to its parent.
-</Callout>
 
 <QuickCheck
   question="When should you use derivedStateOf { ... } instead of remember(key) { ... }?"

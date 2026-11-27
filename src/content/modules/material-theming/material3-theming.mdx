@@ -103,15 +103,13 @@ val spacing = LocalSpacing.current
 Lenskart keeps `dynamicColor = false` on branded shopping screens (so Lenskart's signature emerald/teal CTA buttons and Gold Membership badges stay recognizable) while pairing `lightColorScheme` and `darkColorScheme` seamlessly for late-night frame browsing.
 </Callout>
 
-<Callout type="mistake" title="Common Theming Mistakes">
-- **Hardcoding `Color.White` or `Color.Black`**: Breaks in dark mode or high-contrast themes. Always use `surface`, `onSurface`, `surfaceVariant`, `outline`.
+## Common Theming Mistakes
+- **Hardcoding `Color.White` or `Color.Black`**: Breaks in dark mode or high-contrast themes. Use `surface`, `onSurface`, `surfaceVariant`, and `outline`.
 - **Ignoring `on*` color pairs**: Every background color (`primary`, `surface`, `errorContainer`) has a paired `on*` text/icon color (`onPrimary`, `onSurface`, `onErrorContainer`) engineered for WCAG contrast.
-- **Putting `MaterialTheme { }` inside every screen**: Wrap the root of `setContent { LenskartTheme { ... } }` once (and wrap individual `@Preview`s).
-</Callout>
+- **Wrapping every screen in `MaterialTheme { }`**: Wrap the root of `setContent { LenskartTheme { ... } }` once (and wrap individual `@Preview`s).
 
-<Callout type="exercise" title="Hands-On Exercise">
-Define a `LenskartTypography` `Typography` object using custom font weights for `titleLarge` (`22.sp`, `Bold`) and `labelMedium` (`12.sp`, `SemiBold`), then apply `MaterialTheme.typography.titleLarge` to an eyewear category header.
-</Callout>
+## Try It Yourself
+Define a `LenskartTypography` `Typography` object with custom weights for `titleLarge` (`22.sp`, `Bold`) and `labelMedium` (`12.sp`, `SemiBold`), then apply `MaterialTheme.typography.titleLarge` to a category header.
 
 <QuickCheck
   question="Which Material 3 API creates a ColorScheme generated from the user's Android 12+ wallpaper?"
@@ -145,9 +143,8 @@ A: Create an `@Immutable` token data class, expose it via `staticCompositionLoca
 **Q: Your app supports Dynamic Color on Android 12+, but a promo banner must always stay Lenskart Gold regardless of wallpaper. How do you handle both?**
 A: Keep `dynamicColor` for general surfaces/navigation, and store brand-invariant tokens (`goldAccent`, `saleRed`) in a custom `CompositionLocal` (`LocalBrandColors`) provided alongside `MaterialTheme`.
 
-<Callout type="takeaway" title="Quick Revision">
+## Quick Revision
 - `MaterialTheme` = `colorScheme` + `typography` + `shapes`
 - Always pair background tokens (`primary`, `surface`) with `on*` tokens (`onPrimary`, `onSurface`)
 - `isSystemInDarkTheme()` detects Dark Mode; `dynamicLightColorScheme` enables Material You (API 31+)
 - Extend the design system cleanly with `@Immutable` tokens + `staticCompositionLocalOf`
-</Callout>

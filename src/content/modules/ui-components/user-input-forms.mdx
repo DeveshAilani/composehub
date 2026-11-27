@@ -137,18 +137,16 @@ fun PrescriptionForm(
 ```
 
 <Callout type="lenskart">
-Notice the `toggleable` and `selectable` modifiers on the parent `Row` with `onCheckedChange = null` / `onClick = null` on the child `Checkbox` and `RadioButton`. That makes the **entire row** tappable for users and merges the label + control into a single TalkBack accessibility node!
+Putting `Modifier.toggleable` and `Modifier.selectable` on the parent `Row` (with `null` on the inner `Checkbox` and `RadioButton`) makes the entire row tappable and merges the label + control into one TalkBack accessibility node.
 </Callout>
 
-<Callout type="mistake" title="Common Form Pitfalls">
-- **Mutating `TextField` asynchronously inside a coroutine**: Updating `TextField` state asynchronously (e.g. after a `delay` or `Dispatchers.IO` hop) causes cursor jumps and dropped keystrokes! Always update text state **synchronously** on the main thread, and run debounce/API validation separately.
-- **Putting `TextField` at the bottom without `imePadding()`**: The software keyboard will cover the input field unless the container applies `Modifier.imePadding()` and `verticalScroll(...)`.
-- **Using `clickable` on `Row` + `onCheckedChange` on `Checkbox`**: Creates two separate touch targets and confuses TalkBack. Put `Modifier.toggleable` on the `Row` and `null` on `Checkbox`.
-</Callout>
+## Common Form Mistakes
+- **Mutating `TextField` state asynchronously inside a coroutine**: Updating `TextField` state after a `delay` or `Dispatchers.IO` hop causes cursor jumps and dropped keystrokes. Always update text state synchronously on the main thread, and run debounce/API validation separately.
+- **Placing `TextField` at the bottom without `imePadding()`**: The software keyboard covers the field unless the container applies `Modifier.imePadding()` and `verticalScroll(...)`.
+- **Adding `clickable` on `Row` + `onCheckedChange` on `Checkbox`**: Creates duplicate touch targets and confuses screen readers.
 
-<Callout type="exercise" title="Hands-On Exercise">
-Add a `Switch` for `"Same power for both eyes"` to `PrescriptionForm`. When enabled, hide/disable the Right Eye `OutlinedTextField` and copy `leftSph` automatically.
-</Callout>
+## Try It Yourself
+Add a `Switch` for `"Same power for both eyes"` to `PrescriptionForm`. When enabled, disable the Right Eye `OutlinedTextField` and mirror `leftSph` automatically.
 
 <QuickCheck
   question="Why should TextField's onValueChange always update state synchronously instead of dispatching to a background thread first?"
@@ -182,10 +180,9 @@ A: Create `FocusRequester` instances (`val (emailRef, passRef) = remember { Focu
 **Q: A checkout coupon code field formats letters to uppercase inside `onValueChange`, and suddenly typing fast drops characters or moves the cursor to the start. Why?**
 A: Passing `it.uppercase()` as `String` can reset cursor position when characters are transformed in place if `TextFieldValue` selection isn't preserved, or if a ViewModel background flow updates `StateFlow` asynchronously. Keep the raw text state synchronous (or use `BasicTextField` `InputTransformation` / `TextFieldValue` preserving `selection`).
 
-<Callout type="takeaway" title="Quick Revision">
+## Quick Revision
 - Inputs (`OutlinedTextField`, `Checkbox`, `RadioButton`, `Switch`, `Slider`) are stateless
 - Update `TextField` state **synchronously** to avoid IME cursor bugs
 - Use `isError` + `supportingText` for inline Material 3 validation feedback
 - Put `Modifier.toggleable` / `Modifier.selectable` on the full `Row` with `null` on the inner control
 - Use `Modifier.imePadding()` + `verticalScroll` so keyboards never hide bottom form fields
-</Callout>
