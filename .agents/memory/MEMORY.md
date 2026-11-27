@@ -204,3 +204,31 @@ Use this file to persist context across tasks. Always read this before making up
 - **Included Changes**:
   - `.github/workflows/deploy.yml`, `src/components/FloatingAudioPlayer.tsx`, `src/utils/ttsWordHighlighter.ts`, `src/services/ttsService.ts`, `src/utils/ttsTextProcessor.ts`, `src/hooks/useTTS.ts`, `src/pages/TopicPage.tsx`, `src/index.css`, `.agents/memory/MEMORY.md`.
 - **Pending**: None.
+
+## 2026-11-27 — Add 3rd Theme: Syntax (Tailwind UI)
+- **Goal**: Keep both Dark and Light themes and add a 3rd theme inspired by Syntax (Tailwind UI) without modifying any lesson content.
+- **Files Modified**:
+  - `src/contexts/ThemeContext.tsx` — Added `'syntax'` to `Theme`, `setTheme`, and 3-way `toggle()` cycling (`dark` → `light` → `syntax`).
+  - `src/index.css` — Added `.syntax` CSS variables (`#0f172a` Slate 900 background, `#1e293b` elevated surfaces, `#38bdf8` Sky 400 accent, `#818cf8` Indigo 400 secondary, `#0b1120` sidebar) and included `.syntax` in `@custom-variant dark`.
+  - `src/components/MobileHeader.tsx` — Replaced the 2-state toggle with a compact 3-theme selector (`Light` / `Dark` / `Syntax`).
+- **Pending**: None.
+
+## 2026-11-27 — Fix Overlapping Inline Code Backgrounds on Wrapped Lines
+- **Goal**: Fix vertical overlap of inline `<code>` badge backgrounds/borders when wrapping across lines in headings and prose.
+- **Files Modified**:
+  - `src/index.css` — Increased heading `line-height` (`1.35`–`1.48`), tightened inline `:not(pre) > code` vertical padding (`0.08em 0.36em`, `0.04em 0.3em` inside headings), and added `box-decoration-break: clone`.
+- **Pending**: None.
+
+## 2026-11-27 — Add 4th Theme: Warm (Eye-Friendly Light)
+- **Goal**: Add an eye-friendly warm light theme (`warm`), bringing the total to 4 themes (`Light`, `Warm`, `Dark`, `Syntax`).
+- **Files Modified**:
+  - `src/contexts/ThemeContext.tsx` — Added `'warm'` to `Theme`, `THEME_ORDER`, and light `colorScheme` handling.
+  - `src/index.css` — Added `.warm` CSS variables (`#f7f3eb` warm paper cream background, `#fdfaf4` ivory elevated surfaces, `#292524` warm charcoal text, `#0f766e` calm deep teal accent).
+  - `src/components/MobileHeader.tsx` — Added **Warm** option with `Eye` icon to the theme selector.
+- **Pending**: None.
+
+## 2026-11-27 — Commit & Push Syntax + Warm Themes and Inline Code Overlap Fix
+- **Goal**: Create a new commit with Syntax & Warm themes and inline code line-wrap fix, and push to `origin/main`.
+- **Included Changes**:
+  - `src/contexts/ThemeContext.tsx`, `src/index.css`, `src/components/MobileHeader.tsx`, `.agents/memory/MEMORY.md`.
+- **Pending**: None.
