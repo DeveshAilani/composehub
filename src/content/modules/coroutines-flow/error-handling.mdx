@@ -1,0 +1,240 @@
+# Error Handling in Flow & ViewModel: Retry, Catch, and User-Facing Errors
+
+## Concept
+Robust error handling in Compose apps requires: **typed errors** (sealed classes), **lifecycle-aware collection**, **retry strategies**, and **UI state integration** — not try/catch everywhere.
+
+## Why
+Uncaught exceptions crash app. Swallowed errors = silent failures. Proper handling = graceful degradation, user feedback, automatic retry, offline support.
+
+## How it works
+### Typed Errors (Sealed Classes)
+```kotlin
+sealed interface AppError {
+    data class Network(val message: String, val cause: Throwable?) : AppError
+    data class Server(val code: Int, val message: String) : AppError
+    data class Parsing(val message: String) : AppError
+    data class Auth(val message: String) : AppError
+    data class Offline : AppError
+    data class Unknown(val cause: Throwable) : AppError
+}
+
+// Result wrapper for suspend functions
+sealed interface Result<out T> {
+    data class Success<out T>(val value: T) : Result<T>
+    data class Failure(val error: AppError) : Result<Nothing>
+    
+    fun onSuccess(action: (T) -> Unit): Result<T> = when(this) {
+        is Success -> { action(value); this }
+        is Failure -> this
+    }
+    fun onFailure(action: (AppError) -> Unit): Result<T> = when(this) {
+        is Failure -> { action(error); this }
+        is Success -> this
+    }
+}
+```
+
+### Repository with Typed Errors
+```kotlin
+class ProductRepositoryImpl @Inject constructor(
+    private val api: ProductApi,
+    private val dao: ProductDao
+) : ProductRepository {
+    
+    override suspend fun getProducts(category: String?): Result<List<Product>> {
+        return try {
+            val response = api.getProducts(category).await()
+            Result.Success(response.mapToDomain())
+        } catch (e: HttpException) {
+            Result.Failure(AppError.Server(e.code(), e.message() ?: "Server error"))
+        } catch (e: IOException) {
+            if (!NetworkUtil.isConnected()) Result.Failure(AppError.Offline)
+            else Result.Failure(AppError.Network("Network error", e))
+        } catch (e: Exception) {
+            Result.Failure(AppError.Unknown(e))
+        }
+    }
+}
+```
+
+### ViewModel: State + Error Handling
+```kotlin
+@HiltViewModel
+class ProductViewModel @Inject constructor(
+    private val repository: ProductRepository
+) : ViewModel() {
+    
+    private val _uiState = MutableStateFlow<UiState>(UiState.Loading)
+    val uiState: StateFlow<UiState> = _uiState
+    
+    // Separate flow for one-time events (toast, navigation)
+    private val _events = MutableSharedFlow<UiEvent>()
+    val events: SharedFlow<UiEvent> = _events
+    
+    sealed interface UiEvent {
+        data class ShowToast(val message: String) : UiEvent
+        data class Navigate(val route: String) : UiEvent
+    }
+    
+    fun loadProducts(category: String?) {
+        viewModelScope.launch {
+            _uiState.value = UiState.Loading
+            
+            val result = repository.getProducts(category)
+            
+            result.onSuccess { products ->
+                _uiState.value = UiState.Success(products)
+            }.onFailure { error ->
+                _uiState.value = UiState.Error(error)
+                // User-facing toast for network errors
+                when (error) {
+                    is AppError.Offline -> _events.tryEmit(UiEvent.ShowToast("No internet connection"))
+                    is AppError.Network -> _events.tryEmit(UiEvent.ShowToast("Connection failed. Retrying..."))
+                    is AppError.Server -> _events.tryEmit(UiEvent.ShowToast("Server error: ${error.message}"))
+                    else -> _events.tryEmit(UiEvent.ShowToast("Something went wrong"))
+                }
+            }
+        }
+    }
+    
+    // Retry with exponential backoff
+    fun loadProductsWithRetry(category: String?, maxRetries: Int = 3) {
+        viewModelScope.launch {
+            var attempt = 0
+            var lastError: AppError? = null
+            
+            while (attempt < maxRetries) {
+                _uiState.value = if (attempt == 0) UiState.Loading else UiState.Loading // or show retrying
+                
+                val result = repository.getProducts(category)
+                
+                if (result is Result.Success) {
+                    _uiState.value = UiState.Success(result.value)
+                    return@launch
+                } else {
+                    lastError = result.error
+                    attempt++
+                    if (attempt < maxRetries) {
+                        delay((2.0.pow(attempt - 1) * 1000).toLong()) // 1s, 2s, 4s
+                    }
+                }
+            }
+            
+            // All retries failed
+            _uiState.value = UiState.Error(lastError!!)
+            _events.tryEmit(UiEvent.ShowToast("Failed after $maxRetries attempts"))
+        }
+    }
+}
+```
+
+### Screen: Error UI + Retry
+```kotlin
+@Composable
+fun ProductScreen(viewModel: ProductViewModel = hiltViewModel()) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    
+    // Handle one-time events
+    LaunchedEffect(viewModel) {
+        viewModel.events.collect { event ->
+            when (event) {
+                is UiEvent.ShowToast -> scope.launch { toast.show(event.message) }
+                is UiEvent.Navigate -> navController.navigate(event.route)
+            }
+        }
+    }
+    
+    when (uiState) {
+        is UiState.Loading -> LoadingScreen()
+        is UiState.Error -> ErrorScreen(
+            message = when (uiState.error) {
+                is AppError.Offline -> "You're offline. Check connection."
+                is AppError.Network -> "Connection error. Tap to retry."
+                is AppError.Server -> "Server error (${uiState.error.code})"
+                else -> "Something went wrong"
+            },
+            onRetry = { viewModel.loadProductsWithRetry(currentCategory) }
+        )
+        is UiState.Success -> ProductList(uiState.products)
+    }
+}
+
+@Composable
+fun ErrorScreen(message: String, onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(Icons.Outlined.WifiOff, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+        Spacer(Modifier.height(16.dp))
+        Text(message, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(16.dp))
+        Button(onClick = onRetry) { Text("Retry") }
+    }
+}
+```
+
+## Lenskart-inspired scenario
+- **Offline mode**: Show cached products with "You're offline" banner. Auto-retry when connection restored (`ConnectivityManager` callback → `viewModel.loadProducts()`).
+- **Rate limiting**: Server returns 429 → exponential backoff retry (1s, 2s, 4s) with "Too many requests, retrying..." toast.
+- **Auth expiry**: 401 → emit `UiEvent.Navigate("login")` → clear token → redirect.
+
+## Common mistakes
+- **Try/catch in composable**: Wrong layer. Handle in ViewModel/Repository.
+- **Generic `catch (e: Exception)`**: Loses error type. Use sealed classes.
+- **`collectAsState` on error flow**: Crashes on exception. Use `catch` operator upstream.
+- **No retry for transient errors**: Network blips should auto-retry.
+- **Error in `LaunchedEffect` without UI feedback**: User sees nothing. Emit event → toast/snackbar.
+
+## Performance
+- **`catch` operator on Flow**: Handles errors without breaking stream
+- **`retry` / `retryWhen`**: Declarative retry policies
+- **`distinctUntilChanged` on error state**: Avoids recomposition on same error
+
+## Interview Q&A
+
+### Basic
+**Q: Why not use try/catch in composables?**
+A: Composables render UI. Errors should be handled in ViewModel/Repository and exposed as UI state. Composable reads state, shows error UI.
+
+**Q: What's the difference between `StateFlow<UiState>` and `SharedFlow<UiEvent>`?**
+A: `StateFlow` = current UI state (replayable, single value). `SharedFlow` = one-time events (toast, navigation) — no replay, multiple consumers.
+
+### Intermediate
+**Q: How to implement retry with exponential backoff in Flow?**
+A: `flow.retryWhen { cause, attempt -> if (attempt < 3 && cause is IOException) delay(2^attempt * 1000L) else false }`
+
+**Q: How to handle "offline-first" error strategy?**
+A: Repository returns cached data + emits `Offline` error as secondary. UI shows cached data + banner. Auto-retry on connectivity change.
+
+### Advanced
+**Q: Explain `catch` vs `onErrorReturn` vs `onErrorResumeNext` in Flow.**
+A: `catch` = handle + optionally emit. `onErrorReturn` = emit single value on error. `onErrorResumeNext` = switch to another Flow.
+
+**Q: How to test error handling in ViewModel?**
+A: Use fake repository returning `Result.Failure(AppError.Network("test"))`. Assert `viewModel.uiState.value` is `UiState.Error`. Assert event emitted.
+
+**Q: What is `tryEmit` vs `emit` on `SharedFlow`?**
+A: `tryEmit` = non-blocking, returns false if buffer full. `emit` = suspends until emitted. Use `tryEmit` for events from non-coroutine context.
+
+**Q: How to correlate errors with analytics?**
+A: ViewModel `onError` → `analytics.track("error", error.type, error.message)`. Include `requestId` for tracing.
+
+### Scenario-based
+**Q: User pulls to refresh. Network fails. Show error but keep old data visible. How?**
+A: `UiState` = `Success(products, stale = true)` or `Error(error, previousProducts)`. Screen shows products + error banner. Retry refreshes.
+
+## Quick revision
+- Typed errors = sealed classes (`AppError`, `Result`)
+- Repository: `try/catch` → `Result.Success/Failure`
+- ViewModel: `StateFlow<UiState>` + `SharedFlow<UiEvent>`
+- Retry: exponential backoff in ViewModel or Flow `retryWhen`
+- UI: `when (uiState) { Error -> ErrorScreen(onRetry) }`
+- Offline-first: cached data + offline banner + auto-retry
+
+## References
+- [Flow error handling](https://kotlinlang.org/docs/flow.html#catching-exceptions)
+- [Result pattern](https://developer.android.com/kotlin/flow#result)
+- [SharedFlow](https://kotlinlang.org/docs/shared-flow.html)

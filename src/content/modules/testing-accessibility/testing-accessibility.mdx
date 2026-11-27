@@ -1,0 +1,184 @@
+# Testing and Accessibility: ComposeTestRule, Semantics, and A11y
+
+## Concept
+Compose testing uses `ComposeTestRule` for synchronous, deterministic testing. Accessibility uses Semantics tree (parallel to UI tree) for TalkBack, Switch Access.
+
+## Why
+Testing ensures correctness. Accessibility is legal requirement and reaches 15%+ users. Both use the same Semantics tree.
+
+## How it works
+### Testing
+- **`ComposeTestRule`**: `createComposeRule()` or `createAndroidComposeRule<Activity>()`
+- **`onNode` / `onAllNodes`**: Find nodes via `SemanticsMatcher` (text, contentDescription, tag, role)
+- **Actions**: `performClick()`, `performScrollTo()`, `performTextInput()`, `performGesture()`
+- **Assertions**: `assertExists()`, `assertTextEquals()`, `assertIsEnabled()`
+- **Synchronization**: `waitForIdle()` (default), `advanceTimeBy()` for animations
+- **Test tags**: `Modifier.testTag("product_card")` — prefer semantics over tags
+
+### Accessibility
+- **Semantics tree**: Built from `Modifier.semantics { }` and implicit semantics (Text, Button, etc.)
+- **Properties**: `role`, `stateDescription`, `contentDescription`, `actions`, `heading`, `liveRegion`
+- **Merging**: `Modifier.semantics(mergeDescendants = true) { }` — group children into single node
+- **Traversal**: `focusOrder()`, `focusProperties()`, `isTraversalGroup`
+
+## Code example
+```kotlin
+// Testing
+@Test
+fun productList_showsProducts() {
+    composeTestRule.setContent {
+        ProductListScreen(viewModel = FakeViewModel(products = listOf(product1, product2)))
+    }
+    
+    composeTestRule.onNodeWithText("Ray-Ban Aviator").assertExists()
+    composeTestRule.onNodeWithText("₹12,999").assertExists()
+    
+    // Click and verify navigation
+    composeTestRule.onNodeWithText("Ray-Ban Aviator").performClick()
+    composeTestRule.onNodeWithText("Product Details").assertExists()
+}
+
+// Testing with fake data
+class FakeViewModel(private val products: List<Product>) : ProductViewModel() {
+    override val uiState = MutableStateFlow(UiState.Success(products))
+}
+
+// Semantics for accessibility
+@Composable
+fun ProductCard(product: Product, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics {
+                // Merge Card + children into single node
+                role = Role.Button
+                stateDescription = if (product.inStock) "In stock" else "Out of stock"
+                actions.onClick { onClick(); true }
+            }
+            .clickable(onClick = onClick)
+    ) {
+        Row(modifier = Modifier.padding(16.dp)) {
+            AsyncImage(
+                model = product.imageUrl,
+                contentDescription = product.name, // TalkBack reads this
+                modifier = Modifier.size(80.dp).clip(RoundedCornerShape(8.dp))
+            )
+            Column(modifier = Modifier.weight(1f).padding(start = 16.dp)) {
+                Text(product.name, style = MaterialTheme.typography.titleMedium)
+                Text("₹${product.price}", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+// Custom semantics for complex component
+@Composable
+fun StarRating(rating: Float, maxStars: Int = 5) {
+    Row(modifier = Modifier
+        .semantics(mergeDescendants = true) {
+            role = Role.Image
+            contentDescription = "$rating out of $maxStars stars"
+            // Custom action for TalkBack
+            actions.onCustom("Set rating") { /* show dialog */ true }
+        }
+    ) {
+        repeat(maxStars) { index ->
+            Icon(
+                imageVector = if (index < rating) Icons.Filled.Star else Icons.Outlined.Star,
+                contentDescription = null, // Merged in parent
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+// Focus management
+@Composable
+fun CheckoutForm(onSubmit: (Order) -> Unit) {
+    Column {
+        TextField(..., modifier = Modifier
+            .fillMaxWidth()
+            .focusRequester(focusRequester)
+            .focusProperties { canFocus = true }
+        )
+        Button(onClick = { focusRequester.requestFocus() }) { Text("Next") }
+    }
+}
+```
+
+## Lenskart-inspired scenario
+Checkout flow accessibility:
+- Form fields: `label` semantics, `error` state description
+- Payment options: `RadioButton` role, `selected` state
+- Order summary: `heading` for sections, `liveRegion = Polite` for price updates
+- "Place Order" button: `role = Button`, `enabled = false` until valid
+
+## Common mistakes
+- **Missing `contentDescription`**: Images read as "Image" or filename
+- **Not merging semantics**: TalkBack reads each Text separately → confusing
+- **Clickable without role**: Custom clickable needs `role = Role.Button`
+- **Test tags instead of semantics**: `testTag` not accessible. Use `Modifier.semantics { role = Role.Button }`
+- **Ignoring focus order**: Tab order jumps randomly. Use `focusOrder()`, `focusRequester`
+
+## Performance
+- **Test sharding**: `ComposeTestRule` runs on main thread — fast
+- **`waitForIdle()`**: Default waits for frame + animations. Use `advanceTimeBy()` for instant.
+- **Semantics overhead**: Minimal — only built when accessibility service active
+
+## Interview Q&A
+
+### Basic
+**Q: How do you test a Compose screen?**
+A: `createComposeRule()`, `setContent { Screen() }`, `onNodeWithText("...").assertExists()`, `performClick()`.
+
+**Q: What is the Semantics tree?**
+A: Parallel tree describing UI for accessibility. Built from `Modifier.semantics` and implicit properties.
+
+### Intermediate
+**Q: How to make a custom composable accessible?**
+A: Add `Modifier.semantics { role = Role.Button; contentDescription = "..."; actions.onClick { ... } }`. Merge children if needed.
+
+**Q: Difference between `testTag` and semantics?**
+A: `testTag` = testing only. Semantics = testing + accessibility. Always prefer semantics.
+
+### Advanced
+**Q: How does `ComposeTestRule` synchronize with recomposition?**
+A: `waitForIdle()` waits for: frame completion, animation completion, layout passes. Uses `IdlingResource` internally. `advanceTimeBy()` skips time for animation tests.
+
+**Q: What is `mergeDescendants` in semantics?**
+A: Merges children's semantics into parent. Parent becomes single accessibility node. Use for composite components (Card with image+text).
+
+**Q: How to test animation behavior?**
+A: `composeTestRule.mainClock.advanceTimeBy(500)` (with `createComposeRule(mainClock = TestAnimationClock)`). Assert intermediate states.
+
+**Q: Can you test without `ComposeTestRule` (unit test)?**
+A: Yes — render to `Bitmap` via `ComposeTestRule` or use `SemanticsNodeInteraction` directly. But `ComposeTestRule` is standard.
+
+**Q: What is `LiveRegion` and when to use?**
+A: Announces changes automatically. `Polite` = wait for pause. `Assertive` = interrupt. Use for price updates, error messages, loading states.
+
+### Scenario-based
+**Q: Cart screen shows "₹12,999" total. User applies coupon → total updates to "₹10,999". How to announce to TalkBack?**
+A: Wrap total in `Text(..., modifier = Modifier.semantics { liveRegion = LiveRegion.Polite })`. Or use `announceForAccessibility("Coupon applied, new total ₹10,999")` via `LocalAccessibilityManager`.
+
+## Deep dive: Semantics properties
+- `role`: Button, Image, Text, Heading, Link, Checkbox, RadioButton, Slider, Tab, etc.
+- `stateDescription`: "Selected", "Checked", "Expanded", custom
+- `actions`: onClick, onLongClick, onScroll, custom
+- `heading`: Boolean — marks as heading for navigation
+- `liveRegion`: None, Polite, Assertive
+- `focusOrder`: Float — custom tab order
+
+## Quick revision
+- `ComposeTestRule` = synchronous testing
+- Semantics tree = accessibility + testing
+- `Modifier.semantics` = explicit accessibility
+- `mergeDescendants` = group children
+- `role`, `contentDescription`, `actions` = key properties
+- `liveRegion` = auto-announce changes
+- `focusRequester` + `focusOrder` = keyboard navigation
+
+## References
+- [Testing](https://developer.android.com/jetpack/compose/testing)
+- [Accessibility](https://developer.android.com/jetpack/compose/accessibility)
+- [Semantics](https://developer.android.com/reference/kotlin/androidx/compose/ui/semantics/package-summary)

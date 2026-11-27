@@ -1,0 +1,142 @@
+# rememberSaveable: State Restoration Across Configuration Changes and Process Death
+
+## Concept
+`rememberSaveable` persists values across configuration changes (rotation, split-screen) and **process death** (OS kills app in background). It uses `SavedStateRegistry` backed by `Bundle`.
+
+## Why
+`remember` only survives recomposition. `rememberSaveable` survives Activity recreation and process death — critical for user input, scroll position, form data.
+
+## How it works
+- Delegates to `SavedStateRegistry` (part of AndroidX SavedState)
+- On `onSaveInstanceState`, values serialized to `Bundle`
+- On restore, values deserialized and provided to `rememberSaveable`
+- Supports primitives, `Parcelable`, `Serializable`, and custom `Saver`
+
+## Code example
+```kotlin
+// Primitives: automatic
+@Composable
+fun SearchScreen() {
+    var query by rememberSaveable { mutableStateOf("") } // survives rotation + process death
+    var scrollPosition by rememberSaveable { mutableStateOf(0) }
+    
+    Column {
+        SearchBar(query, { query = it })
+        ProductList(query, scrollPosition)
+    }
+}
+
+// Custom Saver for complex objects
+data class FilterState(
+    val category: String?,
+    val priceRange: ClosedRange<Int>,
+    val brands: Set<String>,
+    val sortBy: SortOption
+)
+
+object FilterStateSaver : Saver<FilterState, Bundle> {
+    override fun save(value: FilterState): Bundle = Bundle().apply {
+        putString("category", value.category ?: "")
+        putInt("priceMin", value.priceRange.start)
+        putInt("priceMax", value.priceRange.endInclusive)
+        putStringArrayList("brands", ArrayList(value.brands))
+        putString("sortBy", value.sortBy.name)
+    }
+    
+    override fun restore(value: Bundle): FilterState = FilterState(
+        category = value.getString("category")?.takeIf { it.isNotBlank() },
+        priceRange = value.getInt("priceMin") .. value.getInt("priceMax"),
+        brands = value.getStringArrayList("brands")?.toSet() ?: emptySet(),
+        sortBy = SortOption.valueOf(value.getString("sortBy") ?: "RELEVANCE")
+    )
+}
+
+@Composable
+fun FilterBottomSheet(onApply: (FilterState) -> Unit) {
+    val filterState = rememberSaveable(saver = FilterStateSaver) { 
+        mutableStateOf(FilterState(null, 0..10000, emptySet(), SortOption.RELEVANCE)) 
+    }
+    // UI binds to filterState.value
+}
+```
+
+## Lenskart-inspired scenario
+Product filter bottom sheet with multiple options (brand, price range, shape, color). User configures filters → rotates screen → filters preserved. App killed in background → reopened → filters restored.
+
+## Common mistakes
+- **Using `remember` for form state**: Lost on rotation. Use `rememberSaveable`.
+- **Not providing `Saver` for custom types**: Crashes with "Parcelable encountered ClassNotFoundException"
+- **Putting large objects in `Bundle`**: `Bundle` size limit (~1MB). Store IDs, not full objects.
+- **Forgetting `mutableStateOf` wrapper**: `rememberSaveable { MyData() }` won't trigger recomposition on change.
+
+## Performance
+- **Minimize saved state**: Only save user-facing state (input, scroll, selections)
+- **Use `Saver` for complex objects**: Avoid `Parcelable` boilerplate
+- **`rememberSaveable` with `LazyListState`**: Save `firstVisibleItemIndex` + `firstVisibleItemScrollOffset` instead of entire state
+
+## Interview Q&A
+
+### Basic
+**Q: What's the difference between `remember` and `rememberSaveable`?**
+A: `remember` survives recomposition only. `rememberSaveable` survives configuration changes AND process death via `SavedStateRegistry`.
+
+**Q: Does `rememberSaveable` work with `mutableStateOf`?**
+A: Yes: `var text by rememberSaveable { mutableStateOf("") }` — both the State object and its value are saved.
+
+### Intermediate
+**Q: How does `rememberSaveable` integrate with ViewModel?**
+A: ViewModel survives config changes automatically. `rememberSaveable` is for **UI state** (scroll, focus, text input) that ViewModel shouldn't own. Form data → ViewModel. Scroll position → `rememberSaveable`.
+
+**Q: What types are supported natively?**
+A: Primitives, String, Bundle, Parcelable, Serializable, ArrayList, SparseArray, and types with `@Parcelize`. Custom types need `Saver`.
+
+### Advanced
+**Q: Explain the `Saver` interface and when to use it.**
+A: `Saver<T, V>` converts `T` → `V` (save) and `V` → `T` (restore). `V` must be Bundle-compatible. Use for data classes, sealed classes, or any type not natively supported.
+
+**Q: What happens during process death vs configuration change?**
+A: Config change: Activity recreated in same process. `rememberSaveable` restores from `Bundle` in memory. Process death: App killed, restarted. `Bundle` persisted to disk by OS. Same restore path.
+
+**Q: Can `rememberSaveable` cause memory leaks?**
+A: No — tied to `SavedStateRegistry` lifecycle. But saving large bitmaps or lists in `Bundle` causes `TransactionTooLargeException`. Store references (IDs, URIs) not data.
+
+**Q: How to test `rememberSaveable`?**
+A: Use `ActivityScenario.recreate()` or `ComposeTestRule` with `ActivityScenarioRule`. Verify state persists after `recreate()`.
+
+### Scenario-based
+**Q: User fills 10-field checkout form. Rotates screen. All fields cleared. Why?**
+A: Form state in `remember` not `rememberSaveable`. Fix: `var field by rememberSaveable { mutableStateOf("") }` for each field. Or hoist to ViewModel (survives automatically).
+
+## Deep dive: `SavedStateRegistry` integration
+```kotlin
+// Simplified internal flow
+@Composable
+fun <T> rememberSaveable(
+    saver: Saver<T, Bundle> = autoSaver(),
+    init: () -> T
+): T {
+    val registry = LocalSavedStateRegistryOwner.current.savedStateRegistry
+    val key = "Compose:$uniqueKey"
+    val saved = registry.consumeRestoredStateForKey(key)?.let { saver.restore(it) }
+    val state = remember { mutableStateOf(saved ?: init()) }
+    
+    DisposableEffect(registry) {
+        registry.registerSavedStateProvider(key) { saver.save(state.value) }
+        onDispose { registry.unregisterSavedStateProvider(key) }
+    }
+    return state.value
+}
+```
+
+## Quick revision
+- `rememberSaveable` = `remember` + process death survival
+- Uses `SavedStateRegistry` + `Bundle`
+- Primitives + `Parcelable`/`Serializable` auto-supported
+- Custom types need `Saver<T, Bundle>`
+- UI state (scroll, input) → `rememberSaveable`. Business data → ViewModel.
+- `Bundle` size limit ~1MB — store IDs, not objects
+
+## References
+- [rememberSaveable](https://developer.android.com/reference/kotlin/androidx/compose/runtime/saveable/package-summary)
+- [SavedStateRegistry](https://developer.android.com/topic/libraries/architecture/saving-states)
+- [Saver](https://developer.android.com/reference/kotlin/androidx/compose/runtime/saveable/Saver)

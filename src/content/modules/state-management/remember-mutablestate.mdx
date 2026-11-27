@@ -1,0 +1,114 @@
+# Remember, MutableState, and State Hoisting
+
+## Concept
+`remember` stores a value across recompositions. `mutableStateOf` creates an observable value that triggers recomposition when changed. State hoisting moves state up to make composables stateless and reusable.
+
+## Why
+Local UI state (text input, toggle) needs persistence across recomposition. `mutableStateOf` integrates with Compose's snapshot system for automatic recomposition. Hoisting enables testing, preview, and reuse.
+
+## How it works
+- `remember { mutableStateOf(initial) }` creates a `MutableState` object stored in the slot table
+- Reading `.value` subscribes the current composition scope
+- Writing `.value = new` schedules recomposition of all subscribed scopes
+- The snapshot system ensures transactional consistency across frames
+
+## Code example
+```kotlin
+// ❌ Bad: state trapped in leaf composable
+@Composable
+fun SearchBar() {
+    var query by remember { mutableStateOf("") }
+    TextField(value = query, onValueChange = { query = it })
+}
+
+// ✅ Good: hoisted state
+@Composable
+fun SearchScreen(onSearch: (String) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    Column {
+        SearchBar(query, { query = it })
+        ResultsList(query)
+    }
+}
+
+@Composable
+fun SearchBar(query: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onChange,
+        placeholder = { Text("Search frames, lenses...") },
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+```
+
+## Lenskart-inspired scenario
+Search screen with debounced queries. `SearchScreen` hoists `query` state. `SearchBar` is stateless — easy to preview with different queries. `ResultsList` observes `query` via `derivedStateOf` to debounce:
+```kotlin
+val debouncedQuery = remember(query) { derivedStateOf { query.debounce(300) } }
+```
+
+## Common mistakes
+- **Forgetting `remember`**: `mutableStateOf("")` without `remember` creates new state every recomposition
+- **Hoisting too high**: Moving all state to Activity/ViewModel makes composables hard to preview
+- **MutableState in data class**: `data class User(var name: String)` — Compose won't observe `name` changes
+- **Not using `by` delegate**: `val state = remember { mutableStateOf(0) }` requires `state.value` everywhere
+
+## Performance
+- **`derivedStateOf`**: Avoid recomposition for intermediate calculations
+  ```kotlin
+  val filtered = remember(products, query) { derivedStateOf { 
+      products.filter { it.name.contains(query, ignoreCase = true) } 
+  }}
+  ```
+- **`remember` keys**: `remember(key1, key2) { calc() }` recalculates only when keys change
+- **Primitive state**: Prefer `Int`, `Boolean` over wrapper objects to avoid allocation
+
+## Interview Q&A
+
+### Basic
+**Q: What's the difference between `remember` and `mutableStateOf`?**
+A: `remember` stores any value across recompositions. `mutableStateOf` creates an observable that triggers recomposition. Combined: `remember { mutableStateOf(0) }`.
+
+**Q: Why use `by` with `mutableStateOf`?**
+A: Kotlin property delegate syntax — `var count by remember { mutableStateOf(0) }` lets you use `count` directly instead of `count.value`.
+
+### Intermediate
+**Q: When does `remember` recalculate its value?**
+A: When the composable leaves and re-enters composition (different callsite or key), or when explicit keys change: `remember(key) { ... }`.
+
+**Q: What is `derivedStateOf` and why not just use a normal variable?**
+A: `derivedStateOf` caches the calculation and only notifies observers when the *result* changes. Without it, every input change triggers recomposition even if filtered list is same.
+
+### Advanced
+**Q: How does the snapshot system ensure consistent reads across composables?**
+A: All reads in a frame see the same snapshot. Writes are recorded in a mutable snapshot. At frame end, snapshots are merged. Conflicts (same state written twice) throw. This guarantees composables never see partial updates.
+
+**Q: Can you have two `mutableStateOf` objects that always stay in sync?**
+A: Use `derivedStateOf` or `produceState` for derived values. For bidirectional sync, use a single source of truth (ViewModel) and hoist.
+
+**Q: What happens if you read `mutableStateOf` outside composition?**
+A: No subscription occurs. The read returns current value but won't trigger recomposition. Use `snapshotFlow { state.value }.collectAsState()` to bridge.
+
+### Scenario-based
+**Q: User types in search box. You want to show suggestions after 300ms delay. How to implement without recomposing on every keystroke?**
+A: Hoist `query` in parent. In child: `val debounced = remember(query) { derivedStateOf { query.debounce(300) } }`. `debounced` only changes after pause, so suggestions recompose once.
+
+## Deep dive: Snapshot isolation
+- Each frame gets a read-only snapshot
+- Writes go to a mutable snapshot
+- `Snapshot.sendApplyNotifications` notifies observers after commit
+- `Snapshot.withMutableSnapshot { ... }` for atomic multi-state updates
+
+## Quick revision
+- `remember` = storage across recomposition
+- `mutableStateOf` = observable trigger
+- Hoist state to make composables stateless
+- `derivedStateOf` = cached derived values
+- Snapshot system = transactional consistency
+- Keys control `remember` lifecycle
+
+## References
+- [State in Compose](https://developer.android.com/jetpack/compose/state)
+- [State hoisting](https://developer.android.com/jetpack/compose/state#state-hoisting)
+- [derivedStateOf](https://developer.android.com/reference/kotlin/androidx/compose/runtime/derivedStateOf)

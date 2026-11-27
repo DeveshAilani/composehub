@@ -1,0 +1,126 @@
+# Navigation: NavHost, Type-Safe Routes, and Deep Links
+
+## Concept
+Compose Navigation uses a `NavHost` holding a navigation graph. Destinations are composable routes with typed arguments. Supports deep links, bottom sheets, nested graphs.
+
+## Why
+Centralized navigation state, type-safe arguments, back stack management, deep link handling — all without Fragments.
+
+## How it works
+- **NavController**: Holds back stack, current destination, navigation methods
+- **NavHost**: Composable that renders current destination from graph
+- **NavGraph**: Built from `composable(route)` / `dialog()` / `navigation()` calls
+- **Route parsing**: `product/{productId}` → `NavType.LongType` for `productId`
+- **Type-safe routes**: `NavGraphBuilder.composable<ProductDetailRoute>()` with `@Serializable` data class
+
+## Code example
+```kotlin
+// Type-safe routes (Navigation 2.8+)
+@Serializable
+data class ProductDetailRoute(val productId: Long, val source: String = "list")
+
+@Serializable
+data class CheckoutRoute(val cartId: String)
+
+@Composable
+fun AppNavHost(navController: NavHostController, startDestination: String = "home") {
+    NavHost(navController, startDestination) {
+        composable<ProductListRoute> { ProductListScreen(onProductClick = { product ->
+            navController.navigate(ProductDetailRoute(product.id, "list"))
+        }) }
+        
+        composable<ProductDetailRoute> { backStackEntry ->
+            val route = backStackEntry.toRoute<ProductDetailRoute>()
+            ProductDetailScreen(productId = route.productId)
+        }
+        
+        composable<CartRoute> { CartScreen(onCheckout = { cartId ->
+            navController.navigate(CheckoutRoute(cartId))
+        })}
+        
+        dialog<CheckoutRoute> { backStackEntry ->
+            val route = backStackEntry.toRoute<CheckoutRoute>()
+            CheckoutDialog(cartId = route.cartId, onComplete = {
+                navController.popBackStack("home", inclusive = false)
+            })
+        }
+        
+        // Nested graph for auth flow
+        navigation(startDestination = "login", route = "auth") {
+            composable<LoginRoute> { LoginScreen(onSuccess = { navController.popBackStack() }) }
+            composable<RegisterRoute> { RegisterScreen() }
+        }
+    }
+}
+
+// Deep link
+composable<ProductDetailRoute>(
+    deepLinks = listOf(navDeepLink { uriPattern = "lenskart://product/{productId}" })
+) { ... }
+```
+
+## Lenskart-inspired scenario
+User opens push notification for "Flash Sale on Ray-Ban". Deep link `lenskart://product/12345` → `ProductDetailRoute(12345)` → `ProductDetailScreen` opens directly. Back press returns to `ProductListScreen` (if in back stack) or home.
+
+## Common mistakes
+- **Stringly-typed routes**: `navController.navigate("product/$id")` — no compile-time safety, hard to refactor
+- **Not handling `popUpTo`**: `navController.navigate("home")` duplicates home in back stack. Use `popUpTo("home") { inclusive = true }`
+- **Missing `inclusive = false`**: When popping to a destination, `inclusive = false` keeps it
+- **Dialog not dismissed**: `dialog()` destinations need explicit dismiss or `popBackStack()`
+
+## Performance
+- **Lazy destination loading**: `composable(route) { ... }` lambda only runs when destination reached
+- **`popUpTo` with `saveState = true`**: Saves destination state (scroll, text) in back stack
+- **`restoreState = true`**: Restores saved state on return
+
+## Interview Q&A
+
+### Basic
+**Q: How does `NavHost` know which composable to show?**
+A: Matches current `NavDestination` route against graph. Renders the composable associated with matching route.
+
+**Q: What's the difference between `composable()` and `dialog()`?**
+A: `composable()` = full screen, adds to back stack. `dialog()` = floating, separate dialog stack, can show over composable.
+
+### Intermediate
+**Q: How do you pass complex objects between screens?**
+A: Don't. Pass IDs (Long, String). Retrieve object in destination from ViewModel/Repository. Navigation args only support simple types.
+
+**Q: What is `NavController.navigateUp()` vs `popBackStack()`?**
+A: `navigateUp()` delegates to `OnBackPressedDispatcher` (handles system back). `popBackStack()` directly manipulates Compose back stack. Use `navigateUp()` for system back integration.
+
+### Advanced
+**Q: Explain type-safe navigation with `@Serializable` routes.**
+A: `@Serializable` data class defines route params. `NavGraphBuilder.composable<Route>()` generates route pattern. `backStackEntry.toRoute<Route>()` parses args type-safely. No string parsing.
+
+**Q: How does deep linking work with nested graphs?**
+A: Deep link URI matched against all destinations in graph (including nested). Matched destination pushed onto back stack with all parent destinations. `NavDeepLinkBuilder` creates `PendingIntent` for notifications.
+
+**Q: What is `saveState` / `restoreState` in `popUpTo`?**
+A: `saveState = true` serializes destination state (via `Bundle`) before popping. `restoreState = true` restores when destination re-created. Works for `rememberSaveable` state.
+
+**Q: Can you have multiple `NavHost`s?**
+A: Yes — each `NavHost` has independent `NavController`. Use for bottom nav tabs (each tab = NavHost) or nested navigation in dialog.
+
+### Scenario-based
+**Q: User is on Product Detail → opens Checkout dialog → completes payment → should return to Home, clearing back stack. How?**
+A: `navController.popBackStack("home", inclusive = false)` from Checkout dialog. Or `navController.navigate("home") { popUpTo("home") { inclusive = true } }` to clear everything including home, then navigate fresh.
+
+## Deep dive: Navigation internals
+- `NavController` = `NavControllerImpl` holding `NavBackStack`
+- Each `NavBackStackEntry` = destination + `Lifecycle` + `ViewModelStore` + `SavedStateRegistry`
+- `NavGraph` = tree of `NavDestination` nodes
+- Route matching: `NavDestination.matchRoute(uri)` → regex match
+
+## Quick revision
+- `NavHost` + `NavController` = navigation core
+- Type-safe routes via `@Serializable` data classes
+- `composable()` for screens, `dialog()` for dialogs
+- `popUpTo` with `inclusive`/`saveState` for back stack control
+- Deep links via `deepLinks` parameter
+- Multiple `NavHost` for bottom tabs
+
+## References
+- [Navigation Compose](https://developer.android.com/jetpack/compose/navigation)
+- [Type-safe navigation](https://developer.android.com/guide/navigation/navigation-compose#type-safe)
+- [Deep links](https://developer.android.com/guide/navigation/navigation-deep-link)

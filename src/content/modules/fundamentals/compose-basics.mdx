@@ -1,0 +1,133 @@
+# Compose Basics: Declarative UI Paradigm
+
+## Concept
+Jetpack Compose is Android's modern declarative UI toolkit. Instead of imperatively mutating views (like `textView.setText()`), you describe what the UI should look like for a given state, and Compose handles the rest.
+
+## Why
+Imperative UI leads to complex state synchronization bugs, especially as apps grow. Declarative UI eliminates entire classes of bugs by making UI a pure function of state: `UI = f(state)`.
+
+## How it works
+1. **Composition**: Compose runs your composable functions to build a tree of UI nodes
+2. **Layout**: Nodes measure and position themselves
+3. **Drawing**: Nodes draw to the Canvas
+
+The Composer (compiler plugin + runtime) tracks which composables read which state, enabling fine-grained recomposition.
+
+## Code example
+```kotlin
+@Composable
+fun ProductScreen(viewModel: ProductViewModel = hiltViewModel()) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    
+    when (uiState) {
+        is UiState.Loading -> LoadingScreen()
+        is UiState.Error -> ErrorScreen(uiState.message) { viewModel.retry() }
+        is UiState.Success -> ProductList(uiState.products) { product ->
+            viewModel.onProductClick(product)
+        }
+    }
+}
+
+@Composable
+fun ProductList(products: List<Product>, onClick: (Product) -> Unit) {
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        items(products, key = { it.id }) { product ->
+            ProductCard(product, onClick)
+        }
+    }
+}
+
+@Composable
+fun ProductCard(product: Product, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick,
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = product.imageUrl,
+                contentDescription = product.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(80.dp).clip(RoundedCornerShape(8.dp))
+            )
+            Spacer(Modifier.width(16.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(product.name, style = MaterialTheme.typography.titleMedium)
+                Text("₹${product.price}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+```
+
+## Lenskart-inspired scenario
+A product listing screen showing eyeglasses. Each `ProductCard` reads from immutable `Product` data. When user filters by "Blue Light" lenses, ViewModel emits new `UiState.Success(filteredList)`. Compose recomposes only `ProductList` — cards with stable keys (`product.id`) are reused, not recreated.
+
+## Common mistakes
+- **Mutable state in composables**: `var name by remember { mutableStateOf("") }` inside a composable that recomposes often — use `remember` with keys or hoist state
+- **Side effects in composition**: Network calls, DB writes directly in `@Composable` — use `LaunchedEffect` or ViewModel
+- **Missing keys in LazyColumn**: Causes wrong item recycling, visual glitches
+- **Over-composing**: Putting entire screen in one composable — split into small, single-purpose composables
+
+## Performance
+- **Stable keys**: `items(data, key = { it.id })` enables item reuse
+- **Minimize reads**: Read state as late as possible (in leaf composables)
+- **`remember` with keys**: `remember(key) { expensiveCalculation() }` avoids recalculation
+- **Skip unnecessary recomposition**: Mark composables `@Stable` or use `derivedStateOf`
+
+## Interview Q&A
+
+### Basic
+**Q: What is the difference between `Column` and `LazyColumn`?**
+A: `Column` composes all children immediately (like `LinearLayout`). `LazyColumn` composes only visible items + buffer (like `RecyclerView`). Use `LazyColumn` for lists >10 items.
+
+**Q: Why must composables be side-effect free?**
+A: Composition can run multiple times, out of order, or be skipped. Side effects would execute unpredictably.
+
+### Intermediate
+**Q: How does Compose know which composable to recompose when state changes?**
+A: The Composer tracks "reads" during composition. Each `mutableStateOf` read registers the current composable scope as a subscriber. On write, only those scopes are invalidated.
+
+**Q: What is "composition local" and when would you use it?**
+A: Implicit data propagation down the composition tree (like `LocalContext`, `LocalDensity`). Use for cross-cutting concerns: theming, analytics, feature flags. Avoid for business logic — makes data flow implicit.
+
+### Advanced
+**Q: Explain the slot table and how it enables recomposition.**
+A: The slot table is a gap-buffer data structure storing the composition tree. Each composable invocation gets a "group" with slots for parameters, children, and metadata. On recomposition, the Composer walks the table, comparing new invocations with previous groups via keys. Unchanged groups are copied forward (O(1) via gap buffer). Changed groups trigger re-execution.
+
+**Q: What happens if you mutate a `data class` property that's read in a composable?**
+A: Nothing — `data class` properties are `val`. If you use `var` in a regular class, Compose won't detect the change because it tracks `State` objects, not arbitrary fields. Always use `mutableStateOf` or `State` for observed data.
+
+**Q: How does `remember` work with the slot table?**
+A: `remember` stores a value in the current group's slot. On recomposition, if the group is reused (same key), the slot value is restored. If the group is new, the calculation runs. Keys come from callsite position + explicit keys.
+
+### Scenario-based
+**Q: You have a `LazyColumn` of 1000 products. User scrolls to item 500, then filters to show only 10 items. What happens?**
+A: `LazyColumn` discards off-screen items. When data changes, it recomposes with new items. Items 0-9 are composed fresh. Scroll position resets unless you use `LazyListState` with `scrollToItem`.
+
+## Deep dive: The three phases
+1. **Composition** (parallel, can be skipped): Run composables, build slot table
+2. **Layout** (sequential, single-pass): Measure + place nodes bottom-up then top-down
+3. **Draw** (sequential): Execute draw commands on Canvas
+
+Only Composition is re-run on state change. Layout/Draw run every frame but are cheap if tree unchanged.
+
+## Quick revision
+- Compose = declarative: `UI = f(state)`
+- Composition builds slot table → Layout measures → Draw renders
+- State reads subscribe composable to changes
+- `LazyColumn` + stable keys = efficient lists
+- Hoist state, avoid side effects in composition
+- `remember` stores in slot table; survives recomposition if group reused
+
+## References
+- [Thinking in Compose](https://developer.android.com/jetpack/compose/mental-model)
+- [Composition phases](https://developer.android.com/jetpack/compose/phases)
+- [Slot table deep dive](https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/runtime/runtime/src/main/java/androidx/compose/runtime/SlotTable.kt)
