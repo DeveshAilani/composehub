@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'animations-gestures',
+  title: 'Animations & Gestures: animate*, Transition & pointerInput',
+  module: 'animations-gestures',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['animations', 'gestures', 'pointerinput', 'updatetransition', 'nestedscroll'],
+  prerequisites: ['layouts-scaffold', 'state-management'],
+  related: ['animatable', 'modifier-internals'],
+  interviewCount: 8,
+  order: 1,
+}
+
 # Animations and Gestures: animate*, Transition, pointerInput
 
 ## Concept
@@ -17,6 +30,11 @@ Declarative animations = less boilerplate, automatic lifecycle. Gesture system =
 - **`draggable(state, orientation)`**: Drag with `Offset` animation
 - **`transformable(state) { zoom, pan, rotate }`**: Multi-touch transform
 - **`nestedScroll(connection)`**: Coordinate scroll between parents/children
+
+<ComposeDiagram
+  type="animation-curves"
+  caption="Click Animate to compare spring vs tween timing curves side-by-side."
+/>
 
 ## Code example
 ```kotlin
@@ -55,26 +73,29 @@ fun ProductImage(imageUrl: String, expanded: Boolean) {
 // Gestures: swipe to delete in cart
 @Composable
 fun CartItem(item: CartItem, onDelete: () -> Unit) {
-    val offsetX = animateFloatAsState(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
-    val swipeThreshold = 120.dp.toPx()
+    val offsetX = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val swipeThreshold = with(LocalDensity.current) { 120.dp.toPx() }
     
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragStart = { },
-                    onDrag = { change, dragAmount ->
+            .pointerInput(item.id) {
+                detectHorizontalDragGestures(
+                    onHorizontalDrag = { change, dragAmount ->
                         change.consume()
-                        val newOffset = (offsetX.value + dragAmount.x).coerceIn(-swipeThreshold, 0f)
-                        offsetX.animateTo(newOffset)
+                        val newOffset = (offsetX.value + dragAmount).coerceIn(-swipeThreshold, 0f)
+                        scope.launch { offsetX.snapTo(newOffset) }
                     },
                     onDragEnd = {
-                        if (offsetX.value < -swipeThreshold / 2) {
-                            offsetX.animateTo(-swipeThreshold).onComplete { onDelete() }
-                        } else {
-                            offsetX.animateTo(0f)
+                        scope.launch {
+                            if (offsetX.value < -swipeThreshold / 2f) {
+                                offsetX.animateTo(-swipeThreshold)
+                                onDelete()
+                            } else {
+                                offsetX.animateTo(0f, spring())
+                            }
                         }
                     }
                 )
@@ -86,21 +107,24 @@ fun CartItem(item: CartItem, onDelete: () -> Unit) {
 
 // Nested scroll: collapsing toolbar + list
 @Composable
-fun CollapsingToolbarList() {
-    val toolbarHeight = 200.dp
-    val listState = rememberLazyListState()
-    val nestedScrollConnection = remember {
-        NestedScrollConnection(
-            onPreScroll = { available, source ->
-                val consumed = listState.consumeScroll(available)
-                consumed
+fun CollapsingToolbarList(products: List<Product>) {
+    var toolbarOffsetPx by remember { mutableFloatStateOf(0f) }
+    val maxOffsetPx = with(LocalDensity.current) { 140.dp.toPx() }
+    val nestedScrollConnection = remember(maxOffsetPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val delta = available.y
+                val newOffset = (toolbarOffsetPx + delta).coerceIn(-maxOffsetPx, 0f)
+                val consumed = newOffset - toolbarOffsetPx
+                toolbarOffsetPx = newOffset
+                return Offset(0f, consumed)
             }
-        )
+        }
     }
     
     Column(Modifier.nestedScroll(nestedScrollConnection)) {
-        Toolbar(modifier = Modifier.height(toolbarHeight))
-        LazyColumn(state = listState) { items(products) { ProductCard(it) } }
+        Toolbar(modifier = Modifier.graphicsLayer { translationY = toolbarOffsetPx })
+        LazyColumn { items(products, key = { it.id }) { ProductCard(it) } }
     }
 }
 ```
@@ -108,9 +132,15 @@ fun CollapsingToolbarList() {
 ## Lenskart-inspired scenario
 Product image gallery with pinch-to-zoom, swipe between images, double-tap to zoom.
 - `transformable` for pinch/pan/rotate
-- `LazyRow` with `snapFlingBehavior` for swipe
+- `LazyRow` with `rememberSnapFlingBehavior` for swipe
 - `animateFloatAsState` for zoom level transitions
 - `nestedScroll` for image + info sheet coordination
+
+<PhoneMockup
+  variant="cart-swipe"
+  title="Animated Cart & Price Transitions"
+  caption="Tap + / - in the preview to see how animated state changes smoothly update price and item quantity."
+/>
 
 ## Common mistakes
 - **Animating layout properties**: `animateDpAsState` for width/height → relayout every frame. Use `graphicsLayer`.
@@ -169,6 +199,18 @@ A: `AnimatedVisibility(visible) { FullScreenViewer() }` with `Enter/Exit` transi
 - `nestedScroll` = coordinate scroll containers
 - `AnimatedVisibility` / `AnimatedContent` = enter/exit animations
 - `AnimationSpec`: tween, spring, keyframes
+
+<QuickCheck
+  question="Why should you prefer Modifier.graphicsLayer { scaleX = scale; alpha = a } over animating Modifier.padding() or Modifier.size() directly?"
+  options={[
+    "graphicsLayer runs during the Draw phase on the GPU without triggering Composition or Layout passes",
+    "graphicsLayer disables spring physics",
+    "Modifier.size() cannot accept animated values",
+    "graphicsLayer automatically persists animation state across process death"
+  ]}
+  correctIndex={0}
+  explanation="Reading animated state inside the graphicsLayer lambda defers the read to the Draw phase—avoiding expensive per-frame Composition and Layout re-measurements."
+/>
 
 ## References
 - [Animations](https://developer.android.com/jetpack/compose/animation)

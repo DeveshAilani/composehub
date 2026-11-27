@@ -22,6 +22,9 @@ import { useTTS } from '../hooks/useTTS'
 import { useReadingProgress } from '../hooks/useReadingProgress'
 import { TableOfContents, type Heading } from '../components/TableOfContents'
 import { MdxPre } from '../components/CodeBlock'
+import { Callout, QuickCheck } from '../components/tutorial/Callout'
+import { PhoneMockup } from '../components/tutorial/PhoneMockup'
+import { ComposeDiagram } from '../components/tutorial/ComposeDiagram'
 import {
   getAdjacentTopics,
   formatTitle,
@@ -34,6 +37,10 @@ import { getOrderedModules, getTopicMdxModule } from '../utils/modules'
 
 const mdxComponents = {
   pre: MdxPre,
+  Callout,
+  QuickCheck,
+  PhoneMockup,
+  ComposeDiagram,
 }
 
 export default function TopicPage() {
@@ -190,7 +197,7 @@ export default function TopicPage() {
                 </>
               )}
               <span className="text-[var(--color-fg)] font-medium truncate">
-                {formatTitle(slug)}
+                {meta ? formatTitle(meta.title) : formatTitle(slug)}
               </span>
             </nav>
 
@@ -215,6 +222,11 @@ export default function TopicPage() {
                       <Clock size={13} />
                       {meta.estimatedMinutes} min read
                     </span>
+                    {meta.interviewCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border border-[var(--color-border)]">
+                        {meta.interviewCount} Interview Q&amp;As
+                      </span>
+                    )}
                   </>
                 )}
               </div>

@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'animatable',
+  title: 'Animatable: Imperative, Gesture-Driven Animation Control',
+  module: 'animations-gestures',
+  difficulty: 'advanced',
+  estimatedMinutes: 9,
+  tags: ['animatable', 'gestures', 'velocity', 'snapto', 'animateto', 'graphicslayer'],
+  prerequisites: ['animations-gestures'],
+  related: ['modifier-internals', 'performance-optimization'],
+  interviewCount: 9,
+  order: 2,
+}
+
 # Animatable: Low-Level Animation Control
 
 ## Concept
@@ -8,10 +21,15 @@ High-level APIs (`animate*AsState`, `updateTransition`) are declarative and tied
 
 ## How it works
 - **`Animatable(initialValue, TwoWayConverter)`**: Holds current value + target
-- **`animateTo(target, spec)`**: Suspends until animation completes
-- **`snapTo(value)`**: Instantly sets value, cancels animation
-- **`deferTargetValue()`**: Delays target update until next frame (gesture sync)
-- **`velocity`**: Current animation velocity (for gesture handoff)
+- **`animateTo(target, spec, initialVelocity)`**: Suspends until animation completes (returns `AnimationResult`)
+- **`snapTo(value)`**: Instantly sets value, cancels running animation (ideal during active drag)
+- **`updateBounds(lowerBound, upperBound)`**: Clamps animation range without extra math
+- **`velocity`**: Current animation velocity (for seamless gesture handoff)
+
+<ComposeDiagram
+  type="animation-curves"
+  caption="Preview spring vs tween curves—Animatable supports any AnimationSpec plus initialVelocity handoff."
+/>
 
 ## Code example
 ```kotlin
@@ -26,26 +44,32 @@ class SwipeToDismissState : Animatable<Float, AnimationVector1D>(0f, Float.Vecto
 fun SwipeableCard(content: @Composable () -> Unit, onDismiss: () -> Unit) {
     val offsetX = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    val velocityTracker = remember { VelocityTracker() }
     
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .offset { IntOffset(offsetX.value.roundToInt(), 0) }
             .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragStart = { offsetX.snapTo(0f) }, // Instant reset on new drag
-                    onDrag = { change, dragAmount ->
+                detectHorizontalDragGestures(
+                    onDragStart = { velocityTracker.resetTracking() },
+                    onHorizontalDrag = { change, dragAmount ->
                         change.consume()
-                        // Defer target for smooth finger-following
-                        offsetX.deferTargetValue()
-                        offsetX.value = (offsetX.value + dragAmount.x).coerceIn(-300f, 0f)
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        scope.launch {
+                            offsetX.snapTo((offsetX.value + dragAmount).coerceIn(-300f, 0f))
+                        }
                     },
                     onDragEnd = {
+                        val velocity = velocityTracker.calculateVelocity().x
                         scope.launch {
-                            if (offsetX.value < -150) {
-                                offsetX.animateTo(-300f, tween(200)).onComplete { onDismiss() }
+                            if (offsetX.value < -150f || velocity < -600f) {
+                                val result = offsetX.animateTo(-300f, tween(200), initialVelocity = velocity)
+                                if (result.endReason == AnimationEndReason.Finished) {
+                                    onDismiss()
+                                }
                             } else {
-                                offsetX.animateTo(0f, spring())
+                                offsetX.animateTo(0f, spring(), initialVelocity = velocity)
                             }
                         }
                     }
@@ -192,11 +216,23 @@ class Animatable<T, V: AnimationVector>(
 
 ## Quick revision
 - `Animatable` = imperative, low-level animation
-- `animateTo` = suspend, `snapTo` = instant, `deferTargetValue` = gesture sync
-- Use with `graphicsLayer` for zero-recomposition animations
-- `velocity` enables gesture→animation handoff
-- `TwoWayConverter` maps value ↔ AnimationVector
-- High-level APIs (`animate*AsState`, `Transition`) built on `Animatable`
+- `animateTo` = suspend (`AnimationResult`), `snapTo` = instant during drag
+- Use with `graphicsLayer` or `offset { }` for zero-recomposition animations
+- `VelocityTracker` + `initialVelocity` enables seamless gesture→spring handoff
+- `TwoWayConverter` maps value ↔ `AnimationVector`
+- High-level APIs (`animate*AsState`, `Transition`) are built on `Animatable`
+
+<QuickCheck
+  question="During an active drag gesture, which Animatable method should you call on each pointer move event?"
+  options={[
+    "animateTo() with tween(300)",
+    "snapTo() inside a coroutine so the UI follows the finger instantaneously without lag",
+    "stop()",
+    "updateTransition()"
+  ]}
+  correctIndex={1}
+  explanation="snapTo() cancels any in-flight animation and sets the value immediately on the current frame so the card tracks the user's finger 1:1, then animateTo(..., initialVelocity) runs when the finger lifts."
+/>
 
 ## References
 - [Animatable](https://developer.android.com/reference/kotlin/androidx/compose/animation/core/Animatable)

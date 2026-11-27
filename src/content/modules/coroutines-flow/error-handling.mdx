@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'error-handling',
+  title: 'Error Handling in Flow & ViewModel: Retry, Catch & Offline UI',
+  module: 'coroutines-flow',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['error-handling', 'flow', 'retry', 'sealed-interface', 'offline'],
+  prerequisites: ['coroutines-flow-integration'],
+  related: ['networking-retrofit-coil', 'room-datastore-persistence'],
+  interviewCount: 8,
+  order: 2,
+}
+
 # Error Handling in Flow & ViewModel: Retry, Catch, and User-Facing Errors
 
 ## Concept
@@ -145,18 +158,18 @@ fun ProductScreen(viewModel: ProductViewModel = hiltViewModel()) {
         }
     }
     
-    when (uiState) {
+    when (val state = uiState) {
         is UiState.Loading -> LoadingScreen()
         is UiState.Error -> ErrorScreen(
-            message = when (uiState.error) {
+            message = when (state.error) {
                 is AppError.Offline -> "You're offline. Check connection."
                 is AppError.Network -> "Connection error. Tap to retry."
-                is AppError.Server -> "Server error (${uiState.error.code})"
+                is AppError.Server -> "Server error (${state.error.code})"
                 else -> "Something went wrong"
             },
             onRetry = { viewModel.loadProductsWithRetry(currentCategory) }
         )
-        is UiState.Success -> ProductList(uiState.products)
+        is UiState.Success -> ProductList(state.products)
     }
 }
 
@@ -180,6 +193,12 @@ fun ErrorScreen(message: String, onRetry: () -> Unit) {
 - **Offline mode**: Show cached products with "You're offline" banner. Auto-retry when connection restored (`ConnectivityManager` callback → `viewModel.loadProducts()`).
 - **Rate limiting**: Server returns 429 → exponential backoff retry (1s, 2s, 4s) with "Too many requests, retrying..." toast.
 - **Auth expiry**: 401 → emit `UiEvent.Navigate("login")` → clear token → redirect.
+
+<PhoneMockup
+  variant="error-retry"
+  title="Graceful Offline & Retry Fallback"
+  caption="When a network call fails, keep cached catalog data available or render a clear actionable Retry state."
+/>
 
 ## Common mistakes
 - **Try/catch in composable**: Wrong layer. Handle in ViewModel/Repository.
@@ -231,8 +250,20 @@ A: `UiState` = `Success(products, stale = true)` or `Error(error, previousProduc
 - Repository: `try/catch` → `Result.Success/Failure`
 - ViewModel: `StateFlow<UiState>` + `SharedFlow<UiEvent>`
 - Retry: exponential backoff in ViewModel or Flow `retryWhen`
-- UI: `when (uiState) { Error -> ErrorScreen(onRetry) }`
+- UI: `when (val state = uiState) { is UiState.Error -> ErrorScreen(onRetry) }`
 - Offline-first: cached data + offline banner + auto-retry
+
+<QuickCheck
+  question="Why should you use Flow's .catch { } operator or sealed Result wrappers instead of try/catch directly inside a @Composable?"
+  options={[
+    "Kotlin forbids try/catch inside @Composable functions completely",
+    "Composables should remain pure renderers of UiState while ViewModel/Repository map errors cleanly off the UI layer",
+    "Flow.catch automatically retries failed HTTP calls 10 times",
+    "try/catch disables recomposition"
+  ]}
+  correctIndex={1}
+  explanation="Catching and mapping errors into typed UiState in the Repository/ViewModel keeps UI composables stateless, testable, and free of business error logic."
+/>
 
 ## References
 - [Flow error handling](https://kotlinlang.org/docs/flow.html#catching-exceptions)

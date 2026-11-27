@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'large-scale-architecture',
+  title: 'Large-Scale Compose Architecture: Modularization & Trade-Offs',
+  module: 'advanced-interview',
+  difficulty: 'advanced',
+  estimatedMinutes: 11,
+  tags: ['architecture', 'modularization', 'design-system', 'build-performance', 'convention-plugins'],
+  prerequisites: ['repository-di', 'material3-theming'],
+  related: ['lenskart-capstone-project', 'compose-migration'],
+  interviewCount: 11,
+  order: 3,
+}
+
 # Large-Scale Compose Architecture: Modularization, Trade-offs, and Patterns
 
 ## Concept
@@ -205,6 +218,18 @@ A: Design system `LenskartTokens` → `MaterialTheme` mapping. Change token → 
 - Build: convention plugins, Compose compiler reports, KSP not kapt
 - Trade-offs documented: hoisting, navigation, theming, testing
 - Team autonomy via feature module isolation
+
+<QuickCheck
+  question="In a 6-team multi-module Compose app, how do you eliminate daily merge conflicts inside the root AppNavHost?"
+  options={[
+    "Put all 50 screens in :app",
+    "Have each :feature:* module expose a NavGraphBuilder extension function (e.g. catalogGraph()) and wire only those top-level extensions in :app",
+    "Create 50 separate Android Activities",
+    "Disable type-safe Navigation"
+  ]}
+  correctIndex={1}
+  explanation="Having each feature module own its internal routes inside a NavGraphBuilder.featureGraph(...) extension keeps feature details encapsulated and eliminates merge conflicts in :app."
+/>
 
 ## References
 - [Modularization](https://developer.android.com/topic/modularization)

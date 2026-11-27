@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'mvi-udf',
+  title: 'MVI & Unidirectional Data Flow: State, Intents & Reducers',
+  module: 'navigation-architecture',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['mvi', 'udf', 'reducer', 'stateflow', 'sharedflow', 'intents'],
+  prerequisites: ['mvvm-viewmodel'],
+  related: ['repository-di', 'error-handling'],
+  interviewCount: 8,
+  order: 3,
+}
+
 # MVI & Unidirectional Data Flow: State, Events, and Reducers
 
 ## Concept
@@ -201,6 +214,23 @@ val effects = MutableSharedFlow<Effect>()
 - Side effects after `update` or via `SharedFlow<Effect>`
 - Testable: `reduce(state, intent)` → assert
 - Immutable state = `@Immutable` data classes
+
+<ComposeDiagram
+  type="mvvm-vs-mvi"
+  caption="Quick comparison between MVVM and MVI patterns."
+/>
+
+<QuickCheck
+  question="Why should an MVI reducer function be pure (no network calls, no random IDs, no side effects)?"
+  options={[
+    "So state transitions are deterministic, thread-safe inside StateFlow.update { }, and trivially unit-testable",
+    "Because Kotlin forbids suspend functions inside ViewModel",
+    "Because Compose runs reducers during the Draw phase",
+    "So SharedFlow automatically converts to Room"
+  ]}
+  correctIndex={0}
+  explanation="StateFlow.update { ... } may retry its transform lambda under concurrent updates, so the reducer must be pure, side-effect-free, and deterministic."
+/>
 
 ## References
 - [MVI in Compose](https://developer.android.com/jetpack/compose/architecture#mvi)

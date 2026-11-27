@@ -46,6 +46,10 @@ export function getOrderedModules(): Module[] {
     moduleMap.get(moduleSlug)!.topics.push(topicMeta)
   })
 
+  for (const mod of moduleMap.values()) {
+    mod.topics.sort((a, b) => (a.order ?? 99) - (b.order ?? 99) || a.title.localeCompare(b.title))
+  }
+
   cachedModules = getModuleOrder()
     .map((slug) => moduleMap.get(slug))
     .filter((m): m is Module => m !== undefined)

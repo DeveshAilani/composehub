@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'layout-system',
+  title: 'Custom Layouts: Constraints, Measure, Place & Intrinsics',
+  module: 'layout-system',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['layout', 'constraints', 'measure', 'placeable', 'intrinsics', 'subcomposelayout'],
+  prerequisites: ['layouts-scaffold'],
+  related: ['modifier-internals', 'lazy-column-grid'],
+  interviewCount: 8,
+  order: 2,
+}
+
 # Layout System: Measure, Place, and Custom Layouts
 
 ## Concept
@@ -12,6 +25,11 @@ Single-pass layout is faster and more predictable. Constraint-based enables resp
 3. **Place**: Parent calls `placeable.place(x, y)` for each child in its `place` block
 4. **Intrinsics**: `minIntrinsicWidth/Height`, `maxIntrinsicWidth/Height` for parent queries
 
+<ComposeDiagram
+  type="constraints"
+  caption="Compose measures every child in a single pass: constraints flow down, measured sizes flow up, and placements run inside layout()."
+/>
+
 ## Code example
 ```kotlin
 // Built-in: Column measures children with Constraints(minWidth, maxWidth, 0, Infinity)
@@ -21,31 +39,44 @@ Single-pass layout is faster and more predictable. Constraint-based enables resp
 @Composable
 fun FlowLayout(
     modifier: Modifier = Modifier,
-    horizontalArrangement: Arrangement.Horizontal = Arrangement.Start,
-    verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+    horizontalSpacing: Dp = 8.dp,
+    verticalSpacing: Dp = 8.dp,
     content: @Composable () -> Unit
 ) {
     Layout(content, modifier) { measurables, constraints ->
-        // Measure all children with max constraints
-        val placeables = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
-        
-        // Layout logic: place in rows
+        val hGap = horizontalSpacing.roundToPx()
+        val vGap = verticalSpacing.roundToPx()
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val placeables = measurables.map { it.measure(childConstraints) }
+
+        val positions = ArrayList<IntOffset>(placeables.size)
         var x = 0
         var y = 0
         var rowHeight = 0
+        var maxRowWidth = 0
+
         placeables.forEach { placeable ->
-            if (x + placeable.width > constraints.maxWidth) {
-                // Wrap to next row
+            if (x > 0 && x + placeable.width > constraints.maxWidth) {
+                maxRowWidth = maxOf(maxRowWidth, x - hGap)
                 x = 0
-                y += rowHeight + verticalArrangement.spacing
+                y += rowHeight + vGap
                 rowHeight = 0
             }
-            placeable.place(x, y)
-            x += placeable.width + horizontalArrangement.spacing
-            rowHeight = max(rowHeight, placeable.height)
+            positions.add(IntOffset(x, y))
+            x += placeable.width + hGap
+            rowHeight = maxOf(rowHeight, placeable.height)
         }
-        
-        layout(constraints.maxWidth, y + rowHeight) { }
+        maxRowWidth = maxOf(maxRowWidth, (x - hGap).coerceAtLeast(0))
+
+        val totalWidth = constraints.constrainWidth(maxRowWidth)
+        val totalHeight = constraints.constrainHeight(y + rowHeight)
+
+        // Placeables MUST be placed inside the layout {} placement block
+        layout(totalWidth, totalHeight) {
+            placeables.forEachIndexed { index, placeable ->
+                placeable.placeRelative(positions[index])
+            }
+        }
     }
 }
 
@@ -54,6 +85,12 @@ FlowLayout {
     products.forEach { ProductChip(it) }
 }
 ```
+
+<PhoneMockup
+  variant="filter-chips"
+  title="Lenskart Wrapping Filter Chips"
+  caption="Tap chips inside the preview to see how FlowLayout / FlowRow wraps filter pills cleanly onto new rows."
+/>
 
 ## Lenskart-inspired scenario
 Product filter chips (Brand, Shape, Color, Price). Chips wrap to next row based on screen width.
@@ -116,10 +153,22 @@ Draw pass: draws in tree order
 ## Quick revision
 - Single-pass: constraints down → sizes up → place
 - `Layout` composable = custom layout entry point
-- Measure once per child, store Placeable
+- Measure once per child, store `Placeable`, place inside `layout(w, h) { }`
 - `SubcomposeLayout` for constraint-dependent children
 - `Lookahead` for predictive animations
 - Intrinsics for cross-child coordination
+
+<QuickCheck
+  question="Why does Compose forbid calling measurable.measure() twice on the same child in a single Layout pass?"
+  options={[
+    "Because children are immutable after Draw",
+    "To guarantee O(N) linear single-pass layout performance and prevent exponential measure blowups",
+    "Because Placeable cannot store width and height",
+    "Because SubcomposeLayout measures everything automatically"
+  ]}
+  correctIndex={1}
+  explanation="Forcing single-pass measurement prevents nested layouts from causing O(2^N) exponential re-measurement passes. Use Intrinsics if a parent needs a lightweight size query first."
+/>
 
 ## References
 - [Custom layouts](https://developer.android.com/jetpack/compose/layouts/custom)

@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'recomposition-skipping',
+  title: 'Recomposition: Skipability, Stability & Strong Skipping',
+  module: 'composition-recomposition',
+  difficulty: 'intermediate',
+  estimatedMinutes: 8,
+  tags: ['recomposition', 'skipping', 'stability', 'immutable', 'stable'],
+  prerequisites: ['compose-basics', 'remember-mutablestate'],
+  related: ['compiler-stability-skipping', 'performance-optimization'],
+  interviewCount: 7,
+  order: 1,
+}
+
 # Recomposition: Skipability, Stability, and the Compiler
 
 ## Concept
@@ -12,6 +25,11 @@ Without skipping, a single state change at the root would recompose the entire t
 3. A composable is **skippable** if ALL parameters are stable
 4. At runtime, before re-executing, Composer compares new parameter values with previous via `equals()`
 5. If all stable params equal, composable is skipped entirely
+
+<ComposeDiagram
+  type="recomposition-tree"
+  caption="Click the buttons to see how smart recomposition only re-runs affected scopes while skipping unchanged ProductCards."
+/>
 
 ## Code example
 ```kotlin
@@ -77,8 +95,8 @@ A: Lambdas are objects. Each composition creates a new lambda instance. `equals(
 A: Built-in: primitives, Strings, data classes with stable fields, State objects. Custom: `@Stable`/`@Immutable` annotations or compiler inference.
 
 ### Advanced
-**Q: Explain the "strong skipping" mode (Compose 1.2+).**
-A: Previously, if *any* parameter was unstable, entire composable was not skippable. Strong skipping: unstable params don't block skipping of stable ones. Composer compares stable params first; if equal, skips even if unstable params changed (but still calls composable if unstable params actually read).
+**Q: Explain "strong skipping" mode (Compose Compiler 1.5.4+ / default in 2.0).**
+A: Previously, if *any* parameter was unstable, the entire composable was non-skippable. With Strong Skipping: 1) composables with unstable parameters become skippable (unstable params are compared by instance equality `===`, stable params by `equals()`), and 2) lambdas capturing unstable values are automatically memoized via `remember`.
 
 **Q: What is `@NonRestartableComposable`?**
 A: Tells compiler this composable never restarts — used for inline helpers like `Box`, `Row`. Avoid manually.
@@ -96,12 +114,24 @@ A: Toolbar reads `wishlistCount` (stable Int). Rows don't read it. Button click 
 3. **Codegen**: Emits JVM bytecode with `Composer` calls and skip checks
 
 ## Quick revision
-- Skippable = all params stable
-- Stable = immutable OR observable via State
+- Skippable = all params stable (or Strong Skipping enabled)
+- Stable = immutable OR observable via Snapshot State
 - `@Immutable` > `@Stable` > unstable
-- `remember` lambdas to stabilize callbacks
-- Use `SnapshotStateList/Map` for observable collections
-- Strong skipping (1.2+) compares stable params independently
+- `remember` lambdas (automatic under Strong Skipping) to stabilize callbacks
+- Use `SnapshotStateList/Map` or `kotlinx.collections.immutable` for stable collections
+- Strong skipping (Compiler 1.5.4+ / Kotlin 2.0 default) compares unstable params by `===` and memoizes lambdas
+
+<QuickCheck
+  question="Under Strong Skipping Mode (Compose Compiler 2.0), how are unstable parameters compared when deciding whether to skip a composable?"
+  options={[
+    "They are never compared and always force recomposition",
+    "They are compared by structural equals()",
+    "They are compared by referential equality (===), while stable parameters use equals()",
+    "They are serialized to a Bundle first"
+  ]}
+  correctIndex={2}
+  explanation="Strong Skipping makes composables with unstable parameters skippable by checking referential equality (===) for unstable parameters and Object.equals() for stable parameters."
+/>
 
 ## References
 - [Compose compiler metrics](https://developer.android.com/jetpack/compose/stability)

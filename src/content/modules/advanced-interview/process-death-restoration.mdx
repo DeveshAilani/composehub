@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'process-death-restoration',
+  title: 'Process Death & State Restoration: SavedStateHandle & UDF',
+  module: 'advanced-interview',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['process-death', 'savedstatehandle', 'remembersaveable', 'restoration', 'bundle'],
+  prerequisites: ['remember-saveable', 'mvvm-viewmodel'],
+  related: ['room-datastore-persistence', 'advanced-scenarios'],
+  interviewCount: 10,
+  order: 2,
+}
+
 # Process Death & State Restoration: SavedStateHandle, rememberSaveable, and UDF
 
 ## Concept
@@ -79,11 +92,12 @@ fun ProductDetailScreen(viewModel: ProductDetailViewModel) {
         }
     }
     
-    when (uiState) {
+    when (val state = uiState) {
         is UiState.Success -> ProductContent(
-            product = uiState.product,
+            product = state.product,
             onSearchChange = { searchQuery = it }
         )
+        else -> Unit
     }
 }
 ```
@@ -181,10 +195,22 @@ A: Cart stored in `remember` not `rememberSaveable` or ViewModel. Fix: `CartView
 ## Quick revision
 - Process death = OS kills background app
 - Survives: ViewModel (`SavedStateHandle`), `rememberSaveable`
-- Dies: `remember`, `mutableStateOf`, `StateFlow` (unless in ViewModel)
+- Dies: `remember`, `mutableStateOf`, `StateFlow` (unless in ViewModel + `SavedStateHandle`)
 - Test: "Don't keep activities" + `adb shell am kill`
 - Save: user input, scroll, selections. Not derived data.
 - `LazyListState`: save index + offset
+
+<QuickCheck
+  question="Which adb command reliably simulates Android OS background process death while testing state restoration?"
+  options={[
+    "adb reboot",
+    "Background the app first (Home button), then run adb shell am kill <packageName>",
+    "adb uninstall <packageName>",
+    "Rotate the device twice"
+  ]}
+  correctIndex={1}
+  explanation="Pressing Home puts the app in background (saving its SavedState Bundle), and adb shell am kill terminates the cached process so returning via Recents triggers full process-death restoration."
+/>
 
 ## References
 - [SavedStateHandle](https://developer.android.com/topic/libraries/architecture/viewmodel-savedstate)

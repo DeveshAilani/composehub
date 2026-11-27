@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'performance-optimization',
+  title: 'Performance Optimization: Baseline Profiles & Metrics',
+  module: 'performance',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['performance', 'baseline-profiles', 'macrobenchmark', 'recomposition', 'graphicslayer'],
+  prerequisites: ['compiler-stability-skipping', 'lazy-column-grid'],
+  related: ['recomposition-skipping', 'animatable'],
+  interviewCount: 9,
+  order: 1,
+}
+
 # Performance Optimization: Baseline Profiles, Recomposition, and Metrics
 
 ## Concept
@@ -13,6 +26,11 @@ Performance in Compose = minimizing recomposition, efficient layout/draw, baseli
 - **`derivedStateOf`**: Cache derived calculations
 - **`@Stable`/`@Immutable`**: Enable skipping
 - **Hoist state**: Read state in leaf composables
+
+<ComposeDiagram
+  type="phases"
+  caption="Deferring state reads to Layout or Draw skips earlier phases and eliminates unnecessary recompositions."
+/>
 
 ### Layout/Draw optimization
 - **`Modifier.graphicsLayer`**: GPU transforms (scale, alpha, rotation) — no relayout
@@ -112,7 +130,19 @@ A: Caches calculation. Only notifies observers when *result* changes (via `equal
 A: Read state at the bottom (leaf), hoist write to top. Middle composables stateless. Minimizes recomposition scope.
 
 **Q: What is "strong skipping" and how does it affect performance?**
-A: Compiler 1.2+. Compares stable params independently. Unstable params don't block skipping if not read. Increases skip rate significantly.
+A: Introduced in Compose Compiler 1.5.4+ and enabled by default in Compose Compiler 2.0 (Kotlin 2.0.20+). Composables with unstable parameters become skippable (comparing unstable params by `===` and stable params by `equals()`), and lambdas are automatically memoized—dramatically increasing skip rates.
+
+<QuickCheck
+  question="What is the primary purpose of Baseline Profiles in Jetpack Compose apps?"
+  options={[
+    "To replace unit tests in CI",
+    "To pre-compile critical startup and scrolling code paths via ART AOT compilation on install, eliminating first-run JIT jank",
+    "To encrypt Room database files",
+    "To disable Compose stability checks"
+  ]}
+  correctIndex={1}
+  explanation="Baseline Profiles tell Android's ART runtime which classes and methods to Ahead-Of-Time (AOT) compile during app installation, drastically speeding up cold start and Compose frame rendering."
+/>
 
 **Q: How do you debug a composable that recomposes too often?**
 A: 1. Layout Inspector recomposition counts 2. Compiler report → check stability 3. Add `Modifier.recompositionCount()` 4. Trace with `Perfetto` 5. Check `derivedStateOf` usage

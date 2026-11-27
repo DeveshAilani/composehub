@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'remember-mutablestate',
+  title: 'Remember, MutableState & State Hoisting',
+  module: 'state-management',
+  difficulty: 'beginner',
+  estimatedMinutes: 8,
+  tags: ['state', 'remember', 'mutablestateof', 'state-hoisting', 'derivedstateof'],
+  prerequisites: ['core-ui-components'],
+  related: ['remember-saveable', 'recomposition-skipping'],
+  interviewCount: 7,
+  order: 1,
+}
+
 # Remember, MutableState, and State Hoisting
 
 ## Concept
@@ -43,10 +56,19 @@ fun SearchBar(query: String, onChange: (String) -> Unit) {
 ```
 
 ## Lenskart-inspired scenario
-Search screen with debounced queries. `SearchScreen` hoists `query` state. `SearchBar` is stateless — easy to preview with different queries. `ResultsList` observes `query` via `derivedStateOf` to debounce:
+Search screen with debounced queries. `SearchScreen` hoists `query` state. `SearchBar` is stateless — easy to preview with different queries. `ResultsList` observes a debounced query updated via `LaunchedEffect` (or `snapshotFlow { query }.debounce(300)`):
 ```kotlin
-val debouncedQuery = remember(query) { derivedStateOf { query.debounce(300) } }
+var debouncedQuery by remember { mutableStateOf("") }
+LaunchedEffect(query) {
+    delay(300)
+    debouncedQuery = query
+}
 ```
+
+<ComposeDiagram
+  type="udf"
+  caption="State Hoisting follows Unidirectional Data Flow: state flows down to stateless composables; events flow up."
+/>
 
 ## Common mistakes
 - **Forgetting `remember`**: `mutableStateOf("")` without `remember` creates new state every recomposition
@@ -91,8 +113,24 @@ A: Use `derivedStateOf` or `produceState` for derived values. For bidirectional 
 A: No subscription occurs. The read returns current value but won't trigger recomposition. Use `snapshotFlow { state.value }.collectAsState()` to bridge.
 
 ### Scenario-based
-**Q: User types in search box. You want to show suggestions after 300ms delay. How to implement without recomposing on every keystroke?**
-A: Hoist `query` in parent. In child: `val debounced = remember(query) { derivedStateOf { query.debounce(300) } }`. `debounced` only changes after pause, so suggestions recompose once.
+**Q: User types in search box. You want to show suggestions after 300ms delay. How to implement without triggering network calls on every keystroke?**
+A: Hoist `query` in parent, then use `LaunchedEffect(query) { delay(300); onDebouncedQuery(query) }` (or `snapshotFlow { query }.debounce(300)` in `ViewModel`/`LaunchedEffect`). When `query` changes again before 300ms, `LaunchedEffect` cancels the pending delay and restarts cleanly!
+
+<Callout type="exercise" title="Hands-On Exercise">
+Refactor a stateful `CouponBox()` that stores `var code by remember { mutableStateOf("") }` internally into a stateless `CouponBox(code: String, onCodeChange: (String) -> Unit, onApply: () -> Unit)` composable with state hoisted to its parent.
+</Callout>
+
+<QuickCheck
+  question="When should you use derivedStateOf { ... } instead of remember(key) { ... }?"
+  options={[
+    "When the output changes LESS frequently than the input state (e.g. showScrollToTop from firstVisibleItemIndex > 0)",
+    "Whenever you need to store a String across rotation",
+    "When making a Retrofit network call",
+    "When replacing ViewModel completely"
+  ]}
+  correctIndex={0}
+  explanation="derivedStateOf caches a calculation from State reads and only triggers recomposition when the computed result actually changes (such as scrollIndex > 0 flipping from false to true)."
+/>
 
 ## Deep dive: Snapshot isolation
 - Each frame gets a read-only snapshot
