@@ -4,8 +4,8 @@
 - **Always read memory first**: Before starting any task or making changes, read `.agents/memory/MEMORY.md` to use context from previous tasks.
 - **Always create/update memory**: For every task completed, record a concise entry in `.agents/memory/MEMORY.md` covering the goal, files modified/created, key decisions, and any pending follow-ups.
 
-## 2. Do Not Build Automatically
-- **Never run project builds** (e.g., `npm run build`, `vite build`, `tsc -b`, or similar build/bundle commands) unless the user explicitly asks to build the project.
+## 2. Always Build & Run at the End
+- **Always build and run**: At the end of any task that modifies code, run `npm run build` to verify the production build and ensure the dev server (`npm run dev`) is running.
 
 ## 3. Git Commit & Push Behavior
 - **Never push code or deploy automatically** (e.g., `git push` or deployment commands) unless the user explicitly asks to push it.

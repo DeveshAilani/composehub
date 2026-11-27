@@ -30,7 +30,7 @@ export const KOKORO_VOICES: VoiceOption[] = [
   },
 ]
 
-const MAX_CACHE_ENTRIES = 120
+const MAX_CACHE_ENTRIES = 250
 
 /**
  * Finds a genuine Neerja voice if exposed by the browser (e.g. Microsoft Edge
@@ -237,6 +237,11 @@ class TTSService {
     this.warmedUp = true
     const worker = this.ensureWorker()
     worker.postMessage({ type: 'init' })
+  }
+
+  hasCached(text: string, voiceKey: string, speed = 1): boolean {
+    const cacheKey = `${voiceKey}::${speed.toFixed(2)}::${text}`
+    return this.audioCache.has(cacheKey)
   }
 
   async synthesizeKokoro(text: string, voiceKey: string, speed = 1): Promise<string> {
