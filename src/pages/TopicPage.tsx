@@ -138,13 +138,10 @@ export default function TopicPage() {
     return () => setHasToc(false)
   }, [contentRef, slug, setHasToc])
 
-  // Pre-warm neural TTS model and topic chunks in the background right after lesson mount
+  // Pre-warm neural TTS model and topic chunks in the background immediately on lesson mount
   useEffect(() => {
     if (!contentRef) return
-    const timer = window.setTimeout(() => {
-      warmUp(contentRef)
-    }, 150)
-    return () => window.clearTimeout(timer)
+    warmUp(contentRef)
   }, [contentRef, slug, warmUp])
 
   // Track active heading in viewport

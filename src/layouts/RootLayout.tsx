@@ -7,6 +7,7 @@ import { Sidebar } from '../components/Sidebar'
 import { SearchModal } from '../components/SearchModal'
 import { BottomTabBar } from '../components/BottomTabBar'
 import { AuthorLink } from '../components/AuthorLink'
+import { ttsService } from '../services/ttsService'
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
@@ -28,6 +29,14 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       exitFocusMode()
     }
   }, [pathname, exitFocusMode])
+
+  // Pre-warm neural TTS model in the background shortly after app mount
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      ttsService.warmUp()
+    }, 800)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--color-bg)] text-[var(--color-fg)]">

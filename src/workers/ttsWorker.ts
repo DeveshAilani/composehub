@@ -29,8 +29,18 @@ async function ensureModel(): Promise<KokoroTTS> {
       })
     },
   })
-    .then((instance) => {
+    .then(async (instance) => {
       ttsInstance = instance
+      // Warm up ONNX WASM kernels once so the first real sentence synthesizes fast
+      try {
+        await instance.generate('Hi.', {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          voice: 'af_heart' as any,
+          speed: 1,
+        })
+      } catch {
+        // Ignore warmup errors
+      }
       self.postMessage({ type: 'ready' })
       return instance
     })

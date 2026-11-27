@@ -144,20 +144,10 @@ export function useTTS() {
     if (!hasWebSpeech) return
     const handleVoicesChanged = () => {
       const options = getAvailableVoiceOptions()
-      setState((prev) => {
-        const saved = localStorage.getItem(VOICE_STORAGE_KEY)
-        const nextVoiceId =
-          saved && options.some((v) => v.id === saved)
-            ? saved
-            : prev.voiceId === 'kokoro:af_heart' && findNeerjaSystemVoice()
-              ? 'system:neerja'
-              : prev.voiceId
-        return {
-          ...prev,
-          availableVoices: options,
-          voiceId: nextVoiceId,
-        }
-      })
+      setState((prev) => ({
+        ...prev,
+        availableVoices: options,
+      }))
     }
     window.speechSynthesis.addEventListener?.('voiceschanged', handleVoicesChanged)
     return () => {
