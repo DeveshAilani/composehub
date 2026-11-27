@@ -132,3 +132,13 @@ Use this file to persist context across tasks. Always read this before making up
 - **Included Changes**:
   - `GEMINI.md`, `.agents/memory/MEMORY.md`, `src/hooks/useTTS.ts`, `src/services/ttsService.ts`, `src/utils/ttsTextProcessor.ts`.
 - **Pending**: None.
+
+## 2026-11-27 — Fix GitHub Actions `npm ci` CUDA 404 Error
+- **Goal**: Fix `onnxruntime-node` postinstall 404 error (`onnxruntime-linux-x64-gpu-1.21.0.tgz`) during GitHub Pages CI `npm ci`.
+- **Files Modified**:
+  - `.github/workflows/deploy.yml` — Updated `npm ci` to `npm ci --onnxruntime-node-install-cuda=skip`.
+- **Pending**: Commit & push when user requests.
+
+## 2026-11-27 — Commit & Push CI Fix
+- **Goal**: Commit `.github/workflows/deploy.yml` CUDA skip fix and push to `origin/main`.
+- **Pending**: None.
