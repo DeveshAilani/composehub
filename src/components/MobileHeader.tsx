@@ -1,4 +1,4 @@
-import { Menu, Search, Sun, Moon, ListTree, Layers } from 'lucide-react'
+import { Menu, Search, Sun, Moon, Sparkles, Eye, ListTree, Layers } from 'lucide-react'
 import { Link, NavLink } from 'react-router-dom'
 import { useTheme } from '../contexts/ThemeContext'
 import { useBookmarks } from '../contexts/BookmarkContext'
@@ -18,7 +18,7 @@ export function MobileHeader({
   onOpenToc,
   showTocButton = false,
 }: TopHeaderProps) {
-  const { theme, toggle } = useTheme()
+  const { theme, setTheme } = useTheme()
   const { bookmarks } = useBookmarks()
   const { completed } = useProgress()
 
@@ -139,14 +139,72 @@ export function MobileHeader({
             </button>
           )}
 
-          <button
-            onClick={toggle}
-            className="p-2 rounded-lg hover:bg-[var(--color-bg-hover)] text-[var(--color-fg-muted)] hover:text-[var(--color-fg)] transition-colors"
-            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
+          <div
+            className="inline-flex items-center p-0.5 rounded-lg bg-[var(--color-bg-subtle)] border border-[var(--color-border)]"
+            role="group"
+            aria-label="Theme selector"
           >
-            {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-          </button>
+            <button
+              type="button"
+              onClick={() => setTheme('light')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors ${
+                theme === 'light'
+                  ? 'bg-[var(--color-bg-elevated)] text-[var(--color-accent)] shadow-sm'
+                  : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
+              }`}
+              aria-pressed={theme === 'light'}
+              aria-label="Light theme"
+              title="Light theme"
+            >
+              <Sun size={14} />
+              <span className="hidden md:inline">Light</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme('warm')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors ${
+                theme === 'warm'
+                  ? 'bg-[var(--color-bg-elevated)] text-[var(--color-accent)] shadow-sm'
+                  : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
+              }`}
+              aria-pressed={theme === 'warm'}
+              aria-label="Warm eye-care light theme"
+              title="Warm (Eye-friendly light) theme"
+            >
+              <Eye size={14} />
+              <span className="hidden md:inline">Warm</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme('dark')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors ${
+                theme === 'dark'
+                  ? 'bg-[var(--color-bg-elevated)] text-[var(--color-accent)] shadow-sm'
+                  : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
+              }`}
+              aria-pressed={theme === 'dark'}
+              aria-label="Dark theme"
+              title="Dark theme"
+            >
+              <Moon size={14} />
+              <span className="hidden md:inline">Dark</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme('syntax')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors ${
+                theme === 'syntax'
+                  ? 'bg-[var(--color-bg-elevated)] text-[var(--color-accent)] shadow-sm'
+                  : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
+              }`}
+              aria-pressed={theme === 'syntax'}
+              aria-label="Syntax theme"
+              title="Syntax (Tailwind UI) theme"
+            >
+              <Sparkles size={14} />
+              <span className="hidden md:inline">Syntax</span>
+            </button>
+          </div>
         </div>
       </div>
     </header>
