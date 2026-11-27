@@ -1,0 +1,157 @@
+export const meta = {
+  slug: 'room-datastore-persistence',
+  title: 'Room Database & DataStore: Offline-First Persistence',
+  module: 'data-networking',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['room', 'datastore', 'sqlite', 'offline-first', 'persistence', 'flow'],
+  prerequisites: ['networking-retrofit-coil', 'coroutines-flow-integration'],
+  related: ['repository-di', 'process-death-restoration'],
+  interviewCount: 6,
+  order: 2,
+}
+
+# Room Database & DataStore: Offline-First Persistence
+
+## Concept
+Android apps persist local data in two ways:
+- **Room Database**: Structured relational data (product catalog cache, wishlist items, offline cart) with reactive `Flow<List<T>>` queries.
+- **Jetpack DataStore (Preferences / Proto)**: Lightweight asynchronous key-value settings (dark mode toggle, selected store city, recent search strings).
+
+## Why
+Instead of showing an empty loading spinner every time the user opens the app (or loses metro connectivity), **Offline-First architecture** treats Room as the **Single Source of Truth**: the UI observes Room's `Flow` immediately while Retrofit refreshes data in the background.
+
+<ComposeDiagram
+  type="offline-first"
+  caption="Offline-First pipeline: Compose UI observes Room's Flow reactively; network sync updates Room."
+/>
+
+## 1. Room Entity, DAO & Reactive Flow
+```kotlin
+@Entity(tableName = "wishlist_frames")
+data class WishlistEntity(
+    @PrimaryKey val productId: Long,
+    val name: String,
+    val price: Int,
+    val imageUrl: String,
+    val addedAtMillis: Long
+)
+
+@Dao
+interface WishlistDao {
+    // Emits automatically whenever the table changes!
+    @Query("SELECT * FROM wishlist_frames ORDER BY addedAtMillis DESC")
+    fun observeWishlist(): Flow<List<WishlistEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun addToWishlist(item: WishlistEntity)
+
+    @Query("DELETE FROM wishlist_frames WHERE productId = :id")
+    suspend fun removeFromWishlist(id: Long)
+}
+```
+
+### Connecting Room Flow → ViewModel → Compose
+```kotlin
+@HiltViewModel
+class WishlistViewModel @Inject constructor(
+    private val dao: WishlistDao
+) : ViewModel() {
+
+    val wishlist: StateFlow<List<WishlistEntity>> = dao.observeWishlist()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    fun remove(id: Long) {
+        viewModelScope.launch { dao.removeFromWishlist(id) }
+    }
+}
+
+@Composable
+fun WishlistScreen(viewModel: WishlistViewModel = hiltViewModel()) {
+    val items by viewModel.wishlist.collectAsStateWithLifecycle()
+
+    LazyColumn {
+        items(items, key = { it.productId }) { frame ->
+            WishlistRow(frame = frame, onRemove = { viewModel.remove(frame.productId) })
+        }
+    }
+}
+```
+
+## 2. Preferences DataStore (Settings & Filters)
+Unlike `SharedPreferences`, **DataStore** never blocks the UI thread and exposes `Flow<Preferences>` natively:
+
+```kotlin
+val Context.userPrefsStore by preferencesDataStore(name = "lenskart_prefs")
+
+class UserPreferencesRepository @Inject constructor(
+    @ApplicationContext private val context: Context
+) {
+    private val DARK_MODE_KEY = booleanPreferencesKey("dark_mode")
+
+    val isDarkMode: Flow<Boolean> = context.userPrefsStore.data
+        .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+        .map { prefs -> prefs[DARK_MODE_KEY] ?: false }
+
+    suspend fun setDarkMode(enabled: Boolean) {
+        context.userPrefsStore.edit { prefs -> prefs[DARK_MODE_KEY] = enabled }
+    }
+}
+```
+
+<Callout type="lenskart">
+When a shopper taps the heart icon on a frame on the Home screen and immediately opens the Wishlist tab—or kills the app and reopens it offline—Room's `observeWishlist(): Flow` emits the updated list instantaneously across every screen subscribed to it.
+</Callout>
+
+<Callout type="mistake" title="Common Persistence Pitfalls">
+- **Reading `SharedPreferences` inside a `@Composable`**: Performs synchronous disk I/O on the main thread during composition and causes frame drops (StrictMode violations). Use `DataStore` + `ViewModel` `StateFlow`.
+- **Returning `List<T>` instead of `Flow<List<T>>` from Room DAO**: Forces manual re-querying after every insert/delete. Returning `Flow` makes UI updates automatic!
+- **Using `.allowMainThreadQueries()` in Room**: Blocks the UI thread and freezes Compose animations. Always use `suspend` or `Flow`.
+</Callout>
+
+<Callout type="exercise" title="Hands-On Exercise">
+Add a `suspend fun upsertAndSync(frames: List<FrameEntity>)` method using `@Transaction` in a Room DAO that clears stale cached catalog frames and inserts the fresh API batch atomically so Compose never sees a blank intermediate frame!
+</Callout>
+
+<QuickCheck
+  question="Why should Room DAOs wrap delete + insert operations in @Transaction when refreshing cached catalog data?"
+  options={[
+    "Without @Transaction, Flow collectors receive an empty intermediate emission between delete and insert, causing a visible UI flicker",
+    "Room refuses to compile @Insert without @Transaction",
+    "@Transaction compresses the SQLite database file",
+    "@Transaction makes DataStore synchronous"
+  ]}
+  correctIndex={0}
+  explanation="Each separate write triggers Room's invalidation tracker. Wrapping delete + insert inside @Transaction executes them atomically so Compose receives a single clean state update with zero flicker."
+/>
+
+## Interview Q&A
+
+### Basic
+**Q: When should you choose Room vs Jetpack DataStore?**
+A: Use **DataStore** for small settings, flags, and user preferences (theme, onboarding flag, auth token metadata). Use **Room** for structured, queryable collections (catalog cache, wishlist, cart, offline orders).
+
+**Q: Why is DataStore preferred over `SharedPreferences`?**
+A: `SharedPreferences` has synchronous APIs that can block the UI thread (`apply()` can still block on `fsync` during Activity `onStop`), lacks type safety, and has no built-in error handling or `Flow` API. DataStore is fully coroutine/Flow-based and transactional.
+
+### Intermediate
+**Q: How does Room notify a Compose screen automatically when a row changes?**
+A: Room generates an `InvalidationTracker` observer for tables referenced in a `Flow`-returning `@Query`. Any insert/update/delete re-runs the query on a background executor and emits the new list to `StateFlow` → `collectAsStateWithLifecycle()`.
+
+**Q: What does `SharingStarted.WhileSubscribed(5000)` do on a Room `Flow`?**
+A: Keeps the Room query active for 5 seconds after the last UI collector stops (surviving quick screen rotations without restarting the SQLite query), then unsubscribes when the app actually goes to the background.
+
+### Scenario-based
+**Q: A user opens the app in an elevator with no internet. You want to show cached eyeglasses immediately, refresh silently when online, and show a subtle banner if refresh fails. How do you design it?**
+A: Repository exposes `dao.observeCatalog(): Flow<List<Product>>` as the single source of truth for the list, plus a `suspend fun refreshCatalog(): Result<Unit>` that fetches Retrofit and upserts into Room inside `@Transaction`. ViewModel combines the Room `StateFlow` with a lightweight `isRefreshing` / `syncError` flag.
+
+<Callout type="takeaway" title="Quick Revision">
+- **Room** = structured relational data; **DataStore** = small key-value preferences
+- Observe Room with `Flow<List<T>>` + `stateIn(WhileSubscribed(5000))` + `collectAsStateWithLifecycle()`
+- Wrap multi-step cache refreshes in `@Transaction` to prevent empty-list UI flicker
+- Never run `SharedPreferences` or blocking Room queries during composition
+</Callout>

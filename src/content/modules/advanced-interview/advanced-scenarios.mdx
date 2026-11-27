@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'advanced-scenarios',
+  title: 'Advanced Interview Scenarios: Real-World Debugging & Fixes',
+  module: 'advanced-interview',
+  difficulty: 'advanced',
+  estimatedMinutes: 14,
+  tags: ['interview', 'debugging', 'scenarios', 'insets', 'recomposition', 'concurrency'],
+  prerequisites: ['performance-optimization', 'coroutines-flow-integration'],
+  related: ['lenskart-capstone-project', 'process-death-restoration'],
+  interviewCount: 8,
+  order: 4,
+}
+
 # Advanced Interview Scenarios: Real-World Problems and Solutions
 
 ## Concept
@@ -274,7 +287,7 @@ fun MasonryGrid(items: List<Product>, columns: Int = 2) {
 }
 ```
 
-**Follow-up**: How to animate item insertion? `Modifier.animateItemPlacement()` on item content.
+**Follow-up**: How to animate item insertion? `Modifier.animateItem()` (Foundation 1.7+) on item content.
 
 ---
 
@@ -334,6 +347,18 @@ fun addToCart_animatesCount() {
 - Optimistic UI + reconciliation = wishlist sync
 - `SubcomposeLayout` / `LazyLayout` = custom layouts
 - `TestAnimationClock` / `disableAnimations()` = deterministic tests
+
+<QuickCheck
+  question="A product list screen has a cart badge in the TopAppBar and 100 items in LazyColumn. Updating cartCount causes all 100 items to recompose. What is the cleanest fix?"
+  options={[
+    "Move LazyColumn to XML RecyclerView",
+    "Read cartCount inside a dedicated TopAppBar/CartBadge composable instead of the shared parent screen, keeping ProductList stateless",
+    "Wrap every ProductCard in DisposableEffect",
+    "Replace StateFlow with GlobalScope"
+  ]}
+  correctIndex={1}
+  explanation="By scoping the State read to the smallest composable that actually displays cartCount (the badge/toolbar), the parent and LazyColumn are never invalidated when cartCount changes."
+/>
 
 ## References
 - [Common Compose issues](https://developer.android.com/jetpack/compose/troubleshooting)

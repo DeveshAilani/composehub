@@ -15,7 +15,7 @@ export interface SearchIndexEntry {
   content: string;
 }
 
-const STORAGE_KEY = 'composehub:search-index';
+const STORAGE_KEY = 'composehub:search-index:v2';
 
 function buildSearchIndex(modules: Module[]): SearchIndexEntry[] {
   const entries: SearchIndexEntry[] = [];

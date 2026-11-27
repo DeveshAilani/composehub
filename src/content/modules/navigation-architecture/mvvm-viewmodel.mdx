@@ -1,0 +1,171 @@
+export const meta = {
+  slug: 'mvvm-viewmodel',
+  title: 'MVVM & ViewModel: StateFlow, UDF & Screen Architecture',
+  module: 'navigation-architecture',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['mvvm', 'viewmodel', 'stateflow', 'udf', 'hilt', 'architecture'],
+  prerequisites: ['remember-mutablestate', 'navigation'],
+  related: ['mvi-udf', 'repository-di', 'coroutines-flow-integration'],
+  interviewCount: 6,
+  order: 2,
+}
+
+# MVVM & `ViewModel`: `StateFlow`, UDF & Screen Architecture
+
+## Concept
+In **MVVM (Model–View–ViewModel)** with Jetpack Compose:
+- **View (`@Composable`)**: Stateless UI observing `StateFlow<UiState>` via `collectAsStateWithLifecycle()` and emitting user events upward.
+- **`ViewModel`**: Survives configuration changes, launches coroutines in `viewModelScope`, talks to Repositories/UseCases, and exposes immutable UI state.
+- **Model (Repository / Domain)**: Fetches, caches, and persists data.
+
+## Why
+Composables can leave composition at any time (navigation, rotation, scrolling). A `ViewModel` outlives composition changes, cancels work cleanly in `onCleared()`, and keeps business logic completely unit-testable on the JVM.
+
+<ComposeDiagram
+  type="udf"
+  caption="Unidirectional Data Flow in MVVM: ViewModel exposes immutable StateFlow down; Composables send events up."
+/>
+
+## Clean MVVM Example (Lenskart Frame Detail)
+```kotlin
+sealed interface ProductDetailUiState {
+    data object Loading : ProductDetailUiState
+    data class Success(
+        val product: Product,
+        val isWishlisted: Boolean,
+        val selectedColor: String
+    ) : ProductDetailUiState
+    data class Error(val message: String) : ProductDetailUiState
+}
+
+@HiltViewModel
+class ProductDetailViewModel @Inject constructor(
+    private val repository: ProductRepository,
+    savedStateHandle: SavedStateHandle
+) : ViewModel() {
+
+    private val productId: Long = checkNotNull(savedStateHandle["productId"])
+
+    private val _uiState = MutableStateFlow<ProductDetailUiState>(ProductDetailUiState.Loading)
+    val uiState: StateFlow<ProductDetailUiState> = _uiState.asStateFlow()
+
+    init {
+        loadProduct()
+    }
+
+    fun loadProduct() {
+        viewModelScope.launch {
+            _uiState.value = ProductDetailUiState.Loading
+            repository.getProduct(productId)
+                .onSuccess { product ->
+                    _uiState.value = ProductDetailUiState.Success(
+                        product = product,
+                        isWishlisted = product.isWishlisted,
+                        selectedColor = product.colors.firstOrNull().orEmpty()
+                    )
+                }
+                .onFailure { err ->
+                    _uiState.value = ProductDetailUiState.Error(err.message ?: "Failed to load")
+                }
+        }
+    }
+
+    fun selectColor(color: String) {
+        _uiState.update { state ->
+            if (state is ProductDetailUiState.Success) state.copy(selectedColor = color) else state
+        }
+    }
+}
+```
+
+### Stateless Screen vs Stateful Route Wrapper
+```kotlin
+// Stateful route composable (connects ViewModel + Navigation)
+@Composable
+fun ProductDetailRoute(
+    onBackClick: () -> Unit,
+    viewModel: ProductDetailViewModel = hiltViewModel()
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    ProductDetailScreen(
+        uiState = uiState,
+        onSelectColor = viewModel::selectColor,
+        onRetry = viewModel::loadProduct,
+        onBackClick = onBackClick
+    )
+}
+
+// Pure stateless UI composable (easy to @Preview and UI test!)
+@Composable
+fun ProductDetailScreen(
+    uiState: ProductDetailUiState,
+    onSelectColor: (String) -> Unit,
+    onRetry: () -> Unit,
+    onBackClick: () -> Unit
+) {
+    when (uiState) {
+        ProductDetailUiState.Loading -> LoadingIndicator()
+        is ProductDetailUiState.Error -> ErrorView(uiState.message, onRetry)
+        is ProductDetailUiState.Success -> { /* render product + color chips */ }
+    }
+}
+```
+
+<ComposeDiagram
+  type="mvvm-vs-mvi"
+  caption="When to stick with clean MVVM vs upgrading to full MVI with explicit Intents and Reducers."
+/>
+
+<Callout type="lenskart">
+Splitting `ProductDetailRoute` (injects `hiltViewModel()`) from `ProductDetailScreen` (takes pure `uiState` + lambdas) lets Lenskart engineers write `@Preview`s for `Loading`, `Error`, and `Success` states and run fast Compose UI tests without mocking Hilt!
+</Callout>
+
+<Callout type="mistake" title="Common MVVM Mistakes">
+- **Passing `ViewModel` down into child composables**: Couples reusable cards to one screen's ViewModel and breaks `@Preview`. Pass only the data + event lambdas (`onClick`) children need.
+- **Calling `viewModel.loadProduct()` directly inside a composable body**: Runs on every recomposition! Trigger initial loads in `ViewModel.init {}` or via `stateIn(...)`.
+- **Using `LiveData` in new Compose code**: `StateFlow` works natively with Coroutines, requires a non-null initial value, and has no main-thread `postValue` quirks.
+</Callout>
+
+<Callout type="exercise" title="Hands-On Exercise">
+Refactor a `WishlistScreen(viewModel: WishlistViewModel)` into a stateful `WishlistRoute` and stateless `WishlistContent(items, onRemove)` composable, and add a `@Preview` showing 3 eyewear frames.
+</Callout>
+
+<QuickCheck
+  question="Why is it a best practice to separate ScreenRoute(viewModel) from ScreenContent(uiState, onAction)?"
+  options={[
+    "Compose forbids more than one parameter in a @Composable",
+    "It keeps the UI composable stateless, previewable, and testable without ViewModel/DI dependencies",
+    "It forces recomposition on every frame",
+    "ViewModel cannot emit StateFlow inside a Route composable"
+  ]}
+  correctIndex={1}
+  explanation="Decoupling the ViewModel wrapper from the pure UI composable lets @Preview render all states effortlessly and keeps UI tests free of Hilt or network fakes."
+/>
+
+## Interview Q&A
+
+### Basic
+**Q: Why use `ViewModel` in Jetpack Compose when we already have `remember` and `rememberSaveable`?**
+A: `remember` dies on rotation, and `rememberSaveable` is only for small `Bundle`-serializable UI state (like text or scroll index). `ViewModel` holds business logic, survives configuration changes in memory, manages `viewModelScope` coroutines, and integrates with DI.
+
+**Q: Difference between `viewModel()` and `hiltViewModel()`?**
+A: `viewModel()` uses the default `ViewModelProvider.Factory` (limited to empty or `SavedStateHandle` constructors unless you supply a factory). `hiltViewModel()` retrieves the Hilt-generated factory bound to the nearest `NavBackStackEntry` or `ComponentActivity`.
+
+### Intermediate
+**Q: Why prefer loading initial data in `ViewModel.init {}` or `SharingStarted.WhileSubscribed(5000)` instead of `LaunchedEffect(Unit)`?**
+A: `LaunchedEffect(Unit)` re-triggers on every rotation because the Activity/Composition is recreated! Triggering in `ViewModel.init {}` or using `flow.stateIn(viewModelScope, WhileSubscribed(5000), ...)` runs once per ViewModel lifetime.
+
+**Q: How is `ViewModel` scoped when using Compose Navigation?**
+A: Each `NavBackStackEntry` implements `ViewModelStoreOwner`. So calling `hiltViewModel()` inside `composable<ProductDetailRoute>` scopes that ViewModel to that navigation destination and clears it only when popped from the back stack.
+
+### Scenario-based
+**Q: Two screens in a checkout flow (Address and Payment) need to share the same `CheckoutViewModel`. How do you share it cleanly?**
+A: Place both screens inside a nested navigation graph (`navigation<CheckoutGraph>(...)`), then obtain the parent back stack entry (`remember(backStackEntry) { navController.getBackStackEntry<CheckoutGraph>() }`) and pass it to `hiltViewModel(parentEntry)`.
+
+<Callout type="takeaway" title="Quick Revision">
+- Separate stateful `Route(viewModel)` from stateless `Screen(uiState, callbacks)`
+- Expose immutable `StateFlow<UiState>` using `_uiState.update { ... }`
+- Load initial data in `ViewModel.init` or `stateIn(WhileSubscribed(5000))`—not `LaunchedEffect(Unit)`
+- Scope shared ViewModels to a parent `NavBackStackEntry` graph
+</Callout>

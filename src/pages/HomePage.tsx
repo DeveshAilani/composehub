@@ -25,6 +25,7 @@ export default function HomePage() {
   const modules = useMemo(() => getOrderedModules(), [])
   const { completed } = useProgress()
   const { isBookmarked } = useBookmarks()
+  const [difficultyFilter, setDifficultyFilter] = useState<'all' | 'beginner' | 'intermediate' | 'advanced'>('all')
 
   const [expandedModules, setExpandedModules] = useState<string[]>(() => {
     try {
@@ -75,7 +76,7 @@ export default function HomePage() {
         <div className="relative">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--color-accent-light)] border border-[var(--color-accent-ring)] text-[var(--color-accent)] text-xs font-semibold mb-5">
             <Layers size={13} />
-            <span>Senior Interview Preparation</span>
+            <span>Beginner to Senior · Visual + Interview Prep</span>
           </div>
 
           <h1 className="text-3xl sm:text-4xl lg:text-[2.6rem] font-extrabold text-[var(--color-fg)] tracking-tight leading-[1.15] mb-4">
@@ -83,9 +84,9 @@ export default function HomePage() {
           </h1>
 
           <p className="text-[var(--color-fg-muted)] text-base sm:text-[17px] leading-relaxed max-w-2xl mb-7">
-            A comprehensive, technically deep knowledge base for Android developers with 6–10 years of
-            experience. Master Compose fundamentals, internals, performance optimization, and advanced
-            interview scenarios with Lenskart-style e-commerce examples.
+            A concise, visual, and practical Jetpack Compose learning platform—taking you from core
+            UI elements and state management to runtime internals, architecture, and Android
+            interview mastery using real-world Lenskart e-commerce examples.
           </p>
 
           {/* Primary Action + Stats */}
@@ -135,34 +136,58 @@ export default function HomePage() {
       </header>
 
       {/* Curriculum Section Header */}
-      <div className="flex items-center justify-between gap-4 mb-5">
+      <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
         <div>
           <h2 className="text-xl font-bold text-[var(--color-fg)] tracking-tight">
             Tutorial Curriculum
           </h2>
           <p className="text-xs sm:text-sm text-[var(--color-fg-muted)] mt-0.5">
-            {modules.length} structured modules ordered from fundamentals to senior architecture
+            {modules.length} structured modules ordered from beginner fundamentals to senior architecture
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={toggleAllModules}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-bg-elevated)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-fg-muted)] hover:text-[var(--color-fg)] transition-colors flex-shrink-0"
-        >
-          <ChevronsUpDown size={14} />
-          <span>{allExpanded ? 'Collapse all' : 'Expand all'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center p-1 rounded-xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)] text-xs">
+            {(['all', 'beginner', 'intermediate', 'advanced'] as const).map((level) => (
+              <button
+                key={level}
+                type="button"
+                onClick={() => setDifficultyFilter(level)}
+                className={`px-2.5 py-1 rounded-lg font-medium capitalize transition-colors ${
+                  difficultyFilter === level
+                    ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]'
+                    : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
+                }`}
+              >
+                {level}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={toggleAllModules}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-bg-elevated)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-fg-muted)] hover:text-[var(--color-fg)] transition-colors flex-shrink-0"
+          >
+            <ChevronsUpDown size={14} />
+            <span>{allExpanded ? 'Collapse all' : 'Expand all'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Modules */}
       <nav className="space-y-3.5" aria-label="Learning modules">
         {modules.map((module, index) => {
-          const isExpanded = expandedModules.includes(module.slug)
-          const moduleMinutes = module.topics.reduce((s, t) => s + t.estimatedMinutes, 0)
-          const moduleDone = module.topics.filter((t) => completed.has(t.slug)).length
+          const visibleTopics =
+            difficultyFilter === 'all'
+              ? module.topics
+              : module.topics.filter((t) => t.difficulty === difficultyFilter)
+          if (visibleTopics.length === 0) return null
+          const isExpanded = difficultyFilter !== 'all' || expandedModules.includes(module.slug)
+          const moduleMinutes = visibleTopics.reduce((s, t) => s + t.estimatedMinutes, 0)
+          const moduleDone = visibleTopics.filter((t) => completed.has(t.slug)).length
           const modulePct =
-            module.topics.length > 0 ? Math.round((moduleDone / module.topics.length) * 100) : 0
+            visibleTopics.length > 0 ? Math.round((moduleDone / visibleTopics.length) * 100) : 0
 
           return (
             <section
@@ -192,9 +217,9 @@ export default function HomePage() {
                       {getModuleLabel(module.slug)}
                     </h3>
                     <p className="text-xs text-[var(--color-fg-muted)] mt-0.5 truncate">
-                      {module.topics.length} {module.topics.length === 1 ? 'topic' : 'topics'} •{' '}
+                      {visibleTopics.length} {visibleTopics.length === 1 ? 'topic' : 'topics'} •{' '}
                       {moduleMinutes} min
-                      {moduleDone > 0 && ` • ${moduleDone}/${module.topics.length} completed`}
+                      {moduleDone > 0 && ` • ${moduleDone}/${visibleTopics.length} completed`}
                     </p>
                   </div>
                 </div>
@@ -224,7 +249,7 @@ export default function HomePage() {
                   aria-label={`${getModuleLabel(module.slug)} topics`}
                   className="border-t border-[var(--color-border)] bg-[var(--color-bg-subtle)]/35 p-2.5 sm:p-3 space-y-1"
                 >
-                  {module.topics.map((topic) => {
+                  {visibleTopics.map((topic) => {
                     const done = completed.has(topic.slug)
                     const saved = isBookmarked(topic.slug)
 

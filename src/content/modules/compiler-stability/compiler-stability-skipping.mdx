@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'compiler-stability-skipping',
+  title: 'Compose Compiler: Stability Inference, Strong Skipping & IR',
+  module: 'compiler-stability',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['compiler', 'stability', 'strong-skipping', 'immutable', 'metrics', 'ir'],
+  prerequisites: ['recomposition-skipping'],
+  related: ['performance-optimization', 'snapshot-applier-composer'],
+  interviewCount: 9,
+  order: 1,
+}
+
 # Compose Compiler: Stability Inference, Strong Skipping, and IR
 
 ## Concept
@@ -40,9 +53,14 @@ fun ProductList(repo: Repository) { // repo = Stable (interface + @Stable)
 //   else { skip }
 ```
 
-## Strong skipping (Compiler 1.2+)
+## Strong skipping (Compiler 1.5.4+ / default in Compose Compiler 2.0)
 Before: one unstable param → entire composable not skippable.
-Now: stable params compared independently. Unstable params only block skipping if *actually read* during composition.
+Now: composables with unstable params remain skippable (unstable params are compared via `===` instance equality; stable params via `equals()`), and lambdas capturing unstable values are automatically memoized via `remember`.
+
+<ComposeDiagram
+  type="recomposition-tree"
+  caption="Strong skipping + stability inference allow unchanged product cards to skip recomposition."
+/>
 
 ```kotlin
 @Composable
@@ -133,10 +151,22 @@ A: Annotate `UserPreferences` with `@Immutable` (if truly immutable) or `@Stable
 ## Quick revision
 - Compiler = Kotlin plugin analyzing `@Composable`
 - Stability: Immutable > Stable > Unstable
-- Strong skipping (1.2+): stable params compared independently
+- Strong skipping (1.5.4+ / 2.0 default): unstable params compared by `===`, lambdas auto-memoized
 - Restart group = unit of recomposition
 - `$changed` bitmask tracks param changes
 - Compiler reports show skipability per composable
+
+<QuickCheck
+  question="What happens to lambdas like onClick = { viewModel.select(item) } when Strong Skipping Mode is enabled?"
+  options={[
+    "They prevent the child composable from skipping",
+    "The Compose compiler automatically wraps the lambda in remember() keyed by its captures",
+    "They are converted to LiveData",
+    "They disable the $changed bitmask"
+  ]}
+  correctIndex={1}
+  explanation="Strong Skipping automatically memoizes lambdas with unstable or stable captures using remember(captures) behind the scenes, eliminating most manual remember-lambda boilerplate."
+/>
 
 ## References
 - [Compose compiler](https://developer.android.com/jetpack/compose/composer)

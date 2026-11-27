@@ -8,6 +8,7 @@ export interface TopicMeta {
   prerequisites: string[];
   related: string[];
   interviewCount: number;
+  order?: number;
 }
 
 export interface Module {
@@ -30,38 +31,44 @@ export interface SearchResult {
 
 const moduleOrder = [
   'fundamentals',
-  'composition-recomposition',
-  'state-management',
-  'side-effects',
-  'runtime-internals',
-  'compiler-stability',
-  'modifier-internals',
+  'ui-components',
   'layout-system',
+  'material-theming',
+  'state-management',
+  'composition-recomposition',
   'lazy-lists',
+  'side-effects',
   'navigation-architecture',
   'coroutines-flow',
-  'performance',
+  'data-networking',
   'animations-gestures',
+  'modifier-internals',
+  'runtime-internals',
+  'compiler-stability',
+  'performance',
   'testing-accessibility',
   'advanced-interview',
 ];
 
 const moduleLabels: Record<string, string> = {
-  'fundamentals': 'Fundamentals',
-  'composition-recomposition': 'Composition & Recomposition',
+  'fundamentals': 'Compose Fundamentals',
+  'ui-components': 'UI Elements & Forms',
+  'layout-system': 'Layouts & Scaffold',
+  'material-theming': 'Material Design & Theming',
   'state-management': 'State Management',
-  'side-effects': 'Side Effects & Lifecycle',
-  'runtime-internals': 'Runtime Internals',
-  'compiler-stability': 'Compiler & Stability',
-  'modifier-internals': 'Modifier Internals',
-  'layout-system': 'Layout System',
+  'composition-recomposition': 'Composition & Recomposition',
   'lazy-lists': 'Lazy Lists & Grids',
+  'side-effects': 'Side Effects & Lifecycle',
   'navigation-architecture': 'Navigation & Architecture',
   'coroutines-flow': 'Coroutines & Flow',
-  'performance': 'Performance Optimization',
+  'data-networking': 'Networking & Data Persistence',
   'animations-gestures': 'Animations & Gestures',
+  'modifier-internals': 'Modifier Internals',
+  'runtime-internals': 'Runtime Internals',
+  'compiler-stability': 'Compiler & Stability',
+  'performance': 'Performance Optimization',
   'testing-accessibility': 'Testing & Accessibility',
-  'advanced-interview': 'Advanced Interview Scenarios',
+  'advanced-interview': 'Real-World Projects & Interview Prep',
 };
 
 export function getModuleOrder(): string[] {
@@ -129,8 +136,9 @@ export function searchTopics(modules: Module[], query: string): SearchResult[] {
   return results;
 }
 
-export function formatTitle(slug: string): string {
-  return slug
+export function formatTitle(titleOrSlug: string): string {
+  if (titleOrSlug.includes(' ')) return titleOrSlug;
+  return titleOrSlug
     .split('-')
     .map(w => w.charAt(0).toUpperCase() + w.slice(1))
     .join(' ');

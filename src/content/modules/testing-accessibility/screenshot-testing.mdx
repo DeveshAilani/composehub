@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'screenshot-testing',
+  title: 'Screenshot Testing: Visual Regression & Golden Diffs',
+  module: 'testing-accessibility',
+  difficulty: 'advanced',
+  estimatedMinutes: 9,
+  tags: ['screenshot-testing', 'visual-regression', 'paparazzi', 'roborazzi', 'ci'],
+  prerequisites: ['testing-accessibility'],
+  related: ['compose-setup-preview'],
+  interviewCount: 8,
+  order: 2,
+}
+
 # Screenshot Testing: Visual Regression with Compose
 
 ## Concept
@@ -206,6 +219,18 @@ A: Parameterized test: `@ParameterizedTest @ValueSource(strings = ["en_US", "hi_
 - Perceptual diff > exact pixel match
 - CI: upload diff artifacts on failure
 - Update goldens intentionally (review → approve → commit)
+
+<QuickCheck
+  question="What is the biggest cause of flaky Compose screenshot tests on CI?"
+  options={[
+    "Using immutable data classes",
+    "Unmocked network AsyncImage requests, running animations, or dynamic timestamps/clocks",
+    "Testing Dark Mode alongside Light Mode",
+    "Setting fontScale = 1.5f"
+  ]}
+  correctIndex={1}
+  explanation="Async image loading, live clocks, and active animations produce different pixel frames across runs. Always inject fake/local images, fixed clocks, and deterministic animation timing."
+/>
 
 ## References
 - [Compose testing](https://developer.android.com/jetpack/compose/testing)

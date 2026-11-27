@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'lazy-column-grid',
+  title: 'LazyColumn, LazyRow & Grids: Keys, State & Recycling',
+  module: 'lazy-lists',
+  difficulty: 'intermediate',
+  estimatedMinutes: 9,
+  tags: ['lazycolumn', 'lazyrow', 'lazyverticalgrid', 'keys', 'lazyliststate', 'subcomposelayout'],
+  prerequisites: ['layouts-scaffold', 'remember-mutablestate'],
+  related: ['layout-system', 'performance-optimization'],
+  interviewCount: 8,
+  order: 1,
+}
+
 # LazyColumn, LazyRow, and Grids: Internals and Optimization
 
 ## Concept
@@ -11,7 +24,12 @@ Traditional `Column` in `Scrollable` composes all items — O(N) memory/time. La
 2. **Item subcomposition**: `SubcomposeLayout` subcomposes items for visible range + `beyondBounds` buffer
 3. **Item keys**: `items(data, key = { it.id })` — keys enable reuse across data changes
 4. **Recycling**: `LazyListState` tracks `LayoutNode` pool. Off-screen items detached, nodes reused for new items
-4. **Scroll handling**: `LazyListState` + `CoroutineScope` for programmatic scroll, `onScrollStopped`
+5. **Scroll handling**: `LazyListState` + `CoroutineScope` for programmatic scroll, `onScrollStopped`
+
+<ComposeDiagram
+  type="lazy-viewport"
+  caption="LazyColumn composes only visible items plus a small prefetch buffer, reusing LayoutNodes via keys and contentType."
+/>
 
 ## Code example
 ```kotlin
@@ -106,7 +124,7 @@ A: Yes, but nested scrolling needs `Modifier.nestedScroll`. Each lazy list handl
 
 ### Scenario-based
 **Q: User searches products. Results update from 500 → 50 items. How to animate the transition?**
-A: `AnimatedVisibility` per item, or `Modifier.animateItemPlacement()` (1.4+). Keys ensure correct item matching. `LazyColumn` handles add/remove animations automatically with `Modifier.animateItemPlacement()`.
+A: Use `Modifier.animateItem()` (Compose Foundation 1.7+, replacing `animateItemPlacement()`) on item root composables alongside stable `key = { it.id }` so `LazyColumn` automatically animates additions, removals, and reorders.
 
 ## Deep dive: Item recycling
 ```
@@ -120,11 +138,27 @@ Scroll down:
 
 ## Quick revision
 - Lazy = compose visible + buffer only
-- Keys = stable identity (id, not index)
+- Keys = stable identity (`id`, not `index`), plus `contentType` for heterogeneous lists
 - `LazyListState` = scroll control + observation
 - `SubcomposeLayout` = viewport-aware subcomposition
 - `LazyLayout` = build custom lazy layouts
-- `animateItemPlacement` = add/remove/move animations
+- `Modifier.animateItem()` = add/remove/move animations
+
+<Callout type="exercise" title="Hands-On Exercise">
+Add `contentType = { item -> item.type }` to a `LazyColumn` that renders a promotional `Banner` header followed by `ProductCard` items, and add a floating `"Top"` button shown only when `derivedStateOf { listState.firstVisibleItemIndex > 3 }` is true.
+</Callout>
+
+<QuickCheck
+  question="Why should you specify contentType in a LazyColumn with multiple item types (e.g. banners and product cards)?"
+  options={[
+    "It automatically serializes items into a Bundle",
+    "It lets LazyColumn reuse pooled LayoutNodes between items of matching type instead of rebuilding nodes from scratch",
+    "It sorts items alphabetically",
+    "It disables recomposition for all items"
+  ]}
+  correctIndex={1}
+  explanation="Providing contentType tells Compose's ReusableComposition pool which slots share the same node structure, maximizing node reuse across heterogeneous lists."
+/>
 
 ## References
 - [Lazy layouts](https://developer.android.com/jetpack/compose/lists)

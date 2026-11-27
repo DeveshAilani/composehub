@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'navigation',
+  title: 'Navigation: NavHost, Type-Safe Routes & Deep Links',
+  module: 'navigation-architecture',
+  difficulty: 'intermediate',
+  estimatedMinutes: 9,
+  tags: ['navigation', 'navhost', 'navcontroller', 'type-safe', 'deep-links', 'backstack'],
+  prerequisites: ['layouts-scaffold'],
+  related: ['mvvm-viewmodel', 'lenskart-capstone-project'],
+  interviewCount: 8,
+  order: 1,
+}
+
 # Navigation: NavHost, Type-Safe Routes, and Deep Links
 
 ## Concept
@@ -15,7 +28,9 @@ Centralized navigation state, type-safe arguments, back stack management, deep l
 
 ## Code example
 ```kotlin
-// Type-safe routes (Navigation 2.8+)
+@Serializable
+data object ProductListRoute
+
 @Serializable
 data class ProductDetailRoute(val productId: Long, val source: String = "list")
 
@@ -23,8 +38,8 @@ data class ProductDetailRoute(val productId: Long, val source: String = "list")
 data class CheckoutRoute(val cartId: String)
 
 @Composable
-fun AppNavHost(navController: NavHostController, startDestination: String = "home") {
-    NavHost(navController, startDestination) {
+fun AppNavHost(navController: NavHostController) {
+    NavHost(navController, startDestination = ProductListRoute) {
         composable<ProductListRoute> { ProductListScreen(onProductClick = { product ->
             navController.navigate(ProductDetailRoute(product.id, "list"))
         }) }
@@ -41,12 +56,12 @@ fun AppNavHost(navController: NavHostController, startDestination: String = "hom
         dialog<CheckoutRoute> { backStackEntry ->
             val route = backStackEntry.toRoute<CheckoutRoute>()
             CheckoutDialog(cartId = route.cartId, onComplete = {
-                navController.popBackStack("home", inclusive = false)
+                navController.popBackStack<ProductListRoute>(inclusive = false)
             })
         }
         
         // Nested graph for auth flow
-        navigation(startDestination = "login", route = "auth") {
+        navigation<AuthGraph>(startDestination = LoginRoute) {
             composable<LoginRoute> { LoginScreen(onSuccess = { navController.popBackStack() }) }
             composable<RegisterRoute> { RegisterScreen() }
         }
@@ -61,6 +76,11 @@ composable<ProductDetailRoute>(
 
 ## Lenskart-inspired scenario
 User opens push notification for "Flash Sale on Ray-Ban". Deep link `lenskart://product/12345` → `ProductDetailRoute(12345)` → `ProductDetailScreen` opens directly. Back press returns to `ProductListScreen` (if in back stack) or home.
+
+<ComposeDiagram
+  type="navigation-stack"
+  caption="Simulate pushing CheckoutDialog and popping back to HomeRoute on NavController's back stack."
+/>
 
 ## Common mistakes
 - **Stringly-typed routes**: `navController.navigate("product/$id")` — no compile-time safety, hard to refactor
@@ -118,7 +138,19 @@ A: `navController.popBackStack("home", inclusive = false)` from Checkout dialog.
 - `composable()` for screens, `dialog()` for dialogs
 - `popUpTo` with `inclusive`/`saveState` for back stack control
 - Deep links via `deepLinks` parameter
-- Multiple `NavHost` for bottom tabs
+- Pass IDs, never large Parcelables
+
+<QuickCheck
+  question="Why should you pass only a productId (Long) between Navigation destinations instead of an entire Product object?"
+  options={[
+    "Navigation arguments are persisted in a size-limited Bundle and single source of truth should come from Repository/Room",
+    "Kotlin data classes cannot be serialized",
+    "NavHost rejects Long arguments",
+    "ViewModel cannot read SavedStateHandle"
+  ]}
+  correctIndex={0}
+  explanation="Passing IDs keeps the saved back-stack Bundle tiny and ensures the destination observes live, up-to-date data (price, stock, wishlist) from your Repository/Room single source of truth."
+/>
 
 ## References
 - [Navigation Compose](https://developer.android.com/jetpack/compose/navigation)

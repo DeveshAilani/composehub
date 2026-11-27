@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'remember-saveable',
+  title: 'rememberSaveable: State Restoration & Custom Savers',
+  module: 'state-management',
+  difficulty: 'intermediate',
+  estimatedMinutes: 8,
+  tags: ['remembersaveable', 'saver', 'bundle', 'process-death', 'rotation'],
+  prerequisites: ['remember-mutablestate'],
+  related: ['process-death-restoration'],
+  interviewCount: 9,
+  order: 2,
+}
+
 # rememberSaveable: State Restoration Across Configuration Changes and Process Death
 
 ## Concept
@@ -135,6 +148,22 @@ fun <T> rememberSaveable(
 - Custom types need `Saver<T, Bundle>`
 - UI state (scroll, input) → `rememberSaveable`. Business data → ViewModel.
 - `Bundle` size limit ~1MB — store IDs, not objects
+
+<Callout type="exercise" title="Hands-On Exercise">
+Implement a `listSaver` for a custom `RangeFilter(val minPrice: Int, val maxPrice: Int)` class and use it with `rememberSaveable(stateSaver = RangeFilterSaver)` so a user's price slider survives screen rotation.
+</Callout>
+
+<QuickCheck
+  question="Which state survives BOTH configuration changes AND OS process death?"
+  options={[
+    "remember { mutableStateOf(0) }",
+    "rememberSaveable { mutableStateOf(0) }",
+    "A plain var inside a @Composable",
+    "A regular ViewModel field without SavedStateHandle"
+  ]}
+  correctIndex={1}
+  explanation="rememberSaveable writes values into Android's SavedStateRegistry Bundle, surviving recomposition, rotation, and background process death."
+/>
 
 ## References
 - [rememberSaveable](https://developer.android.com/reference/kotlin/androidx/compose/runtime/saveable/package-summary)

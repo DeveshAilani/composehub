@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'modifier-internals',
+  title: 'Modifier Internals: Chaining, Modifier.Node & Custom Modifiers',
+  module: 'modifier-internals',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['modifier', 'modifier-node', 'graphicslayer', 'layout-modifier', 'draw-modifier'],
+  prerequisites: ['layouts-scaffold', 'layout-system'],
+  related: ['performance-optimization', 'animations-gestures'],
+  interviewCount: 9,
+  order: 1,
+}
+
 # Modifier Internals: Chaining, Node Creation, and Layout Modifiers
 
 ## Concept
@@ -61,6 +74,11 @@ Modifier
 ```
 Order matters: `padding` inside `background` → background covers padding. `clip` before `shadow` → shadow respects clip.
 
+<ComposeDiagram
+  type="modifier-order"
+  caption="Interactive visualization: compare .padding().background() vs .background().padding()."
+/>
+
 ## Common mistakes
 - **Modifier order**: `padding().background()` vs `background().padding()` — different visual result
 - **Recreating modifiers in composition**: `Modifier.padding(random())` — new chain every frame. Use `remember`.
@@ -116,6 +134,18 @@ Compose 1.3+ fuses adjacent `Modifier.Node` of same type where possible. E.g., m
 - Node lifecycle: create → attach → measure/draw → detach
 - Reuse via slot table reference equality
 - `graphicsLayer` for cheap GPU transforms
+
+<QuickCheck
+  question="What is the primary advantage of Modifier.Node over older composed { } / LayoutModifier APIs?"
+  options={[
+    "Modifier.Node avoids extra composition allocations and keeps stateful nodes attached across recompositions",
+    "Modifier.Node replaces ViewModel completely",
+    "Modifier.Node automatically adds Room persistence",
+    "Modifier.Node ignores modifier order"
+  ]}
+  correctIndex={0}
+  explanation="Modifier.Node creates lightweight, reusable node instances tied directly to LayoutNode without running a composed {} factory on every recomposition."
+/>
 
 ## References
 - [Modifier.Node](https://developer.android.com/jetpack/compose/modifiers#modifier-node)

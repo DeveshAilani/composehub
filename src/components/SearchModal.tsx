@@ -93,7 +93,7 @@ export function SearchModal({ open, onClose, modules }: SearchModalProps) {
                     >
                       <div className="min-w-0">
                         <div className="text-sm font-medium truncate">
-                          {formatTitle(result.slug)}
+                          {formatTitle(result.title)}
                         </div>
                         <div className="text-xs text-[var(--color-fg-muted)] mt-0.5 truncate">
                           {getModuleLabel(result.module)}

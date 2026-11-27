@@ -1,0 +1,191 @@
+export const meta = {
+  slug: 'user-input-forms',
+  title: 'User Input & Forms: TextField, Selection Controls & Validation',
+  module: 'ui-components',
+  difficulty: 'beginner',
+  estimatedMinutes: 10,
+  tags: ['textfield', 'forms', 'validation', 'checkbox', 'radiobutton', 'switch', 'keyboard'],
+  prerequisites: ['core-ui-components'],
+  related: ['remember-mutablestate', 'remember-saveable'],
+  interviewCount: 6,
+  order: 2,
+}
+
+# User Input & Forms: `TextField`, Controls & Validation
+
+## Concept
+Compose input components (`OutlinedTextField`, `Checkbox`, `RadioButton`, `Switch`, `Slider`) are **stateless by default**: they do not hold their own text or checked state. You pass the current `value` in and update state inside `onValueChange` or `onCheckedChange`.
+
+## Why
+Because state is explicit, **validation, formatting, character limits, and masking** happen synchronously in one place—no `TextWatcher` callbacks or infinite listener loops!
+
+<PhoneMockup
+  variant="prescription-form"
+  title="Lenskart Prescription Input Form"
+  caption="Real-time eye power validation with OutlinedTextField and Checkbox state driving a live lens summary."
+/>
+
+## Practical Form Example (Lenskart Prescription + Checkout)
+
+```kotlin
+data class PrescriptionFormState(
+    val leftSph: String = "",
+    val leftSphError: String? = null,
+    val addBlueCut: Boolean = true,
+    val lensTier: LensTier = LensTier.THIN_1_6,
+    val pupillaryDistanceMm: Float = 62f
+)
+
+enum class LensTier(val label: String) {
+    STANDARD("Standard 1.5"),
+    THIN_1_6("Thin 1.6"),
+    ULTRA_THIN("Ultra-Thin 1.67")
+}
+
+@Composable
+fun PrescriptionForm(
+    state: PrescriptionFormState,
+    onLeftSphChange: (String) -> Unit,
+    onBlueCutToggle: (Boolean) -> Unit,
+    onTierSelect: (LensTier) -> Unit,
+    onPdChange: (Float) -> Unit,
+    onSubmit: () -> Unit
+) {
+    val focusManager = LocalFocusManager.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. Validated TextField with KeyboardOptions & IME Action
+        OutlinedTextField(
+            value = state.leftSph,
+            onValueChange = onLeftSphChange,
+            label = { Text("Left Eye Power (SPH)") },
+            placeholder = { Text("e.g. -1.25") },
+            isError = state.leftSphError != null,
+            supportingText = state.leftSphError?.let { error -> { Text(error) } },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { focusManager.clearFocus() }
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        // 2. Checkbox with accessible Row (Role.Checkbox)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(
+                    value = state.addBlueCut,
+                    role = Role.Checkbox,
+                    onValueChange = onBlueCutToggle
+                )
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(checked = state.addBlueCut, onCheckedChange = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Include Blu-Shield Anti-Glare Coating (+₹500)")
+        }
+
+        // 3. RadioButton group
+        Column(Modifier.selectableGroup()) {
+            LensTier.entries.forEach { tier ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectable(
+                            selected = state.lensTier == tier,
+                            role = Role.RadioButton,
+                            onClick = { onTierSelect(tier) }
+                        )
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = state.lensTier == tier, onClick = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(tier.label)
+                }
+            }
+        }
+
+        // 4. Slider for Pupillary Distance (PD)
+        Text("Pupillary Distance: ${state.pupillaryDistanceMm.toInt()} mm")
+        Slider(
+            value = state.pupillaryDistanceMm,
+            onValueChange = onPdChange,
+            valueRange = 54f..74f,
+            steps = 19
+        )
+
+        Button(
+            onClick = onSubmit,
+            enabled = state.leftSphError == null && state.leftSph.isNotBlank(),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Save Prescription")
+        }
+    }
+}
+```
+
+<Callout type="lenskart">
+Notice the `toggleable` and `selectable` modifiers on the parent `Row` with `onCheckedChange = null` / `onClick = null` on the child `Checkbox` and `RadioButton`. That makes the **entire row** tappable for users and merges the label + control into a single TalkBack accessibility node!
+</Callout>
+
+<Callout type="mistake" title="Common Form Pitfalls">
+- **Mutating `TextField` asynchronously inside a coroutine**: Updating `TextField` state asynchronously (e.g. after a `delay` or `Dispatchers.IO` hop) causes cursor jumps and dropped keystrokes! Always update text state **synchronously** on the main thread, and run debounce/API validation separately.
+- **Putting `TextField` at the bottom without `imePadding()`**: The software keyboard will cover the input field unless the container applies `Modifier.imePadding()` and `verticalScroll(...)`.
+- **Using `clickable` on `Row` + `onCheckedChange` on `Checkbox`**: Creates two separate touch targets and confuses TalkBack. Put `Modifier.toggleable` on the `Row` and `null` on `Checkbox`.
+</Callout>
+
+<Callout type="exercise" title="Hands-On Exercise">
+Add a `Switch` for `"Same power for both eyes"` to `PrescriptionForm`. When enabled, hide/disable the Right Eye `OutlinedTextField` and copy `leftSph` automatically.
+</Callout>
+
+<QuickCheck
+  question="Why should TextField's onValueChange always update state synchronously instead of dispatching to a background thread first?"
+  options={[
+    "TextField throws an IllegalStateException if updated from Main",
+    "Async updates desynchronize the IME cursor/composition buffer and cause dropped or reordered characters",
+    "TextField only accepts immutable Lists",
+    "OutlinedTextField cannot validate input synchronously"
+  ]}
+  correctIndex={1}
+  explanation="The Android IME maintains an active text editing buffer. If onValueChange doesn't update the TextField's value synchronously on the same frame, the next keystroke sees stale text and the cursor jumps."
+/>
+
+## Interview Q&A
+
+### Basic
+**Q: Why is `TextField` in Compose called "controlled" or stateless?**
+A: `TextField` doesn't own the string inside itself. It renders whatever `value` you pass and notifies you via `onValueChange` whenever the user types.
+
+**Q: How do you change the keyboard type and Enter button on a `TextField`?**
+A: Pass `keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next)` and handle the action in `keyboardActions = KeyboardActions(onNext = { ... })`.
+
+### Intermediate
+**Q: What is `TextFieldValue` vs `String`, and when do you use `TextFieldValue`?**
+A: `String` suffices for most inputs. Use `TextFieldValue` (or Compose Foundation's newer `BasicTextField` with `TextFieldState`) when you need programmatic control over **cursor selection** or IME composition ranges (like auto-formatting phone/card numbers).
+
+**Q: How do you move focus between multiple form fields when pressing "Next" on the keyboard?**
+A: Create `FocusRequester` instances (`val (emailRef, passRef) = remember { FocusRequester.createRefs() }`), attach `Modifier.focusRequester(...)`, and call `passRef.requestFocus()` inside `KeyboardActions(onNext = ...)`.
+
+### Scenario-based
+**Q: A checkout coupon code field formats letters to uppercase inside `onValueChange`, and suddenly typing fast drops characters or moves the cursor to the start. Why?**
+A: Passing `it.uppercase()` as `String` can reset cursor position when characters are transformed in place if `TextFieldValue` selection isn't preserved, or if a ViewModel background flow updates `StateFlow` asynchronously. Keep the raw text state synchronous (or use `BasicTextField` `InputTransformation` / `TextFieldValue` preserving `selection`).
+
+<Callout type="takeaway" title="Quick Revision">
+- Inputs (`OutlinedTextField`, `Checkbox`, `RadioButton`, `Switch`, `Slider`) are stateless
+- Update `TextField` state **synchronously** to avoid IME cursor bugs
+- Use `isError` + `supportingText` for inline Material 3 validation feedback
+- Put `Modifier.toggleable` / `Modifier.selectable` on the full `Row` with `null` on the inner control
+- Use `Modifier.imePadding()` + `verticalScroll` so keyboards never hide bottom form fields
+</Callout>

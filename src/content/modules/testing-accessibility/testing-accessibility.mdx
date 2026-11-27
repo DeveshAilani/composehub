@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'testing-accessibility',
+  title: 'Testing & Accessibility: ComposeTestRule & Semantics Tree',
+  module: 'testing-accessibility',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['testing', 'accessibility', 'a11y', 'semantics', 'composetestrule', 'talkback'],
+  prerequisites: ['core-ui-components', 'user-input-forms'],
+  related: ['screenshot-testing', 'lenskart-capstone-project'],
+  interviewCount: 9,
+  order: 1,
+}
+
 # Testing and Accessibility: ComposeTestRule, Semantics, and A11y
 
 ## Concept
@@ -20,6 +33,11 @@ Testing ensures correctness. Accessibility is legal requirement and reaches 15%+
 - **Properties**: `role`, `stateDescription`, `contentDescription`, `actions`, `heading`, `liveRegion`
 - **Merging**: `Modifier.semantics(mergeDescendants = true) { }` — group children into single node
 - **Traversal**: `focusOrder()`, `focusProperties()`, `isTraversalGroup`
+
+<ComposeDiagram
+  type="testing-semantics"
+  caption="Both ComposeTestRule assertions and TalkBack screen readers query the parallel Semantics Tree."
+/>
 
 ## Code example
 ```kotlin
@@ -177,6 +195,18 @@ A: Wrap total in `Text(..., modifier = Modifier.semantics { liveRegion = LiveReg
 - `role`, `contentDescription`, `actions` = key properties
 - `liveRegion` = auto-announce changes
 - `focusRequester` + `focusOrder` = keyboard navigation
+
+<QuickCheck
+  question="Why should Compose UI tests prefer semantic matchers (onNodeWithText, onNodeWithContentDescription) over Modifier.testTag() when possible?"
+  options={[
+    "testTag cannot be used in Android instrumented tests",
+    "Semantic matchers verify real accessibility labels and behavior that TalkBack users depend on",
+    "testTag slows down release builds by 50%",
+    "ComposeTestRule ignores testTag nodes"
+  ]}
+  correctIndex={1}
+  explanation="Using user-visible text and contentDescription in tests simultaneously verifies that your screen is accessible to screen-reader users."
+/>
 
 ## References
 - [Testing](https://developer.android.com/jetpack/compose/testing)

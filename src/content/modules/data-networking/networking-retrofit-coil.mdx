@@ -1,0 +1,137 @@
+export const meta = {
+  slug: 'networking-retrofit-coil',
+  title: 'Networking & Images: Retrofit, Kotlinx Serialization & Coil',
+  module: 'data-networking',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['retrofit', 'networking', 'api', 'coil', 'asyncimage', 'serialization', 'ktor'],
+  prerequisites: ['mvvm-viewmodel', 'coroutines-flow-integration'],
+  related: ['room-datastore-persistence', 'error-handling'],
+  interviewCount: 6,
+  order: 1,
+}
+
+# Networking & Images: Retrofit, Serialization & Coil
+
+## Concept
+Compose itself has **no networking layer**—it only renders state. Networking happens in the **Data / Repository layer** (Retrofit or Ktor + OkHttp + Kotlinx Serialization), flows through `ViewModel` as `StateFlow<UiState>`, and product images are loaded asynchronously with **Coil** (`AsyncImage`).
+
+## Why
+Keeping HTTP calls inside `suspend` Repository functions ensures network work runs off the main thread (`Dispatchers.IO` or Retrofit's built-in async dispatcher), supports cancellation via `viewModelScope`, and stays clean to test.
+
+## 1. Retrofit API + DTO Mapping
+```kotlin
+@Serializable
+data class ProductDto(
+    val id: Long,
+    val title: String,
+    @SerialName("price_inr") val priceInr: Int,
+    @SerialName("image_url") val imageUrl: String
+)
+
+interface LenskartApi {
+    @GET("v1/catalog/frames")
+    suspend fun getFrames(
+        @Query("category") category: String?,
+        @Query("page") page: Int = 1
+    ): List<ProductDto>
+}
+```
+
+### Connecting API → Repository → ViewModel
+```kotlin
+class CatalogRepository @Inject constructor(
+    private val api: LenskartApi
+) {
+    suspend fun fetchFrames(category: String?): Result<List<Product>> = runCatching {
+        api.getFrames(category).map { dto ->
+            Product(
+                id = dto.id,
+                name = dto.title,
+                price = dto.priceInr,
+                imageUrl = dto.imageUrl
+            )
+        }
+    }
+}
+```
+
+> Note: When using `runCatching` inside coroutines, remember to rethrow `CancellationException` (`if (e is CancellationException) throw e`) so structured concurrency cancellation works cleanly!
+
+## 2. Loading Images with Coil (`AsyncImage`)
+```kotlin
+@Composable
+fun FrameImage(
+    imageUrl: String,
+    contentDescription: String,
+    modifier: Modifier = Modifier
+) {
+    AsyncImage(
+        model = ImageRequest.Builder(LocalContext.current)
+            .data(imageUrl)
+            .crossfade(true)
+            .build(),
+        contentDescription = contentDescription,
+        placeholder = painterResource(R.drawable.frame_placeholder),
+        error = painterResource(R.drawable.frame_fallback),
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+    )
+}
+```
+
+<Callout type="lenskart">
+On Lenskart's catalog grid, Coil automatically **downsamples** high-res 2000×2000 product photos to the exact composable pixel bounds measured by `AsyncImage`, uses memory + disk caches, and cancels in-flight downloads the instant a user scrolls a card off-screen in `LazyVerticalGrid`.
+</Callout>
+
+<Callout type="mistake" title="Common Networking & Image Mistakes">
+- **Calling Retrofit inside `LaunchedEffect` directly from a `@Composable`**: Ties network requests to UI composition instead of `ViewModel` (re-fetches on every rotation!).
+- **Swallowing `CancellationException` in `try/catch (e: Exception)` or `runCatching`**: Breaks coroutine cancellation when a user navigates away. Always rethrow `CancellationException`.
+- **Creating a new `ImageLoader` inside a `@Composable`**: Loses the shared memory/disk cache. Provide one singleton `ImageLoader` via Hilt / `SingletonImageLoader.Factory`.
+- **Using `SubcomposeAsyncImage` inside `LazyColumn`**: `SubcomposeAsyncImage` uses `SubcomposeLayout` per item, which is heavier during fast scrolling. Prefer `AsyncImage` with `placeholder` / `error` painters!
+</Callout>
+
+<Callout type="exercise" title="Hands-On Exercise">
+Extend `LenskartApi` with a `@GET("v1/frames/{id}") suspend fun getFrameDetail(@Path("id") id: Long)` endpoint and map the response in `CatalogRepository` while safely rethrowing `CancellationException`.
+</Callout>
+
+<QuickCheck
+  question="Why should you prefer AsyncImage over SubcomposeAsyncImage inside a LazyColumn or LazyVerticalGrid?"
+  options={[
+    "SubcomposeAsyncImage cannot load HTTPS URLs",
+    "AsyncImage avoids per-item subcomposition overhead, keeping scrolling smooth at 60/120fps",
+    "AsyncImage caches JSON responses in Room automatically",
+    "SubcomposeAsyncImage does not support ContentScale.Crop"
+  ]}
+  correctIndex={1}
+  explanation="SubcomposeAsyncImage introduces SubcomposeLayout per row/cell for composable placeholders, which is noticeably slower during rapid LazyColumn/Grid scrolling than AsyncImage with Painter placeholders."
+/>
+
+## Interview Q&A
+
+### Basic
+**Q: Why shouldn't composables make Retrofit API calls directly?**
+A: Composables are for rendering UI and can recompose or be destroyed on rotation. Network calls belong in Repositories/ViewModels so they survive config changes, are unit-testable, and follow Separation of Concerns.
+
+**Q: Does Retrofit `suspend` require `withContext(Dispatchers.IO)`?**
+A: No—Retrofit handles network execution on its own background OkHttp dispatcher for `suspend` functions. However, heavy JSON mapping or DB writes afterwards should still run on `Dispatchers.Default`/`IO`.
+
+### Intermediate
+**Q: Why is `runCatching { ... }` tricky inside suspend functions?**
+A: `runCatching` catches `Throwable`, including `CancellationException`. If a coroutine is cancelled when the user leaves the screen, catching `CancellationException` prevents proper structured cancellation. Wrap or rethrow `CancellationException`.
+
+**Q: How does Coil know what size to decode a remote image to?**
+A: `AsyncImage` hooks into Compose's layout constraints (`SizeResolver`), waits until the composable is measured (unless fixed size is provided), and decodes the bitmap at that exact target pixel size to save RAM.
+
+### Scenario-based
+**Q: Your product grid stutters while scrolling through 200 high-resolution frame images. How do you optimize it?**
+A: 1) Replace `SubcomposeAsyncImage` with `AsyncImage`, 2) ensure fixed/predictable `Modifier.aspectRatio(1.4f)` so Coil resolves size immediately, 3) configure Coil's `MemoryCache` & `DiskCache` singleton, and 4) add `key = { it.id }` in `LazyVerticalGrid`.
+
+<Callout type="takeaway" title="Quick Revision">
+- Keep Retrofit/Ktor in Data layer → Repository → ViewModel `StateFlow`
+- Always rethrow `CancellationException` when catching exceptions in coroutines
+- Use Coil's `AsyncImage` (not `SubcomposeAsyncImage`) in Lazy lists/grids
+- Share a single Coil `ImageLoader` across the app for memory & disk cache hits
+</Callout>

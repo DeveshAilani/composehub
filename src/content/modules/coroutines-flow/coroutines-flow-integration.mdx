@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'coroutines-flow-integration',
+  title: 'Coroutines & Flow: collectAsStateWithLifecycle & produceState',
+  module: 'coroutines-flow',
+  difficulty: 'intermediate',
+  estimatedMinutes: 9,
+  tags: ['coroutines', 'flow', 'collectasstatewithlifecycle', 'producestate', 'snapshotflow'],
+  prerequisites: ['mvvm-viewmodel', 'launched-disposable-sideeffect'],
+  related: ['error-handling', 'networking-retrofit-coil'],
+  interviewCount: 8,
+  order: 1,
+}
+
 # Coroutines and Flow Integration: collectAsStateWithLifecycle, produceState
 
 ## Concept
@@ -67,10 +80,10 @@ fun ProductScreen(viewModel: ProductViewModel = hiltViewModel()) {
         }.collect { value = it }
     }
     
-    when (filteredProducts) {
+    when (val state = filteredProducts) {
         is UiState.Loading -> LoadingScreen()
-        is UiState.Error -> ErrorScreen(filteredProducts.message) { viewModel.loadProducts(null) }
-        is UiState.Success -> ProductList(filteredProducts.products)
+        is UiState.Error -> ErrorScreen(state.message) { viewModel.loadProducts(null) }
+        is UiState.Success -> ProductList(state.products)
     }
 }
 ```
@@ -145,7 +158,19 @@ fun <T> Flow<T>.collectAsStateWithLifecycle(
 - `produceState` = cold flows, derived state, multiple sources
 - `snapshotFlow` = Compose State → Flow bridge
 - `stateIn(WhileSubscribed)` = share upstream work
-- Never collect hot flows in `collectAsState`
+- Never collect `StateFlow` with lifecycle-unaware `collectAsState()` on Android when `collectAsStateWithLifecycle()` is available
+
+<QuickCheck
+  question="Why is collectAsStateWithLifecycle() preferred over collectAsState() on Android?"
+  options={[
+    "It automatically persists Flow emissions into Room",
+    "It stops collecting upstream Flows when the Lifecycle drops below STARTED, saving battery and preventing background work",
+    "It converts SharedFlow into a Bundle",
+    "It runs collection on Dispatchers.IO"
+  ]}
+  correctIndex={1}
+  explanation="collectAsStateWithLifecycle() uses repeatOnLifecycle(STARTED) under the hood, cancelling upstream collection when the app goes to background and resuming cleanly on return."
+/>
 
 ## References
 - [collectAsStateWithLifecycle](https://developer.android.com/reference/kotlin/androidx/lifecycle/compose/collectAsStateWithLifecycle)

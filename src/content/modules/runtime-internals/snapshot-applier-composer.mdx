@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'snapshot-applier-composer',
+  title: 'Compose Runtime: Snapshot System, Applier & Composer',
+  module: 'runtime-internals',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['runtime', 'snapshot', 'applier', 'composer', 'slot-table', 'gap-buffer'],
+  prerequisites: ['positional-memoization'],
+  related: ['compiler-stability-skipping', 'performance-optimization'],
+  interviewCount: 9,
+  order: 2,
+}
+
 # Compose Runtime Internals: Snapshot System, Applier, Composer
 
 ## Concept
@@ -123,6 +136,23 @@ A: 1000 state writes/frame → 1000 snapshot commits → 1000 observer notificat
 - Applier = applies edits to tree (UI, DOM, etc.)
 - Recomposition = re-run invalidated groups only
 - Frame: compose → layout → draw → commit → notify
+
+<ComposeDiagram
+  type="slot-table"
+  caption="The Composer walks the Slot Table gap buffer and emits tree mutations for the Applier."
+/>
+
+<QuickCheck
+  question="What is the role of the Applier in Jetpack Compose's runtime?"
+  options={[
+    "It compiles @Composable bytecode",
+    "It translates Composer's recorded change list into concrete node tree mutations (insert, remove, move)",
+    "It manages Retrofit network retries",
+    "It replaces Snapshot isolation"
+  ]}
+  correctIndex={1}
+  explanation="The Compose runtime is tree-agnostic; Applier (such as UiApplier for LayoutNode) applies the batched insert/remove/move operations produced by the Composer."
+/>
 
 ## References
 - [Compose runtime source](https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/runtime/)

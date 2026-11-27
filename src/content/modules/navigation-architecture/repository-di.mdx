@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'repository-di',
+  title: 'Repository Pattern & DI: Hilt, Koin & Manual DI',
+  module: 'navigation-architecture',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['repository', 'hilt', 'koin', 'di', 'testing', 'offline-first'],
+  prerequisites: ['mvvm-viewmodel'],
+  related: ['room-datastore-persistence', 'networking-retrofit-coil'],
+  interviewCount: 8,
+  order: 4,
+}
+
 # Repository Pattern & Dependency Injection: Hilt, Koin, and Manual DI
 
 ## Concept
@@ -201,6 +214,23 @@ A: Single `ProductDetailRepository` with `suspend fun getDetail(id: Long): Produ
 - Repository returns `Result` or `Flow`, not `LiveData`
 - Test with fakes — swap implementation via DI
 - Offline-first: DB as source of truth, network updates DB
+
+<ComposeDiagram
+  type="offline-first"
+  caption="Repository coordinates Retrofit network calls and Room local database caching behind one interface."
+/>
+
+<QuickCheck
+  question="What is the primary benefit of Hilt using compile-time code generation instead of runtime reflection?"
+  options={[
+    "Missing bindings or dependency cycles fail at compile time with zero runtime reflection overhead",
+    "Hilt disables ProGuard/R8 automatically",
+    "Hilt removes the need for @Inject constructors",
+    "Hilt replaces Room SQLite queries"
+  ]}
+  correctIndex={0}
+  explanation="Hilt validates the entire dependency graph at compile time via Dagger/KSP, catching missing bindings before the APK ships and keeping app startup fast."
+/>
 
 ## References
 - [Hilt](https://dagger.dev/hilt/)

@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'composition-local',
+  title: 'CompositionLocal: Implicit Tree-Scoped Data Propagation',
+  module: 'runtime-internals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 8,
+  tags: ['compositionlocal', 'staticcompositionlocalof', 'theming', 'context'],
+  prerequisites: ['material3-theming'],
+  related: ['large-scale-architecture', 'snapshot-applier-composer'],
+  interviewCount: 7,
+  order: 3,
+}
+
 # CompositionLocal: Implicit Data Propagation
 
 ## Concept
@@ -149,6 +162,18 @@ fun <T> compositionLocalOf(factory: () -> T): ProvidableCompositionLocal<T> {
 - Use for: theme, analytics, permissions, locale, feature flags
 - Avoid for business logic — hard to test
 - Test with `CompositionLocalProvider` in test
+
+<QuickCheck
+  question="When should you choose staticCompositionLocalOf over compositionLocalOf?"
+  options={[
+    "When the provided value changes on every keystroke",
+    "When the provided value rarely or never changes (e.g., typography, analytics client), avoiding per-read tracking overhead",
+    "When passing product lists between screens",
+    "When replacing ViewModel StateFlow"
+  ]}
+  correctIndex={1}
+  explanation="staticCompositionLocalOf skips tracking every individual reader, making reads practically free—at the cost of recomposing the entire provider subtree on the rare occasion the value changes."
+/>
 
 ## References
 - [CompositionLocal](https://developer.android.com/jetpack/compose/compositionlocal)

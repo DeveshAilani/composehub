@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'remember-coroutine-updated',
+  title: 'rememberCoroutineScope & rememberUpdatedState',
+  module: 'state-management',
+  difficulty: 'intermediate',
+  estimatedMinutes: 8,
+  tags: ['coroutines', 'remembercoroutinescope', 'rememberupdatedstate', 'side-effects'],
+  prerequisites: ['remember-mutablestate'],
+  related: ['launched-disposable-sideeffect', 'coroutines-flow-integration'],
+  interviewCount: 9,
+  order: 3,
+}
+
 # rememberCoroutineScope & rememberUpdatedState: Coroutine Lifecycle and Stale Closure Fixes
 
 ## Concept
@@ -61,16 +74,15 @@ fun ProductDetailScreen(productId: Long, viewModel: ProductViewModel) {
         }
     }
     
-    // Alternative: for event handlers in callbacks
-    val latestNavigate = rememberUpdatedState { route: String -> navController.navigate(route) }
+    // For Flow collection, use LaunchedEffect + rememberUpdatedState
+    val latestNavigate by rememberUpdatedState { route: String -> navController.navigate(route) }
     
-    DisposableEffect(viewModel) {
-        val job = viewModel.events.collect { event ->
+    LaunchedEffect(viewModel) {
+        viewModel.events.collect { event ->
             when (event) {
-                is Event.Navigate -> latestNavigate.value(event.route)
+                is Event.Navigate -> latestNavigate(event.route)
             }
         }
-        onDispose { job.cancel() }
     }
 }
 
@@ -144,6 +156,18 @@ A: `val scope = rememberCoroutineScope()`. Click handler: `scope.launch { analyt
 - Use for: click handlers, event callbacks, long-running effects with callbacks
 - Avoids stale closures and unnecessary coroutine restarts
 - `viewModelScope` for work surviving screen exit
+
+<QuickCheck
+  question="Why would you wrap an onTimeout callback with rememberUpdatedState inside LaunchedEffect(Unit)?"
+  options={[
+    "To restart the timer every time onTimeout changes",
+    "To ensure the running LaunchedEffect invokes the latest onTimeout lambda without cancelling and restarting its timer",
+    "To persist the callback across process death",
+    "Because LaunchedEffect cannot call lambdas directly"
+  ]}
+  correctIndex={1}
+  explanation="Adding onTimeout as a LaunchedEffect key would reset the timer on every recomposition that passes a new lambda. rememberUpdatedState keeps the timer uninterrupted while reading the freshest lambda."
+/>
 
 ## References
 - [rememberCoroutineScope](https://developer.android.com/reference/kotlin/androidx/compose/runtime/rememberCoroutineScope)

@@ -1,3 +1,16 @@
+export const meta = {
+  slug: 'compose-migration',
+  title: 'XML to Compose Migration: ComposeView, AndroidView & Strategy',
+  module: 'advanced-interview',
+  difficulty: 'intermediate',
+  estimatedMinutes: 9,
+  tags: ['migration', 'interop', 'composeview', 'androidview', 'xml', 'viewcompositionstrategy'],
+  prerequisites: ['compose-basics', 'mvvm-viewmodel'],
+  related: ['large-scale-architecture', 'navigation'],
+  interviewCount: 10,
+  order: 1,
+}
+
 # Compose Migration from XML: Interop, Strategy, and Common Pitfalls
 
 ## Concept
@@ -171,6 +184,18 @@ A: `AndroidView(factory = { WebView(it).apply { ... } }, update = { it.loadUrl(u
 - Share ViewModel via `ViewModelProvider` (same owner)
 - Migrate: new screens → high churn → shared VM → design system
 - Test: `createAndroidComposeRule` for integration
+
+<QuickCheck
+  question="Which ViewCompositionStrategy should you set on a ComposeView inside an Android Fragment?"
+  options={[
+    "DisposeOnDetachedFromWindow (default)",
+    "ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed",
+    "NeverDispose",
+    "DisposeOnPause"
+  ]}
+  correctIndex={1}
+  explanation="Fragments can have their View detached and re-attached while the Fragment instance stays alive (e.g., on the back stack). DisposeOnViewTreeLifecycleDestroyed matches the Fragment View's lifecycle accurately."
+/>
 
 ## References
 - [Compose interop](https://developer.android.com/jetpack/compose/interop)
