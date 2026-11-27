@@ -5,6 +5,8 @@ export interface NarrationChunk {
   element: HTMLElement
   isHeading: boolean
   pauseAfterMs: number
+  partIndex: number
+  partCount: number
 }
 
 const ABBREVIATIONS: Array<[RegExp, string]> = [
@@ -162,9 +164,9 @@ export function extractNarrationChunks(container: HTMLElement): NarrationChunk[]
     const normalized = normalizeTextForSpeech(rawText, isHeading)
     if (!normalized) continue
 
-    // Keep initial chunks extra short for instant start, and subsequent chunks
-    // balanced (~160 chars) so background synthesis always stays ahead of playback
-    const maxLen = chunkCounter < 2 ? 120 : 165
+    // Keep the very first chunk short for fast startup, and subsequent chunks
+    // ~320 chars (~18-22s of speech) so background synthesis stays well ahead
+    const maxLen = chunkCounter === 0 ? 140 : 320
     const parts = splitIntoSentences(normalized, maxLen)
     parts.forEach((part, idx) => {
       const isLastPart = idx === parts.length - 1
@@ -175,6 +177,8 @@ export function extractNarrationChunks(container: HTMLElement): NarrationChunk[]
         element: el,
         isHeading,
         pauseAfterMs: isHeading ? 420 : isLastPart ? 300 : 110,
+        partIndex: idx,
+        partCount: parts.length,
       })
     })
   }

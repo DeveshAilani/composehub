@@ -1,6 +1,13 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { extractNarrationChunks, type NarrationChunk } from '../utils/ttsTextProcessor'
 import {
+  getChunkWordSpans,
+  pickWordAtRatio,
+  highlightWordRange,
+  clearWordHighlight,
+  type WordSpan,
+} from '../utils/ttsWordHighlighter'
+import {
   ttsService,
   getAvailableVoiceOptions,
   getDefaultVoiceId,
@@ -60,17 +67,52 @@ export function useTTS() {
   const speedRef = useRef(state.speed)
   const voiceIdRef = useRef(state.voiceId)
   const activeElementRef = useRef<HTMLElement | null>(null)
+  const wordRafRef = useRef<number | null>(null)
+  const activeWordsRef = useRef<WordSpan[]>([])
   const playChunkAtRef = useRef<(index: number, sessionId: number) => Promise<void>>(async () => {})
 
+  const stopWordTracking = useCallback(() => {
+    if (wordRafRef.current !== null) {
+      cancelAnimationFrame(wordRafRef.current)
+      wordRafRef.current = null
+    }
+  }, [])
+
+  const startWordTracking = useCallback(
+    (audio: HTMLAudioElement, chunk: NarrationChunk) => {
+      stopWordTracking()
+      const words = getChunkWordSpans(chunk.element, chunk.partIndex, chunk.partCount)
+      activeWordsRef.current = words
+      if (words.length === 0) return
+
+      const tick = () => {
+        if (audioRef.current !== audio || audio.paused || audio.ended) return
+        const duration = audio.duration
+        if (duration && Number.isFinite(duration) && duration > 0) {
+          const word = pickWordAtRatio(words, audio.currentTime / duration)
+          highlightWordRange(word?.range ?? null)
+        }
+        wordRafRef.current = requestAnimationFrame(tick)
+      }
+
+      wordRafRef.current = requestAnimationFrame(tick)
+    },
+    [stopWordTracking]
+  )
+
   const clearActiveHighlight = useCallback(() => {
+    stopWordTracking()
+    clearWordHighlight()
+    activeWordsRef.current = []
     if (activeElementRef.current) {
       activeElementRef.current.classList.remove('tts-active')
       activeElementRef.current = null
     }
     chunksRef.current.forEach((c) => c.element.classList.remove('tts-active'))
-  }, [])
+  }, [stopWordTracking])
 
   const clearTimersAndAudio = useCallback(() => {
+    stopWordTracking()
     if (pauseTimerRef.current !== null) {
       window.clearTimeout(pauseTimerRef.current)
       pauseTimerRef.current = null
@@ -85,7 +127,7 @@ export function useTTS() {
     if (hasWebSpeech) {
       window.speechSynthesis.cancel()
     }
-  }, [hasWebSpeech])
+  }, [hasWebSpeech, stopWordTracking])
 
   // Subscribe to Kokoro model download/load progress
   useEffect(() => {
@@ -158,6 +200,11 @@ export function useTTS() {
         clearActiveHighlight()
         chunk.element.classList.add('tts-active')
         activeElementRef.current = chunk.element
+        activeWordsRef.current = getChunkWordSpans(
+          chunk.element,
+          chunk.partIndex,
+          chunk.partCount
+        )
         const rect = chunk.element.getBoundingClientRect()
         if (rect.top < 90 || rect.bottom > window.innerHeight - 90) {
           chunk.element.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -171,14 +218,25 @@ export function useTTS() {
         }))
       }
 
+      utterance.onboundary = (event) => {
+        if (sessionRef.current !== sessionId) return
+        if (event.name === 'word' && chunk.text.length > 0 && activeWordsRef.current.length > 0) {
+          const ratio = event.charIndex / chunk.text.length
+          const word = pickWordAtRatio(activeWordsRef.current, ratio)
+          highlightWordRange(word?.range ?? null)
+        }
+      }
+
       utterance.onend = () => {
         if (sessionRef.current !== sessionId) return
+        clearWordHighlight()
         chunk.element.classList.remove('tts-active')
         onChunkDone()
       }
 
       utterance.onerror = () => {
         if (sessionRef.current !== sessionId) return
+        clearWordHighlight()
         chunk.element.classList.remove('tts-active')
         onChunkDone()
       }
@@ -228,22 +286,25 @@ export function useTTS() {
       // Primary Neural Engine: Kokoro-82M running locally in Web Worker
       const kokoroVoiceKey = selectedVoice?.voiceKey || 'af_heart'
       const isCached = ttsService.hasCached(chunk.text, kokoroVoiceKey, 1)
+      let loadingDelayTimer: number | null = null
       if (!isCached) {
-        setState((prev) => ({ ...prev, loading: true, error: null }))
+        // Debounce loading indicator (400ms) so fast transitions never flash "Preparing…"
+        loadingDelayTimer = window.setTimeout(() => {
+          if (sessionRef.current === sessionId) {
+            setState((prev) => ({ ...prev, loading: true, error: null }))
+          }
+        }, 400)
       }
 
       try {
+        // Ensure remaining chunks of this topic are queued in background
+        const remainingTexts = chunks.slice(index + 1).map((c) => c.text)
+        ttsService.enqueueTopicBackground(remainingTexts, kokoroVoiceKey, `session-${sessionId}`)
+
         // Synthesize at 1.0x and control playbackRate on Audio element for instant speed changes & cache hits
         const audioUrl = await ttsService.synthesizeKokoro(chunk.text, kokoroVoiceKey, 1)
+        if (loadingDelayTimer !== null) window.clearTimeout(loadingDelayTimer)
         if (sessionRef.current !== sessionId) return
-
-        // Rolling 4-chunk lookahead buffer so playback never stalls on long lessons
-        for (let offset = 1; offset <= 4; offset++) {
-          const upcoming = chunks[index + offset]
-          if (upcoming) {
-            ttsService.prefetchKokoro(upcoming.text, kokoroVoiceKey, 1)
-          }
-        }
 
         const audio = new Audio(audioUrl)
         audio.playbackRate = speedRef.current
@@ -279,7 +340,9 @@ export function useTTS() {
         }))
 
         await audio.play()
+        startWordTracking(audio, chunk)
       } catch (err) {
+        if (loadingDelayTimer !== null) window.clearTimeout(loadingDelayTimer)
         if (sessionRef.current !== sessionId) return
         console.warn('Kokoro TTS unavailable, falling back to browser speechSynthesis:', err)
         setState((prev) => ({
@@ -291,7 +354,7 @@ export function useTTS() {
         speakWithWebSpeech(chunk, index, sessionId, scheduleNext)
       }
     },
-    [clearActiveHighlight, speakWithWebSpeech]
+    [clearActiveHighlight, speakWithWebSpeech, startWordTracking]
   )
 
   useEffect(() => {
@@ -317,6 +380,8 @@ export function useTTS() {
             element: el,
             isHeading: /^H[1-4]$/.test(el.tagName),
             pauseAfterMs: 300,
+            partIndex: 0,
+            partCount: 1,
           }))
           .filter((c) => c.text.length > 0)
       } else {
@@ -345,6 +410,7 @@ export function useTTS() {
 
   const pause = useCallback(() => {
     if (!state.playing) return
+    stopWordTracking()
     if (pauseTimerRef.current !== null) {
       window.clearTimeout(pauseTimerRef.current)
       pauseTimerRef.current = null
@@ -355,12 +421,17 @@ export function useTTS() {
       window.speechSynthesis.pause()
     }
     setState((prev) => ({ ...prev, paused: true, playing: false }))
-  }, [state.playing, hasWebSpeech])
+  }, [state.playing, hasWebSpeech, stopWordTracking])
 
   const resume = useCallback(() => {
     if (!state.paused) return
     if (audioRef.current) {
-      void audioRef.current.play()
+      const currentChunk = chunksRef.current[currentIndexRef.current]
+      void audioRef.current.play().then(() => {
+        if (audioRef.current && currentChunk) {
+          startWordTracking(audioRef.current, currentChunk)
+        }
+      })
       setState((prev) => ({ ...prev, paused: false, playing: true }))
     } else if (hasWebSpeech && window.speechSynthesis.paused) {
       window.speechSynthesis.resume()
@@ -370,7 +441,7 @@ export function useTTS() {
       setState((prev) => ({ ...prev, paused: false, playing: true }))
       void playChunkAt(currentIndexRef.current, sessionId)
     }
-  }, [state.paused, hasWebSpeech, playChunkAt])
+  }, [state.paused, hasWebSpeech, playChunkAt, startWordTracking])
 
   const stop = useCallback(() => {
     sessionRef.current += 1
@@ -438,8 +509,13 @@ export function useTTS() {
 
     ttsService.warmUp()
     const chunks = extractNarrationChunks(target)
-    for (let i = 0; i < 3 && i < chunks.length; i++) {
-      ttsService.prefetchKokoro(chunks[i].text, selectedVoice.voiceKey, 1)
+    if (chunks.length > 0) {
+      const scopeId = `warm-${window.location.hash || window.location.pathname}`
+      ttsService.enqueueTopicBackground(
+        chunks.map((c) => c.text),
+        selectedVoice.voiceKey,
+        scopeId
+      )
     }
   }, [])
 

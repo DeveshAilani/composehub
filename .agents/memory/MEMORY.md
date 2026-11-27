@@ -142,3 +142,65 @@ Use this file to persist context across tasks. Always read this before making up
 ## 2026-11-27 — Commit & Push CI Fix
 - **Goal**: Commit `.github/workflows/deploy.yml` CUDA skip fix and push to `origin/main`.
 - **Pending**: None.
+
+## 2026-11-27 — Upgrade GitHub Actions Workflow to Node 24
+- **Goal**: Fix Node.js 20 deprecation warnings in `.github/workflows/deploy.yml` (`build` and `deploy` jobs).
+- **Files Modified**:
+  - `.github/workflows/deploy.yml` — Upgraded `actions/checkout@v4` → `@v5`, `actions/setup-node@v4` (`node-version: 20`) → `@v5` (`node-version: 24`), `actions/upload-pages-artifact@v3` → `@v5`, and `actions/deploy-pages@v4` → `@v5`.
+- **Pending**: Commit & push when user requests.
+
+## 2026-11-27 — Production Priority-Queue Background TTS Scheduler
+- **Goal**: Eliminate repeated `"Preparing Audio…"` interruptions by continuously pre-generating the entire topic in the background with priority scheduling.
+- **Changes**:
+  - `src/services/ttsService.ts` — Replaced parallel worker flooding with a single-flight **Priority Queue** (`highQueue` for active playback/skip requests vs `bgQueue` for full-topic background synthesis), automatic promotion of in-queue background jobs to high priority, and `enqueueTopicBackground()` / `clearBackgroundQueue()` scoped per topic/session.
+  - `src/hooks/useTTS.ts` — Enqueues the entire topic in the background on lesson load (`warmUp`) and playback start, and debounces the `loading` indicator (`250ms`) to eliminate brief `"Preparing Audio…"` flashes between chunks.
+- **Pending**: None.
+
+## 2026-11-27 — Floating Movable Audio Guide Widget
+- **Goal**: Convert the inline Audio Guide bar into a floating, draggable widget that can be moved anywhere on screen, minimized to a compact pill, and expanded back.
+- **Files Created / Modified**:
+  - `src/components/FloatingAudioPlayer.tsx` — Draggable floating widget using pointer events with viewport clamping, `localStorage` position persistence (`composehub:audio-widget-pos`), minimized pill state, expanded card state, and full playback/voice/speed controls.
+  - `src/pages/TopicPage.tsx` — Replaced inline Audio Guide bar with `<FloatingAudioPlayer />`.
+- **Pending**: None.
+
+## 2026-11-27 — Capture Screenshots of Top 10 Tech Tutorial Website Templates
+- **Goal**: Gather live screenshots of 10 top tech tutorial/documentation website templates without making any code changes.
+- **Templates Captured**: Docusaurus, Astro Starlight, VitePress, Nextra, Fumadocs, Material for MkDocs, Mintlify, GitBook, CoderDocs, and Syntax (Tailwind UI).
+- **Artifact**: `top_10_tech_tutorial_templates.md` in conversation artifacts.
+- **Pending**: None.
+
+## 2026-11-27 — Compact Resizable Bottom-Center Floating Audio Widget
+- **Goal**: Make the floating Audio Guide widget smaller (`310px` default), horizontally resizable (`250px`–`560px`), and default to bottom-center.
+- **Files Modified**:
+  - `src/components/FloatingAudioPlayer.tsx` — Added right-edge resize handle (`composehub:audio-widget-width`), reduced widget sizing/padding, and set default position to bottom-center (`composehub:audio-widget-pos:v2`).
+- **Pending**: None.
+
+## 2026-11-27 — Set Floating Audio Widget Default Position to Bottom-Right
+- **Goal**: Move the default position of `FloatingAudioPlayer` to bottom-right.
+- **Files Modified**:
+  - `src/components/FloatingAudioPlayer.tsx` — Updated `getInitialPosition` to bottom-right and bumped `POS_STORAGE_KEY` to `composehub:audio-widget-pos:v3`.
+- **Pending**: None.
+
+## 2026-11-27 — Word-by-Word Highlighting During Audio Narration
+- **Goal**: Highlight each word in real time as the student listens to a topic.
+- **Files Created / Modified**:
+  - `src/utils/ttsWordHighlighter.ts` — Non-destructive DOM `Range` word collector, weighted cadence word picker, and `CSS.highlights` (`tts-word`) manager.
+  - `src/index.css` — Added `::highlight(tts-word)` styling.
+  - `src/utils/ttsTextProcessor.ts` — Added `partIndex` and `partCount` to `NarrationChunk` to map split sentences back to their exact element word slice.
+  - `src/hooks/useTTS.ts` — Synced `requestAnimationFrame` word tracking with Kokoro `HTMLAudioElement` playback (`currentTime / duration`) and `speechSynthesis.onboundary`.
+- **Pending**: None.
+
+## 2026-11-27 — Persistent Cache API Audio Storage & Optimal Chunk Sizing
+- **Goal**: Eliminate repeated `"Preparing Audio…"` pauses during long lessons by increasing playback-to-synthesis margin and persisting generated WAV blobs across reloads.
+- **Changes**:
+  - `src/utils/ttsTextProcessor.ts` — Kept chunk 0 short (`140` chars) for fast start and increased subsequent chunks to `320` chars (~18–22s of speech per chunk) so background synthesis stays well ahead of playback.
+  - `src/services/ttsService.ts` — Added persistent `Cache` API storage (`composehub-tts-audio-v1`) with FNV-1a key hashing and single-flight `pumping` guard so generated audio is cached across page reloads.
+  - `src/hooks/useTTS.ts` — Increased loading indicator debounce to `400ms` and fixed `startWordTracking` hook dependencies.
+  - `src/pages/TopicPage.tsx` — Reduced initial background warm-up delay from `600ms` to `150ms`.
+- **Pending**: None.
+
+## 2026-11-27 — Commit & Push Floating Audio Widget, Word Highlighting, Background Scheduler & Node 24 CI
+- **Goal**: Create a new commit with all recent improvements and push to `origin/main`.
+- **Included Changes**:
+  - `.github/workflows/deploy.yml`, `src/components/FloatingAudioPlayer.tsx`, `src/utils/ttsWordHighlighter.ts`, `src/services/ttsService.ts`, `src/utils/ttsTextProcessor.ts`, `src/hooks/useTTS.ts`, `src/pages/TopicPage.tsx`, `src/index.css`, `.agents/memory/MEMORY.md`.
+- **Pending**: None.

@@ -344,12 +344,17 @@ body {
   margin: 1.5rem 0;
 }
 
-/* TTS Active paragraph highlight */
+/* TTS Active paragraph & word-by-word highlight */
 .tts-active {
   background: var(--color-accent-light);
   border-radius: var(--radius-sm);
   box-shadow: -6px 0 0 var(--color-accent-light), 6px 0 0 var(--color-accent-light);
   transition: background var(--transition-fast);
+}
+
+::highlight(tts-word) {
+  background-color: color-mix(in srgb, var(--color-accent) 34%, transparent);
+  color: inherit;
 }
 
 /* =========================================================
