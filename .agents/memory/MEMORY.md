@@ -56,3 +56,59 @@ Use this file to persist context across tasks. Always read this before making up
 - **Included Changes**:
   - `src/contexts/LayoutContext.tsx`, `src/layouts/RootLayout.tsx`, `src/pages/TopicPage.tsx`, `.agents/memory/MEMORY.md`.
 - **Pending**: None.
+
+## 2026-11-27 — Upgrade TTS to Natural Neural Voice (Kokoro-82M + Edge Neerja Auto-Detection)
+- **Goal**: Replace robotic default browser `speechSynthesis` with a natural, expressive female teacher voice without API keys or paid limits.
+- **Architecture**:
+  - **Primary Neural Engine**: `kokoro-js` (`onnx-community/Kokoro-82M-v1.0-ONNX`, `q8` WASM in Web Worker, Apache 2.0) defaulting to `af_heart` ("Heart · Natural Female (Neural)"), with `af_bella` and `bf_emma`. Cached in browser Cache API + in-memory LRU blob URL cache + background next-chunk prefetching.
+  - **Neerja Support**: Auto-detects genuine `Microsoft Neerja Online (Natural)` (`en-IN`) when exposed by the browser (e.g. Microsoft Edge), and uses ranked `en-IN` / natural female system voice as automatic fallback if Kokoro is unavailable.
+  - **Narration Preprocessor**: `src/utils/ttsTextProcessor.ts` extracts headings, paragraphs, list items, and blockquotes; expands technical abbreviations (`UI`, `API`, `MVVM`, `e.g.`, etc.); splits camelCase Compose identifiers (`LazyColumn`, `rememberSaveable`); and segments long paragraphs with natural inter-chunk pauses.
+- **Files Created / Modified**:
+  - `package.json` / `package-lock.json` — Added `kokoro-js`.
+  - `src/workers/ttsWorker.ts` — Web Worker running Kokoro-82M off the main thread.
+  - `src/services/ttsService.ts` — Reusable TTS service, LRU audio cache, prefetching, and voice ranking.
+  - `src/utils/ttsTextProcessor.ts` — Educational text normalizer and sentence chunker.
+  - `src/hooks/useTTS.ts` — Updated React hook supporting Play, Pause, Resume, Stop, Skip, Speed, Voice selection, and fallback.
+  - `src/pages/TopicPage.tsx` — Added Pause/Resume button, Voice selector, loading progress indicator, and full-article chunk narration.
+- **Pending**: None.
+
+## 2026-11-27 — Build & Run Project
+- **Goal**: Run production build (`npm run build`) and verify dev server is running (`npm run dev`).
+- **Build Result**: `tsc -b && vite build` succeeded (2,229 modules transformed, built in 848ms).
+  - `dist/index.html` (0.83 kB)
+  - `dist/assets/ttsWorker-DbFy1NU5.js` (2,216.60 kB)
+  - `dist/assets/ort-wasm-simd-threaded.jsep-B0T3yYHD.wasm` (21,596.01 kB)
+  - `dist/assets/index-YYWi-rBB.css` (51.14 kB)
+  - `dist/assets/index-BdUhqld_.js` (987.62 kB)
+- **Server**: Vite dev server (`npm run dev`) is running at `http://localhost:5173/`.
+- **Pending**: None.
+
+## 2026-11-27 — Speed Up Neural TTS Startup & Playback
+- **Goal**: Eliminate or minimize `Loading Voice` and `Preparing Audio…` wait time when clicking Listen.
+- **Changes**:
+  - `src/services/ttsService.ts` — Added `warmUp()` to preload the Kokoro Web Worker model silently.
+  - `src/hooks/useTTS.ts` — Added `warmUp(target)` to preload the model and pre-synthesize the first 2 chunks in the background; increased playback lookahead prefetching to 2 chunks ahead.
+  - `src/utils/ttsTextProcessor.ts` — Reduced max chunk length for the first 2 chunks (`140` chars vs `240`) for faster initial synthesis.
+  - `src/pages/TopicPage.tsx` — Triggered `warmUp(contentRef)` 600ms after lesson mount.
+- **Pending**: None.
+
+## 2026-11-27 — Build & Run Project (Post TTS Speedups)
+- **Goal**: Run production build (`npm run build`) and confirm dev server is running (`npm run dev`).
+- **Build Result**: `tsc -b && vite build` succeeded in 812ms (`2,229` modules transformed).
+- **Server**: Vite dev server running at `http://localhost:5173/`.
+- **Pending**: None.
+
+## 2026-11-27 — Enhance Student Learning Narration & Indian English Voice Options
+- **Goal**: Add best-match Indian English system voice detection and teacher-style learning narration enhancements.
+- **Changes**:
+  - `src/services/ttsService.ts` — Added `findIndianEnglishSystemVoice()` to surface any device/browser `en-IN` voice (`system:en-in`) alongside Edge's `Neerja`, and prioritized `Heart · Teacher Female (Neural)` and `Emma · Clear British Female (Neural)`.
+  - `src/utils/ttsTextProcessor.ts` — Expanded `Q:` / `A:` prefixes into `"Question:"` / `"Answer:"` and dot-chains (`Modifier.padding` → `"Modifier dot padding"`) for clearer spoken explanations.
+  - `src/hooks/useTTS.ts` — Added smooth auto-scrolling to keep the actively narrated paragraph centered in the viewport, plus `system:en-in` voice routing.
+  - `src/pages/TopicPage.tsx` — Added `0.9x` calmer teacher speed option.
+- **Pending**: None.
+
+## 2026-11-27 — Commit & Push Neural TTS & Learning Narration
+- **Goal**: Create a new commit with all neural TTS, pre-warming, and learning narration updates and push to `origin/main`.
+- **Included Changes**:
+  - `package.json`, `package-lock.json`, `src/workers/ttsWorker.ts`, `src/services/ttsService.ts`, `src/utils/ttsTextProcessor.ts`, `src/hooks/useTTS.ts`, `src/pages/TopicPage.tsx`, `.agents/memory/MEMORY.md`.
+- **Pending**: None.
