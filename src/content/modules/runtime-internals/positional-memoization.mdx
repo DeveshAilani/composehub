@@ -1,0 +1,129 @@
+# Positional Memoization: How Compose Tracks Composables via Callsite
+
+## Concept
+Positional memoization is Compose's mechanism to identify composable invocations across recompositions using **callsite position** in source code. It's the foundation of `remember` keys and recomposition skipping.
+
+## Why
+Compose needs to match "previous invocation" with "current invocation" to reuse slot table groups. Without explicit keys, it uses the **callsite** (file + line + column) as implicit identity.
+
+## How it works
+1. **Compiler embeds callsite metadata**: Each `@Composable` call gets a unique `groupKey` derived from callsite
+2. **Slot table groups keyed by callsite**: Group identity = callsite position + explicit keys
+3. **Recomposition matching**: Composer compares current callsite with previous groups at same position
+4. **Explicit keys override**: `remember(key)` or `LazyColumn items(key = { it.id })` override positional identity
+
+## Code example
+```kotlin
+// Callsite position = implicit key
+@Composable
+fun ProductList(products: List<Product>) {
+    // callsite: ProductList.kt:15
+    LazyColumn { 
+        // callsite: ProductList.kt:16 - group key based on this position
+        items(products) { product -> 
+            // callsite: ProductList.kt:17 - each item gets sub-group key
+            ProductCard(product) 
+        }
+    }
+}
+
+// Problem: conditional composition breaks positional memoization
+@Composable
+fun ProductListBad(products: List<Product>, showHeader: Boolean) {
+    if (showHeader) {
+        Header() // callsite A
+    }
+    LazyColumn { 
+        items(products) { ProductCard(it) } // callsite B — shifts if Header added/removed!
+    }
+}
+
+// Fix: use explicit keys or stable structure
+@Composable
+fun ProductListGood(products: List<Product>, showHeader: Boolean) {
+    // Header always composed, just conditionally visible
+    AnimatedVisibility(visible = showHeader) { Header() } // same callsite
+    LazyColumn { items(products, key = { it.id }) { ProductCard(it) } }
+}
+
+// remember with explicit key overrides positional memoization
+@Composable
+fun ExpensiveCalculation(input: String, key: Any) {
+    // Explicit key — survives callsite changes
+    val result = remember(key) { 
+        computeExpensive(input) 
+    }
+}
+```
+
+## Lenskart-inspired scenario
+Product list with optional "Recommended" header. User toggles header visibility.
+- **Without fix**: Header conditional → `LazyColumn` callsite shifts → all items recompose (new groups)
+- **With `AnimatedVisibility`**: Header always at same callsite → `LazyColumn` position stable → items skipped
+
+## Common mistakes
+- **Conditional composition (`if (show) { Composable() }`)**: Shifts subsequent callsites → mass recomposition
+- **Loop with index as implicit key**: `products.forEachIndexed { i, p -> ProductCard(p) }` — index shifts on insert/delete
+- **Forgetting keys in `LazyColumn`**: Uses positional index → wrong recycling
+- **Moving composable calls between files**: Changes callsite → loses memoization
+
+## Performance
+- **Stable callsites = stable groups = maximal skipping**
+- **`AnimatedVisibility` over `if`**: Keeps callsite stable
+- **Explicit keys for lists**: `key = { it.id }` overrides positional
+- **`remember(key)` for expensive calculations**: Survives callsite refactoring
+
+## Interview Q&A
+
+### Basic
+**Q: What is positional memoization?**
+A: Compose uses source code position (callsite) to identify composable invocations across recompositions. Enables `remember` and skipping without explicit keys.
+
+**Q: Why does `if (show) { Composable() }` cause recomposition issues?**
+A: When `show` changes, `Composable()` callsite appears/disappears. All subsequent composables shift position → new groups created → recomposed.
+
+### Intermediate
+**Q: How does `remember` work without explicit keys?**
+A: Uses callsite position as key. `remember { calc() }` stores value in slot table group at that callsite. Recomposition at same callsite → value restored.
+
+**Q: What's the difference between positional memoization and explicit keys?**
+A: Positional = implicit, based on source location. Explicit = `remember(key)` or `items(key = { })` — developer-provided identity. Explicit overrides positional.
+
+### Advanced
+**Q: Explain how the compiler generates group keys.**
+A: Compiler assigns each `@Composable` call a unique integer `groupKey` based on callsite (file, line, column). Stored in slot table. Used for group matching during recomposition.
+
+**Q: Can positional memoization break across recompositions without code changes?**
+A: No — callsite is deterministic. But conditional composition changes *which* callsites execute, shifting positions of subsequent calls.
+
+**Q: How does `LazyColumn` handle positional memoization for items?**
+A: Each item gets a sub-group keyed by index + explicit key. Without explicit key, index = position. With key, key overrides. `SubcomposeLayout` manages item subcomposition slots.
+
+**Q: What happens if you extract a composable to a function but call it from different places?**
+A: Each call site gets its own group key. The composable body executes in different groups. `remember` inside uses *caller's* callsite, not definition site.
+
+### Scenario-based
+**Q: You have a list with sections (Category → Products). User expands/collapses categories. How to avoid recomposing all products when one category toggles?**
+A: Don't use `if (expanded) { Products() }`. Use `AnimatedVisibility(visible = expanded) { Products() }` inside a stable parent structure. Or use `LazyColumn` with `stickyHeader` + `items` per category — keys handle identity.
+
+## Deep dive: Slot table group matching
+```
+Recomposition:
+1. Composer at callsite X
+2. Look up previous group at same callsite X in slot table
+3. If found: compare params (stable) → skip or restart
+4. If not found: new group → execute composable
+5. Explicit key: match by key instead of callsite
+```
+
+## Quick revision
+- Positional memoization = callsite-based identity
+- `if (show) { }` breaks positional stability → use `AnimatedVisibility`
+- Explicit keys (`remember(key)`, `items(key = )`) override positional
+- Compiler generates `groupKey` from callsite
+- Stable callsites = maximal skipping
+
+## References
+- [Positional memoization](https://developer.android.com/jetpack/compose/mental-model#positional-memoization)
+- [Slot table](https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/runtime/runtime/src/main/java/androidx/compose/runtime/SlotTable.kt)
+- [Compose compiler](https://developer.android.com/jetpack/compose/composer)

@@ -1,0 +1,129 @@
+# Side Effects: LaunchedEffect, DisposableEffect, SideEffect
+
+## Concept
+Side effects are operations that shouldn't happen during composition: network calls, navigation, logging, subscriptions. Compose provides effect APIs to run them at the right lifecycle moment.
+
+## Why
+Composition can run multiple times, be skipped, or run in preview. Side effects must run once per lifecycle, not per composition.
+
+## How it works
+- **`LaunchedEffect(keys)`**: Coroutine scope tied to composition lifecycle. Restarts when keys change.
+- **`DisposableEffect(keys)`**: Runs `onDispose` when keys change or composition leaves. For cleanup.
+- **`SideEffect`**: Runs after *every* successful composition. For non-cancellable side effects (logging, analytics).
+- **`produceState`**: Converts async sources to State. Cancels on key change.
+
+## Code example
+```kotlin
+@Composable
+fun ProductDetailScreen(productId: Long, viewModel: ProductViewModel = hiltViewModel()) {
+    // LaunchedEffect: one-shot async work (navigation, analytics)
+    LaunchedEffect(productId) {
+        viewModel.loadProduct(productId)
+    }
+
+    // DisposableEffect: subscription cleanup
+    DisposableEffect(viewModel) {
+        val job = viewModel.priceUpdates.collect { price ->
+            // Update local UI state
+        }
+        onDispose { job.cancel() }
+    }
+
+    // SideEffect: fire-and-forget after composition
+    SideEffect {
+        analytics.track("product_view", productId)
+    }
+
+    // produceState: convert Flow to State
+    val uiState by produceState<UiState>(initialValue = UiState.Loading, productId) {
+        viewModel.uiState
+            .distinctUntilChanged()
+            .collect { value = it }
+    }
+
+    when (uiState) {
+        is UiState.Loading -> LoadingScreen()
+        is UiState.Error -> ErrorScreen(uiState.message) { viewModel.retry(productId) }
+        is UiState.Success -> ProductContent(uiState.product)
+    }
+}
+```
+
+## Lenskart-inspired scenario
+Product detail screen with real-time price updates (flash sale).
+- `LaunchedEffect(productId)` loads initial product
+- `DisposableEffect(viewModel)` subscribes to `priceUpdates` Flow — cancels on productId change or screen exit
+- `produceState` exposes `uiState` as Compose State for recomposition
+- `SideEffect` logs analytics after every successful render
+
+## Common mistakes
+- **Using `LaunchedEffect(Unit)` for param-dependent work**: Restarts on every recomposition. Use `LaunchedEffect(param)`.
+- **Forgetting `onDispose`**: Leaks coroutines, listeners, subscriptions.
+- **Network call in `SideEffect`**: Runs every frame. Use `LaunchedEffect`.
+- **State updates in `DisposableEffect`**: Use `LaunchedEffect` or `produceState`.
+- **Missing keys**: `LaunchedEffect { ... }` (no keys) = runs once, never restarts.
+
+## Performance
+- **Minimize effect scope**: Keep keys minimal — only what the effect actually reads
+- **`derivedStateOf` in effects**: Avoid triggering effects on intermediate changes
+- **`produceState` vs `collectAsStateWithLifecycle`**: `produceState` for cold flows; `collectAsStateWithLifecycle` for ViewModel UI state (lifecycle-aware)
+
+## Interview Q&A
+
+### Basic
+**Q: What's the difference between `LaunchedEffect` and `DisposableEffect`?**
+A: `LaunchedEffect` runs a coroutine, restarts on key change. `DisposableEffect` runs setup code + `onDispose` cleanup, no coroutine scope.
+
+**Q: When does `SideEffect` run?**
+A: After every successful composition (including recompositions). Not in preview.
+
+### Intermediate
+**Q: Why not just use `LaunchedEffect` for everything?**
+A: `LaunchedEffect` is for cancellable coroutines. `DisposableEffect` is for non-coroutine cleanup (listeners, callbacks). `SideEffect` is for non-cancellable commits (analytics).
+
+**Q: How does `produceState` differ from `collectAsState`?**
+A: `produceState` is a composable that returns State, good for cold flows. `collectAsState` is an extension on Flow, lifecycle-aware with `collectAsStateWithLifecycle`.
+
+### Advanced
+**Q: What happens if a `LaunchedEffect` key changes while the coroutine is running?**
+A: Previous coroutine is cancelled (structured concurrency). New coroutine starts with new keys. Cancellation is cooperative — check `ensureActive()`.
+
+**Q: Can `DisposableEffect` onDispose run after composition is destroyed?**
+A: Yes. `onDispose` runs when keys change OR when composition leaves the tree. Guaranteed cleanup.
+
+**Q: What is the order of effect execution?**
+A: 1. Composition runs 2. `DisposableEffect` setup (top-down) 3. `LaunchedEffect` coroutines start 4. Layout/Draw 5. `SideEffect` runs (top-down) 6. On key change: `DisposableEffect.onDispose` (bottom-up) → repeat
+
+### Scenario-based
+**Q: User navigates from Product A → Product B quickly. How to cancel Product A's network request?**
+A: `LaunchedEffect(productId) { viewModel.loadProduct(productId) }`. When productId changes, previous coroutine cancelled. ViewModel should use `viewModelScope` so request cancels automatically.
+
+## Deep dive: Effect lifecycle
+```
+Composition enters
+  → DisposableEffect.setup (keys matched)
+  → LaunchedEffect coroutine launch
+  → Layout/Draw
+  → SideEffect
+Keys change
+  → DisposableEffect.onDispose (reverse order)
+  → LaunchedEffect cancellation
+  → New DisposableEffect.setup
+  → New LaunchedEffect launch
+Composition leaves
+  → DisposableEffect.onDispose
+  → LaunchedEffect cancellation
+```
+
+## Quick revision
+- `LaunchedEffect` = coroutines, restarts on key change
+- `DisposableEffect` = setup + cleanup, no coroutine
+- `SideEffect` = commit after every composition
+- `produceState` = cold flow → State
+- Keys control lifecycle — always specify!
+- Cleanup in `onDispose` / coroutine cancellation
+
+## References
+- [Side effects in Compose](https://developer.android.com/jetpack/compose/side-effects)
+- [Lifecycle of effects](https://developer.android.com/jetpack/compose/lifecycle)
+- [produceState](https://developer.android.com/reference/kotlin/androidx/compose/runtime/produceState)

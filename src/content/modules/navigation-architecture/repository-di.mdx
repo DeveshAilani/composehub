@@ -1,0 +1,209 @@
+# Repository Pattern & Dependency Injection: Hilt, Koin, and Manual DI
+
+## Concept
+**Repository** abstracts data sources (network, database, cache) behind a clean interface. **Dependency Injection (DI)** provides implementations without hardcoding — enables testing, swap implementations, manage lifecycles.
+
+## Why
+- Repository: Single data access point, caching strategy, offline-first, testable with fakes
+- DI: Decouples components, manages scopes (ViewModel, Activity, Singleton), enables Hilt/Koin
+
+## How it works
+### Repository Pattern
+```kotlin
+// Interface (domain layer)
+interface ProductRepository {
+    fun getProducts(category: String?, sort: SortOption): Result<List<Product>>
+    fun getProduct(id: Long): Result<Product>
+    suspend fun toggleWishlist(productId: Long): Result<Boolean>
+}
+
+// Implementation (data layer)
+class ProductRepositoryImpl @Inject constructor(
+    private val api: ProductApi,
+    private val dao: ProductDao,
+    private val cache: ProductCache
+) : ProductRepository {
+    
+    override fun getProducts(category: String?, sort: SortOption): Result<List<Product>> {
+        // 1. Return cached immediately (stale-while-revalidate)
+        val cached = cache.getProducts(category, sort)
+        if (cached.isNotEmpty()) return Result.success(cached)
+        
+        // 2. Fetch from network
+        return try {
+            val response = api.getProducts(category, sort).await()
+            val products = response.mapToDomain()
+            dao.insertAll(products) // cache in DB
+            cache.putProducts(category, sort, products)
+            Result.success(products)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+    
+    override suspend fun toggleWishlist(productId: Long): Result<Boolean> {
+        return try {
+            val success = api.toggleWishlist(productId).await()
+            if (success) dao.updateWishlist(productId, true)
+            Result.success(success)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+}
+```
+
+### Hilt DI (Recommended for Android)
+```kotlin
+// Application class
+@HiltAndroidApp
+class LenskartApp : Application()
+
+// Module for non-Hilt types (Retrofit, Room, Coil)
+@Module
+@InstallIn(SingletonComponent::class)
+object NetworkModule {
+    @Provides
+    @Singleton
+    fun provideRetrofit(@ApplicationContext context: Context): Retrofit = Retrofit.Builder()
+        .baseUrl("https://api.lenskart.com/")
+        .addConverterFactory(MoshiConverterFactory.create())
+        .build()
+    
+    @Provides
+    @Singleton
+    fun provideProductApi(retrofit: Retrofit): ProductApi = retrofit.create()
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+object DatabaseModule {
+    @Provides
+    @Singleton
+    fun provideDatabase(@ApplicationContext context: Context): AppDatabase = 
+        Room.databaseBuilder(context, AppDatabase::class.java, "lenskart.db").build()
+    
+    @Provides
+    @Singleton
+    fun provideProductDao(db: AppDatabase): ProductDao = db.productDao()
+}
+
+// ViewModel injection
+@HiltViewModel
+class ProductViewModel @Inject constructor(
+    private val repository: ProductRepository,
+    private val analytics: Analytics
+) : ViewModel() { ... }
+
+// Entry point for non-Hilt classes (e.g., Worker)
+@EntryPoint
+@InstallIn(ApplicationComponent::class)
+interface AnalyticsEntryPoint {
+    fun analytics(): Analytics
+}
+```
+
+### Koin DI (Lightweight Alternative)
+```kotlin
+// Module definition
+val appModule = module {
+    single { Retrofit.Builder().baseUrl("https://api.lenskart.com/").build() }
+    single { get<Retrofit>().create(ProductApi::class.java) }
+    single { Room.databaseBuilder(androidContext(), AppDatabase::class.java, "lenskart.db").build() }
+    single { get<AppDatabase>().productDao() }
+    single<ProductRepository> { ProductRepositoryImpl(get(), get(), get()) }
+    viewModel { ProductViewModel(get(), get()) }
+}
+
+// Start Koin
+class LenskartApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        startKoin { androidContext(this@LenskartApp).modules(appModule) }
+    }
+}
+```
+
+### Manual DI (Testing / Small Apps)
+```kotlin
+// Fake for testing
+class FakeProductRepository(private val products: List<Product>) : ProductRepository {
+    override fun getProducts(category: String?, sort: SortOption) = Result.success(products)
+    override fun getProduct(id: Long) = products.find { it.id == id }?.let(::Result.success) ?: Result.failure(NoSuchElementException())
+    override suspend fun toggleWishlist(productId: Long) = Result.success(true)
+}
+
+// Test with manual DI
+@Test
+fun productList_showsProducts() {
+    val fakeRepo = FakeProductRepository(listOf(product1, product2))
+    val viewModel = ProductViewModel(fakeRepo, NoOpAnalytics)
+    
+    composeRule.setContent { ProductListScreen(viewModel = viewModel) }
+    composeRule.onNodeWithText("Ray-Ban").assertExists()
+}
+```
+
+## Lenskart-inspired scenario
+- **Offline-first**: Repository returns cached products instantly, refreshes from network
+- **Wishlist sync**: Optimistic UI → repository toggles → DB updated → sync to server
+- **Image loading**: Coil `ImageLoader` provided as singleton via DI
+- **Analytics**: Hilt provides `Analytics` implementation (Firebase/Amplitude) to ViewModels
+
+## Common mistakes
+- **Repository doing business logic**: Keep it data access only. Business logic → UseCase/Interactor or ViewModel.
+- **Exposing `LiveData`/`Flow` from Repository**: Repository = suspend functions / `Result`. ViewModel converts to StateFlow.
+- **Not scoping DI correctly**: Database = Singleton. ViewModel = ViewModelScoped. Screen = ActivityRetained.
+- **Testing with real DI**: Use fakes. Hilt `@UninstallModules` + test module. Koin `loadKoinModules(testModule)`.
+
+## Performance
+- **Repository caching**: Memory + Disk (Room) — stale-while-revalidate pattern
+- **DI overhead**: Hilt generates code at compile time — zero runtime reflection
+- **Lazy initialization**: `by lazy { }` in modules for expensive objects
+
+## Interview Q&A
+
+### Basic
+**Q: What is the Repository pattern?**
+A: Abstraction over data sources. Single interface for network/db/cache. ViewModel depends on interface, not implementation.
+
+**Q: Why use DI instead of `ViewModelProvider.Factory` manually?**
+A: DI manages scopes, lifecycles, transitive dependencies. Hilt = compile-time validation, no reflection.
+
+### Intermediate
+**Q: How does Hilt scope ViewModels?**
+A: `@HiltViewModel` + `@Inject` constructor. Hilt creates ViewModel via `ViewModelProvider.Factory` tied to `ViewModelStoreOwner` lifecycle.
+
+**Q: Repository vs UseCase (Clean Architecture)?**
+A: Repository = data access (CRUD). UseCase = business logic (single responsibility). ViewModel → UseCase → Repository.
+
+### Advanced
+**Q: How to implement offline-first with Repository?**
+A: 1. Room DB as source of truth. 2. Repository returns `flow { emit(cached); emit(network) }` or `Result` with cached fallback. 3. Network updates DB. 4. UI observes DB flow.
+
+**Q: Can you have multiple Repository implementations for same interface?**
+A: Yes — Hilt `@Binds` or `@Provides` with qualifiers (`@Named("mock")`). Test module binds fake implementation.
+
+**Q: What is `EntryPoint` in Hilt?**
+A: Access Hilt graph from non-Hilt classes (WorkManager, ContentProvider, Application subclass before `onCreate`).
+
+**Q: How to test Hilt ViewModel with fake repository?**
+A: `@UninstallModules(NetworkModule::class)` + `@HiltAndroidTest` + `bindValue` or test module with fake bindings.
+
+### Scenario-based
+**Q: Product detail screen needs product info, reviews, and similar products. How to structure Repository calls?**
+A: Single `ProductDetailRepository` with `suspend fun getDetail(id: Long): ProductDetail` that combines multiple API calls. Or separate repositories + `UseCase` orchestrates.
+
+## Quick revision
+- Repository = data access abstraction (network/db/cache)
+- DI = provide implementations without hardcoding (Hilt/Koin/Manual)
+- Hilt: `@HiltAndroidApp`, `@Module`/`@InstallIn`, `@HiltViewModel`
+- Repository returns `Result` or `Flow`, not `LiveData`
+- Test with fakes — swap implementation via DI
+- Offline-first: DB as source of truth, network updates DB
+
+## References
+- [Hilt](https://dagger.dev/hilt/)
+- [Koin](https://insert-koin.io/)
+- [Repository pattern](https://developer.android.com/jetpack/guide#repository)
+- [App architecture](https://developer.android.com/topic/architecture)

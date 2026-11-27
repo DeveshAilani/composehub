@@ -1,0 +1,208 @@
+# MVI & Unidirectional Data Flow: State, Events, and Reducers
+
+## Concept
+MVI (Model-View-Intent) enforces **unidirectional data flow**: UI → Intent → Reducer → State → UI. Predictable, testable, debuggable. Natural fit for Compose + StateFlow.
+
+## Why
+Traditional MVVM with mutable `LiveData`/`StateFlow` allows scattered state mutations. MVI centralizes all state transitions in a pure `reduce` function — single source of truth, easy time-travel debugging.
+
+## How it works
+1. **Intent** (UI event): Sealed class representing user actions
+2. **Reducer**: Pure function `(State, Intent) -> State`
+3. **State**: Immutable data class representing entire UI state
+4. **Processor**: `MutableStateFlow<State>` + `reduce` in `viewModelScope`
+
+## Code example
+```kotlin
+// State: complete UI state
+@Immutable
+data class ProductListState(
+    val products: List<Product> = emptyList(),
+    val filter: ProductFilter = ProductFilter(),
+    val sortBy: SortOption = SortOption.RELEVANCE,
+    val status: LoadStatus = LoadStatus.Idle,
+    val error: String? = null,
+    val scrollPosition: Int = 0
+)
+
+// Intent: all possible UI actions
+sealed interface ProductListIntent {
+    data class LoadProducts(val category: String?) : ProductListIntent
+    data class ApplyFilter(val filter: ProductFilter) : ProductListIntent
+    data class ChangeSort(val sortBy: SortOption) : ProductListIntent
+    data class Retry : ProductListIntent
+    data class ScrollTo(val position: Int) : ProductListIntent
+    object Refresh : ProductListIntent
+}
+
+// Reducer: pure state transition
+fun reduce(state: ProductListState, intent: ProductListIntent): ProductListState = when (intent) {
+    is ProductListIntent.LoadProducts -> state.copy(
+        status = LoadStatus.Loading,
+        error = null
+    )
+    is ProductListIntent.ApplyFilter -> state.copy(
+        filter = intent.filter,
+        status = LoadStatus.Loading
+    )
+    is ProductListIntent.ChangeSort -> state.copy(sortBy = intent.sortBy)
+    is ProductListIntent.Retry -> state.copy(status = LoadStatus.Loading)
+    is ProductListIntent.ScrollTo -> state.copy(scrollPosition = intent.position)
+    ProductListIntent.Refresh -> state.copy(status = LoadStatus.Loading)
+}
+
+// ViewModel: single StateFlow, single reduce entry point
+@HiltViewModel
+class ProductListViewModel @Inject constructor(
+    private val repository: ProductRepository
+) : ViewModel() {
+    
+    private val _state = MutableStateFlow(ProductListState())
+    val state: StateFlow<ProductListState> = _state
+    
+    fun onIntent(intent: ProductListIntent) {
+        viewModelScope.launch {
+            _state.update { current -> reduce(current, intent) }
+            
+            // Side effects based on NEW state
+            when (intent) {
+                is ProductListIntent.LoadProducts,
+                is ProductListIntent.ApplyFilter,
+                is ProductListIntent.ChangeSort,
+                ProductListIntent.Refresh -> {
+                    loadProducts(intent)
+                }
+                is ProductListIntent.Retry -> {
+                    loadProducts(ProductListIntent.LoadProducts(state.filter.category))
+                }
+            }
+        }
+    }
+    
+    private fun loadProducts(intent: ProductListIntent) {
+        val currentFilter = when (intent) {
+            is ProductListIntent.LoadProducts -> intent.category
+            is ProductListIntent.ApplyFilter -> intent.filter.category
+            else -> _state.value.filter.category
+        }
+        
+        repository.getProducts(currentFilter, _state.value.sortBy)
+            .onSuccess { products ->
+                _state.update { it.copy(
+                    products = products,
+                    status = LoadStatus.Success
+                ) }
+            }
+            .onFailure { e ->
+                _state.update { it.copy(
+                    status = LoadStatus.Error,
+                    error = e.message
+                ) }
+            }
+    }
+}
+
+// Screen: observes state, sends intents
+@Composable
+fun ProductListScreen(viewModel: ProductListViewModel = hiltViewModel()) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    
+    Column {
+        FilterChips(
+            currentFilter = state.filter,
+            onFilterChange = { viewModel.onIntent(ProductListIntent.ApplyFilter(it)) }
+        )
+        SortDropdown(
+            currentSort = state.sortBy,
+            onSortChange = { viewModel.onIntent(ProductListIntent.ChangeSort(it)) }
+        )
+        
+        when (state.status) {
+            LoadStatus.Loading -> LoadingList()
+            LoadStatus.Error -> ErrorBanner(state.error!!) { 
+                viewModel.onIntent(ProductListIntent.Retry) 
+            }
+            LoadStatus.Success -> ProductList(
+                products = state.products,
+                onProductClick = { /* navigate */ },
+                onScroll = { pos -> viewModel.onIntent(ProductListIntent.ScrollTo(pos)) }
+            )
+        }
+    }
+}
+```
+
+## Lenskart-inspired scenario
+Product listing with filters (brand, price, shape), sort options, infinite scroll, pull-to-refresh.
+- All state in `ProductListState` — filters, sort, products, scroll, loading, error
+- Every user action = `Intent` → `reduce` → new state
+- Side effects (network) triggered by state inspection in `onIntent`
+- Testable: `reduce(initial, ApplyFilter(f))` → assert new state
+
+## Common mistakes
+- **Mutable state in ViewModel**: `_products.value.add(p)` — breaks unidirectional flow. Always create new state.
+- **Side effects in reducer**: Reducer must be pure. Side effects in `onIntent` after `update`.
+- **Multiple StateFlows**: Defeats purpose. Single `StateFlow<State>` for entire screen.
+- **Intent carrying lambdas**: Intents must be serializable data. Callbacks → separate intent + effect.
+
+## Performance
+- **`distinctUntilChanged()` on StateFlow**: Avoids recomposition on equal state
+- **`derivedStateOf` in UI**: For filtered/sorted views derived from state
+- **Immutable state**: `@Immutable` data classes enable compiler optimizations
+
+## Interview Q&A
+
+### Basic
+**Q: What is MVI and how does it differ from MVVM?**
+A: MVI = unidirectional flow with explicit Intents and pure Reducer. MVVM = mutable state + commands. MVI: all transitions traceable, testable.
+
+**Q: Why single `StateFlow<State>` instead of multiple flows?**
+A: Single source of truth. Atomic state updates. No race conditions between flows. Easy snapshot/testing.
+
+### Intermediate
+**Q: How do you handle side effects (navigation, toast) in MVI?**
+A: 1. `Effect` sealed class in State. 2. `LaunchedEffect(state.effect) { handle(it); viewModel.clearEffect() }`. 3. Or separate `SharedFlow<Effect>` in ViewModel.
+
+**Q: What is the "reducer" pattern and why pure?**
+A: `(State, Intent) -> State`. Pure = same input → same output, no side effects. Enables: testing, time-travel, undo/redo, replay.
+
+### Advanced
+**Q: How to implement "undo" in MVI?**
+A: Keep history: `StateFlow<List<State>>`. `reduce` pushes previous state to history. Undo = pop history, set state.
+
+**Q: Can MVI work with Compose Navigation?**
+A: Yes. Navigation events = `Intent.Navigate(route)`. ViewModel processes, updates state with `navigationEffect`. Screen observes effect → `navController.navigate()`.
+
+**Q: What about partial state updates (e.g., only filter changed)?**
+A: `state.copy(filter = newFilter)` — immutable update. Compose recomposes only readers of `filter` (fine-grained via `derivedStateOf`).
+
+**Q: How to test MVI ViewModel?**
+A: `viewModel.onIntent(ApplyFilter(f))`. Assert `viewModel.state.value` matches expected. Pure reducer = unit testable without mocks.
+
+### Scenario-based
+**Q: User applies filter → network request starts → user quickly changes sort → network returns for old filter. How to handle?**
+A: Include `requestId` in state. `LoadProducts` generates new ID. Response checks `if (response.requestId == state.requestId)` before updating. Or use `switchMap` in repository to cancel previous.
+
+## Deep dive: Effect handling patterns
+```kotlin
+// Pattern 1: Effect in state (single-shot)
+data class State(val effect: Effect? = null)
+sealed interface Effect { data class Navigate(val route: String) : Effect }
+
+// Pattern 2: Separate SharedFlow (recommended for navigation)
+val effects = MutableSharedFlow<Effect>()
+// Screen: LaunchedEffect(viewModel) { viewModel.effects.collect { handle(it) } }
+```
+
+## Quick revision
+- MVI = Intent → Reducer → State → UI
+- Single `StateFlow<State>` = source of truth
+- Reducer = pure `(State, Intent) -> State`
+- Side effects after `update` or via `SharedFlow<Effect>`
+- Testable: `reduce(state, intent)` → assert
+- Immutable state = `@Immutable` data classes
+
+## References
+- [MVI in Compose](https://developer.android.com/jetpack/compose/architecture#mvi)
+- [Unidirectional data flow](https://developer.android.com/jetpack/compose/architecture#udf)
+- [StateFlow](https://developer.android.com/kotlin/flow/stateflow-and-sharedflow)

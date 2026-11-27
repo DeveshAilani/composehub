@@ -1,0 +1,176 @@
+# Animations and Gestures: animate*, Transition, pointerInput
+
+## Concept
+Compose provides declarative animations (`animate*AsState`, `updateTransition`) and low-level gesture handling (`pointerInput`, `detectTapGestures`, `draggable`, `transformable`).
+
+## Why
+Declarative animations = less boilerplate, automatic lifecycle. Gesture system = unified touch handling, composable-based.
+
+## How it works
+### High-level animations
+- **`animate*AsState(targetValue, spec)`**: Single value animation. Returns `State<T>`.
+- **`updateTransition(targetState, label)`**: Multi-value animation for state changes. `transition.animate*()`.
+- **`AnimationSpec`**: `tween`, `spring`, `keyframes`, `repeatable`, `infiniteRepeatable`.
+
+### Gestures
+- **`pointerInput(data) { detectTapGestures { } }`**: Tap, double-tap, long-press, press
+- **`draggable(state, orientation)`**: Drag with `Offset` animation
+- **`transformable(state) { zoom, pan, rotate }`**: Multi-touch transform
+- **`nestedScroll(connection)`**: Coordinate scroll between parents/children
+
+## Code example
+```kotlin
+// Simple value animation
+@Composable
+fun PriceTag(price: Int, isSale: Boolean) {
+    val animatedPrice by animateIntAsState(
+        targetValue = price,
+        animationSpec = tween(300, easing = FastOutSlowInEasing)
+    )
+    Text("₹$animatedPrice", color = if (isSale) Color.Red else Color.Black)
+}
+
+// Transition for complex state
+@Composable
+fun ProductImage(imageUrl: String, expanded: Boolean) {
+    val transition = updateTransition(expanded, "image")
+    val scale by transition.animateFloat(label = "scale") { if (it) 1.5f else 1f }
+    val radius by transition.animateDp(label = "radius") { if (it) 0.dp else 16.dp }
+    val alpha by transition.animateFloat(label = "alpha") { if (it) 0.3f else 1f }
+    
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { 
+                scaleX = scale; scaleY = scale 
+                transformOrigin = TransformOrigin.Center
+            }
+            .clip(RoundedCornerShape(radius))
+            .background(Color.Black.copy(alpha = alpha))
+    ) {
+        AsyncImage(model = imageUrl, contentScale = ContentScale.Crop)
+    }
+}
+
+// Gestures: swipe to delete in cart
+@Composable
+fun CartItem(item: CartItem, onDelete: () -> Unit) {
+    val offsetX = animateFloatAsState(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+    val swipeThreshold = 120.dp.toPx()
+    
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        val newOffset = (offsetX.value + dragAmount.x).coerceIn(-swipeThreshold, 0f)
+                        offsetX.animateTo(newOffset)
+                    },
+                    onDragEnd = {
+                        if (offsetX.value < -swipeThreshold / 2) {
+                            offsetX.animateTo(-swipeThreshold).onComplete { onDelete() }
+                        } else {
+                            offsetX.animateTo(0f)
+                        }
+                    }
+                )
+            }
+    ) {
+        // Item content + delete background
+    }
+}
+
+// Nested scroll: collapsing toolbar + list
+@Composable
+fun CollapsingToolbarList() {
+    val toolbarHeight = 200.dp
+    val listState = rememberLazyListState()
+    val nestedScrollConnection = remember {
+        NestedScrollConnection(
+            onPreScroll = { available, source ->
+                val consumed = listState.consumeScroll(available)
+                consumed
+            }
+        )
+    }
+    
+    Column(Modifier.nestedScroll(nestedScrollConnection)) {
+        Toolbar(modifier = Modifier.height(toolbarHeight))
+        LazyColumn(state = listState) { items(products) { ProductCard(it) } }
+    }
+}
+```
+
+## Lenskart-inspired scenario
+Product image gallery with pinch-to-zoom, swipe between images, double-tap to zoom.
+- `transformable` for pinch/pan/rotate
+- `LazyRow` with `snapFlingBehavior` for swipe
+- `animateFloatAsState` for zoom level transitions
+- `nestedScroll` for image + info sheet coordination
+
+## Common mistakes
+- **Animating layout properties**: `animateDpAsState` for width/height → relayout every frame. Use `graphicsLayer`.
+- **Missing `animationSpec`**: Default `tween(300)` may not feel right. Use `spring` for natural feel.
+- **Not cleaning up gestures**: `pointerInput` key changes → previous gestures cancelled automatically.
+- **Nested scroll without `consume`**: Infinite scroll loops.
+
+## Performance
+- **`graphicsLayer`**: All transform/opacity animations — GPU, no recomposition
+- **`animate*AsState` with `mutableStateOf`**: Use `animate*AsState` not `animate*AsState()` (no recomposition on value read)
+- **`spring` vs `tween`**: `spring` for physical feel, `tween` for precise timing
+- **`Enter/Exit` animations**: `AnimatedVisibility` + `slideInVertically`, `fadeIn`
+
+## Interview Q&A
+
+### Basic
+**Q: What's the difference between `animateFloatAsState` and `updateTransition`?**
+A: `animateFloatAsState` = single value. `updateTransition` = multiple values coordinated by a target state.
+
+**Q: How does `pointerInput` know when to restart?**
+A: Keys parameter. When keys change, previous pointer input scope cancelled, new one started.
+
+### Intermediate
+**Q: Explain `AnimationSpec` types and when to use each.**
+A: `tween(duration, delay, easing)` — fixed time. `spring(damping, stiffness)` — physical. `keyframes { duration at value }` — custom curve. `repeatable/infiniteRepeatable` — loops.
+
+**Q: How to animate a composable entering/leaving?**
+A: `AnimatedVisibility(visible, enter = slideInVertically() + fadeIn(), exit = slideOutVertically() + fadeOut()) { Content() }`
+
+### Advanced
+**Q: What is `AnimationVector` and why does it matter?**
+A: Multi-dimensional animation value (e.g., `Offset` = 2D, `Rect` = 4D). `animate*AsState` works with any `TwoWayConverter`. Enables animating complex types.
+
+**Q: How does `nestedScroll` coordinate multiple scrollable containers?**
+A: `NestedScrollConnection` intercepts `onPreScroll` (parent before child) and `onPostScroll` (child before parent). Returns consumed amount. Enables collapsing toolbar, sticky headers, overscroll effects.
+
+**Q: Can you animate between two completely different composables?**
+A: Yes — `AnimatedContent(targetState) { state -> when(state) { A -> ScreenA(); B -> ScreenB() } }`. Uses `ContentTransform` (fade, slide, custom).
+
+**Q: What is `SeekableTransitionState` (Compose 1.4+)?**
+A: Programmatically control transition progress (scrub). Useful for drag-driven animations, video scrubber.
+
+### Scenario-based
+**Q: User long-presses product image → shows full-screen zoomable viewer. Swipe dismisses. How to implement?**
+A: `AnimatedVisibility(visible) { FullScreenViewer() }` with `Enter/Exit` transitions. Inside viewer: `transformable` for zoom/pan. `pointerInput` for swipe down → `animateTo(0)` + `onComplete { visible = false }`.
+
+## Deep dive: Animation internals
+- `animate*AsState` → `Animatable` → `AnimationVector` → `AnimationSpec` → `AnimationClock`
+- `updateTransition` → `Transition` → multiple `Animatable`s sharing clock
+- `graphicsLayer` → `RenderNode` (Android) / `Layer` (Desktop/Web) — GPU composition
+
+## Quick revision
+- `animate*AsState` = single value, `updateTransition` = multi-value
+- `graphicsLayer` for transform/alpha = GPU, no recomposition
+- `pointerInput` + `detect*Gestures` = gesture handling
+- `nestedScroll` = coordinate scroll containers
+- `AnimatedVisibility` / `AnimatedContent` = enter/exit animations
+- `AnimationSpec`: tween, spring, keyframes
+
+## References
+- [Animations](https://developer.android.com/jetpack/compose/animation)
+- [Gestures](https://developer.android.com/jetpack/compose/gestures)
+- [Nested scroll](https://developer.android.com/jetpack/compose/nested-scroll)

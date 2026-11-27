@@ -1,0 +1,127 @@
+# Layout System: Measure, Place, and Custom Layouts
+
+## Concept
+Compose layout is a single-pass, constraint-based system. Parents pass constraints down, children return size, parents position children. No multiple measure passes like traditional View system.
+
+## Why
+Single-pass layout is faster and more predictable. Constraint-based enables responsive designs. Understanding the protocol lets you build custom layouts efficiently.
+
+## How it works
+1. **Constraints**: `Constraints(minWidth, maxWidth, minHeight, maxHeight)` passed from parent
+2. **Measure**: Child `measure(constraints)` returns `MeasureResult` (size + `place()` block)
+3. **Place**: Parent calls `placeable.place(x, y)` for each child in its `place` block
+4. **Intrinsics**: `minIntrinsicWidth/Height`, `maxIntrinsicWidth/Height` for parent queries
+
+## Code example
+```kotlin
+// Built-in: Column measures children with Constraints(minWidth, maxWidth, 0, Infinity)
+// Places children sequentially with y offset
+
+// Custom layout: Flow layout (wraps children to next row)
+@Composable
+fun FlowLayout(
+    modifier: Modifier = Modifier,
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.Start,
+    verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+    content: @Composable () -> Unit
+) {
+    Layout(content, modifier) { measurables, constraints ->
+        // Measure all children with max constraints
+        val placeables = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
+        
+        // Layout logic: place in rows
+        var x = 0
+        var y = 0
+        var rowHeight = 0
+        placeables.forEach { placeable ->
+            if (x + placeable.width > constraints.maxWidth) {
+                // Wrap to next row
+                x = 0
+                y += rowHeight + verticalArrangement.spacing
+                rowHeight = 0
+            }
+            placeable.place(x, y)
+            x += placeable.width + horizontalArrangement.spacing
+            rowHeight = max(rowHeight, placeable.height)
+        }
+        
+        layout(constraints.maxWidth, y + rowHeight) { }
+    }
+}
+
+// Usage
+FlowLayout {
+    products.forEach { ProductChip(it) }
+}
+```
+
+## Lenskart-inspired scenario
+Product filter chips (Brand, Shape, Color, Price). Chips wrap to next row based on screen width.
+- `FlowLayout` measures all chips once
+- Places them row by row
+- Responsive: works on phone, tablet, foldable without code changes
+
+## Common mistakes
+- **Measuring with wrong constraints**: Always use parent's constraints (or modified copy)
+- **Not handling `Infinity`**: `constraints.maxWidth` can be `Constraints.Infinity` — guard with `if (maxWidth == Constraints.Infinity) ...`
+- **Multiple measure passes**: Don't call `measure()` multiple times on same measurable — measure once, store `Placeable`
+- **Ignoring layout direction**: Use `LayoutDirection` for RTL support
+
+## Performance
+- **Single measure pass**: Each child measured exactly once per layout
+- **Intrinsics caching**: `minIntrinsicWidth` cached per node
+- **`SubcomposeLayout`**: For layouts needing children during measure (e.g., `LazyColumn`, `TabRow`). More expensive — use sparingly.
+
+## Interview Q&A
+
+### Basic
+**Q: How does Compose layout differ from traditional View layout?**
+A: Single pass (vs 2+ passes). Constraints down, sizes up. No `onMeasure`/`onLayout` separation — unified in `Layout` composable.
+
+**Q: What are `Constraints`?**
+A: Min/max width/height bounds from parent. Child must return size within bounds.
+
+### Intermediate
+**Q: What is `SubcomposeLayout` and when do you need it?**
+A: Layout that composes children *during* measure (not during composition). Needed when children depend on constraints (e.g., `LazyColumn` needs viewport size to know how many items). More expensive — avoid unless necessary.
+
+**Q: How does `intrinsicSize` work?**
+A: Parent can query child's `minIntrinsicWidth`/`Height` before measuring. Used by `Row`/`Column` with `weight` to calculate distribution.
+
+### Advanced
+**Q: Explain the `LayoutCoordinates` API and its uses.**
+A: Provides `size`, `positionInParent`, `positionInRoot`, `transformToRoot`, `transformFromRoot`. Used for: animations, scroll position, hit testing, graphics layer.
+
+**Q: How does `Layout` composable integrate with the slot table?**
+A: `Layout` creates a `LayoutNode` in the tree. Its measure/place logic runs in layout phase. Recomposition only re-runs if inputs change (modifier, content lambda).
+
+**Q: What is the `Lookahead` layout system (Compose 1.4+)?**
+A: Pre-measure/pre-place pass for shared element transitions and predictive animations. `LookaheadLayout` runs a "lookahead" pass with future constraints. Nodes get `lookaheadSize`/`lookaheadPosition`.
+
+### Scenario-based
+**Q: You need a Masonry grid (Pinterest-style) with varying item heights. How to implement efficiently?**
+A: Use `SubcomposeLayout` with `LazyLayout` (1.4+) or custom `Layout` with intrinsics. Measure all items with max width → calculate column heights → place items in shortest column. `LazyLayout` handles viewport recycling.
+
+## Deep dive: Layout phases
+```
+Composition: Layout(content) → creates LayoutNode with measure policy
+Layout pass (top-down):
+  1. Parent measure: calls children.measure(constraints)
+  2. Children return Placeable (size + place block)
+  3. Parent layout: calls placeable.place(x, y) for each
+  4. Parent returns layout(size) { }
+Draw pass: draws in tree order
+```
+
+## Quick revision
+- Single-pass: constraints down → sizes up → place
+- `Layout` composable = custom layout entry point
+- Measure once per child, store Placeable
+- `SubcomposeLayout` for constraint-dependent children
+- `Lookahead` for predictive animations
+- Intrinsics for cross-child coordination
+
+## References
+- [Custom layouts](https://developer.android.com/jetpack/compose/layouts/custom)
+- [Layout system](https://developer.android.com/jetpack/compose/layouts/basics)
+- [SubcomposeLayout](https://developer.android.com/reference/kotlin/androidx/compose/ui/layout/SubcomposeLayout)

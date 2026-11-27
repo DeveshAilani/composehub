@@ -1,0 +1,212 @@
+# Large-Scale Compose Architecture: Modularization, Trade-offs, and Patterns
+
+## Concept
+Scaling Compose to large apps requires: **modular architecture**, **shared design system**, **navigation graphs per module**, **state ownership clarity**, and **build performance optimization**.
+
+## Why
+Monolithic Compose apps face: slow builds, coupling, merge conflicts, inconsistent patterns, testing difficulty. Modular = independent teams, parallel builds, clear boundaries.
+
+## How it works
+### Module Structure (Multi-module Gradle)
+```
+lenskart-app/
+├── app/                    # Application, navigation graph, DI
+├── core/
+│   ├── ui/                 # Design system (Theme, Components, Tokens)
+│   ├── common/             # Shared utilities, extensions, constants
+│   ├── navigation/         # Type-safe routes, NavGraphBuilder extensions
+│   └── testing/            # Test utilities, fakes, screenshot rules
+├── feature/
+│   ├── product/            # Product listing, detail, search
+│   ├── cart/               # Cart, wishlist, checkout
+│   ├── profile/            # User profile, orders, settings
+│   └── auth/               # Login, register, OTP
+├── data/
+│   ├── repository/         # Repository implementations
+│   ├── api/                # Retrofit services, DTOs
+│   └── database/           # Room, DAOs, entities
+└── build-logic/            # Convention plugins (Kotlin, Compose, Hilt)
+```
+
+### Design System (core:ui)
+```kotlin
+// core/ui/src/main/kotlin/com/lenskart/ui/theme/Theme.kt
+@Immutable
+data class LenskartTokens(
+    val colors: ColorPalette,
+    val typography: Typography,
+    val spacing: SpacingScale,
+    val shapes: ShapeTokens
+)
+
+@Composable
+fun LenskartTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit
+) {
+    val tokens = remember { LenskartTokens.light() } // or .dark()
+    CompositionLocalProvider(
+        LocalLenskartTokens provides tokens,
+        LocalContentColor provides tokens.colors.onSurface
+    ) {
+        MaterialTheme(
+            colorScheme = tokens.colors.toMaterialScheme(),
+            typography = tokens.typography.toMaterialTypography(),
+            shapes = tokens.shapes.toMaterialShapes(),
+            content = content
+        )
+    }
+}
+
+// Usage in feature modules
+@Composable
+fun ProductCard(product: Product) {
+    val tokens = LocalLenskartTokens.current
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = tokens.colors.surface,
+            contentColor = tokens.colors.onSurface
+        )
+    ) { ... }
+}
+```
+
+### Navigation: Feature Module Graphs
+```kotlin
+// feature/product/navigation/ProductNavGraph.kt
+@Composable
+fun ProductNavHost(
+    navController: NavHostController,
+    startDestination: String = ProductListRoute().toRoute()
+) {
+    NavHost(navController, startDestination) {
+        composable<ProductListRoute> { ProductListScreen() }
+        composable<ProductDetailRoute> { backStackEntry ->
+            ProductDetailScreen(productId = backStackEntry.toRoute<ProductDetailRoute>().productId)
+        }
+        composable<FilterRoute> { FilterScreen() }
+    }
+}
+
+// app/navigation/AppNavHost.kt
+@Composable
+fun AppNavHost(navController: NavHostController) {
+    NavHost(navController, "auth") {
+        navigation("auth", startDestination = "login") {
+            composable<LoginRoute> { LoginScreen() }
+        }
+        navigation("main", startDestination = "home") {
+            composable<HomeRoute> { HomeScreen() }
+            // Include feature graphs
+            composable<ProductListRoute> { ProductNavHost(navController, it.toRoute()) }
+            composable<CartRoute> { CartNavHost(navController, it.toRoute()) }
+        }
+    }
+}
+```
+
+### State Ownership: Who Owns What?
+| State Type | Owner | Example |
+|------------|-------|---------|
+| **Server state** | Repository + ViewModel | Product list, user profile |
+| **UI state** | ViewModel (UDF) | Filter, sort, loading, error |
+| **Ephemeral UI** | Compose (`remember`/`rememberSaveable`) | Text input, scroll, dialog visibility |
+| **Cross-feature** | Shared ViewModel / DataStore | Cart count, user session, theme |
+
+### Build Performance
+```kotlin
+// build-logic/convention/plugins/compose.gradle.kts
+plugins {
+    id("org.jetbrains.kotlin.android") apply false
+    id("com.android.library") apply false
+    id("kotlin-android") apply false
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    kotlinOptions {
+        freeCompilerArgs += listOf(
+            "-P", "plugin:androidx.compose.compiler.plugins.kotlin:generateFunctionBodyIfMissing=true",
+            "-P", "plugin:androidx.compose.compiler.plugins.kotlin:metricsDestination=build/compose-metrics"
+        )
+    }
+}
+
+// Enable Compose compiler reports
+android {
+    composeCompilerReports {
+        destination = file("build/reports/compose")
+    }
+}
+```
+
+## Lenskart-inspired scenario
+- **Core UI**: 50+ components (Button, Card, Chip, Sheet, Typography) — shared across 6 feature teams
+- **Product module**: Owns `ProductRepository`, `ProductViewModel`, `ProductNavGraph`
+- **Cart module**: Owns `CartRepository`, `CartViewModel` — reads product data via shared `ProductRepository` interface
+- **Build**: `core:ui` changes trigger only dependent feature modules. Parallel builds = 40% faster CI.
+
+## Trade-offs & Decisions
+
+| Decision | Option A | Option B | Trade-off |
+|----------|----------|----------|-----------|
+| **State hoisting** | All state in ViewModel | Ephemeral in Compose | ViewModel = testable, survives death. Compose = simpler, no boilerplate. |
+| **Navigation** | Single NavHost | Nested NavHosts per feature | Single = simple deep links. Nested = isolation, team autonomy. |
+| **Design system** | Material3 tokens only | Custom `CompositionLocal` tokens | Material3 = standard, less code. Custom = brand control, dark mode easy. |
+| **Image loading** | Coil singleton | Per-module ImageLoader | Singleton = cache sharing. Per-module = isolation, testing. |
+| **Testing** | Robolectric + ComposeTestRule | Device/emulator only | JVM = fast, no GPU. Device = real rendering, flakier. |
+| **Compiler metrics** | Per-module reports | Aggregated CI dashboard | Per-module = local debug. Aggregated = trend tracking. |
+
+## Interview Q&A
+
+### Basic
+**Q: How do you structure a large Compose app?**
+A: Multi-module: `core:ui` (design system), `feature:*` (screens), `data:*` (repositories). Each feature owns its NavGraph + ViewModels.
+
+**Q: Where should the design system live?**
+A: `core:ui` module. Exports `LenskartTheme`, components, tokens. Feature modules depend on it.
+
+### Intermediate
+**Q: How to share ViewModel across features?**
+A: Shared ViewModel scoped to Activity/Navigation graph. Or `DataStore`/`SharedPreferences` for simple cross-feature state (cart count, theme).
+
+**Q: What is "feature module" in Compose context?**
+A: Gradle module with own `NavGraph`, `ViewModel`s, `Repository`, UI. No direct dependencies on other features — only on `core` and `data`.
+
+### Advanced
+**Q: Explain the "single activity" vs "multiple activities" trade-off in Compose.**
+A: Single Activity + Compose Navigation = simpler, shared ViewModel, no Fragment overhead. Multiple Activities = system-level separation (permissions, process), deeper linking. Compose favors single Activity.
+
+**Q: How to handle design system updates without breaking features?**
+A: Version `core:ui` (semver). Features declare `implementation("core:ui:1.2.0")`. Breaking changes = major version. Deprecation cycle: `@Deprecated` → remove next major.
+
+**Q: What is "build cache" and how does Compose affect it?**
+A: Gradle caches task outputs. Compose compiler plugin is stable — no cache invalidation. Avoid `kapt` (use KSP). Stable inputs = cache hits.
+
+**Q: How to manage Compose compiler version across modules?**
+A: Centralized in `build-logic` convention plugin. Single source of truth. All modules use same Compose/Kotlin version.
+
+**Q: What are the trade-offs of `CompositionLocal` vs explicit parameters for theming?**
+A: `CompositionLocal` = implicit, convenient, hard to test. Explicit = verbose, testable, clear dependencies. Design system: `CompositionLocal` for tokens. Business logic: explicit.
+
+**Q: How to do incremental Compose adoption in large legacy app?**
+A: 1. Add `core:ui` with Compose components. 2. New screens in Compose (`ComposeView` in XML). 3. Migrate high-value screens. 4. Shared ViewModels. 5. Remove XML gradually.
+
+### Scenario-based
+**Q: 6 teams, 50+ screens. Merge conflicts in `AppNavHost` daily. How to fix?**
+A: Each feature owns its `NavGraph` (`ProductNavHost`, `CartNavHost`). `AppNavHost` only includes feature graphs. Teams modify own graph — no conflicts.
+
+**Q: Design team changes primary color. 200 files use `MaterialTheme.colorScheme.primary`. How to update safely?**
+A: Design system `LenskartTokens` → `MaterialTheme` mapping. Change token → all components update. Or use `CompositionLocal` token directly in components.
+
+## Quick revision
+- Modular: `core:ui` (design system), `feature:*` (screens + NavGraph), `data:*` (repos)
+- Feature = own NavGraph, ViewModels, Repository
+- State ownership: Server→ViewModel, UI→ViewModel/Compose, Cross→Shared/DataStore
+- Build: convention plugins, Compose compiler reports, KSP not kapt
+- Trade-offs documented: hoisting, navigation, theming, testing
+- Team autonomy via feature module isolation
+
+## References
+- [Modularization](https://developer.android.com/topic/modularization)
+- [Compose in multi-module](https://developer.android.com/jetpack/compose/modularization)
+- [Now in Android](https://github.com/android/nowinandroid) — reference large-scale app
