@@ -1,5 +1,5 @@
 import { useParams, Link } from 'react-router-dom'
-import { useEffect, useState, useRef, useMemo } from 'react'
+import { useEffect, useState, useMemo } from 'react'
 import { MDXProvider } from '@mdx-js/react'
 import {
   Bookmark,
@@ -16,6 +16,9 @@ import {
   Home,
   Maximize2,
   X,
+  Play,
+  Pause,
+  Loader2,
 } from 'lucide-react'
 import { useProgress } from '../contexts/ProgressContext'
 import { useBookmarks } from '../contexts/BookmarkContext'
@@ -56,19 +59,25 @@ export default function TopicPage() {
   const { setHasToc, focusMode, toggleFocusMode, exitFocusMode } = useLayout()
   const {
     play,
+    pause,
+    resume,
     stop,
     skipForward,
     skipBackward,
     setSpeed,
+    setVoiceId,
+    warmUp,
     playing,
     paused,
+    loading: ttsLoading,
+    loadProgress: ttsLoadProgress,
     progress: ttsProgress,
     speed,
+    voiceId,
+    availableVoices,
     supported: ttsSupported,
   } = useTTS()
   const { progress: readingProgress, showBackToTop, scrollToTop } = useReadingProgress()
-
-  const paragraphRefs = useRef<HTMLElement[]>([])
 
   const allModules = useMemo(() => getOrderedModules(), [])
   const mdxMod = slug ? getTopicMdxModule(slug) : undefined
@@ -130,11 +139,17 @@ export default function TopicPage() {
     setActiveHeading(extracted[0]?.id || '')
     setHasToc(extracted.length > 0)
 
-    const paragraphs = contentRef.querySelectorAll('p, li, blockquote')
-    paragraphRefs.current = Array.from(paragraphs) as HTMLElement[]
-
     return () => setHasToc(false)
   }, [contentRef, slug, setHasToc])
+
+  // Pre-warm neural TTS model and first 2 chunks in the background after lesson settles
+  useEffect(() => {
+    if (!contentRef) return
+    const timer = window.setTimeout(() => {
+      warmUp(contentRef)
+    }, 600)
+    return () => window.clearTimeout(timer)
+  }, [contentRef, slug, warmUp])
 
   // Track active heading in viewport
   useEffect(() => {
@@ -160,8 +175,8 @@ export default function TopicPage() {
   }, [headings])
 
   const handlePlayTTS = () => {
-    if (paragraphRefs.current.length > 0) {
-      play(paragraphRefs.current)
+    if (contentRef) {
+      play(contentRef)
     }
   }
 
@@ -263,16 +278,16 @@ export default function TopicPage() {
                 {ttsSupported && (
                   <button
                     type="button"
-                    onClick={playing || paused ? stop : handlePlayTTS}
+                    onClick={playing || paused || ttsLoading ? stop : handlePlayTTS}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                      playing || paused
+                      playing || paused || ttsLoading
                         ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] border-[var(--color-accent)]'
                         : 'bg-[var(--color-bg-elevated)] text-[var(--color-fg-muted)] border-[var(--color-border)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-fg)]'
                     }`}
-                    aria-label={playing ? 'Stop audio narration' : 'Listen to lesson'}
+                    aria-label={playing || paused || ttsLoading ? 'Stop audio narration' : 'Listen to lesson'}
                   >
-                    {playing || paused ? <VolumeX size={14} /> : <Volume2 size={14} />}
-                    <span>{playing || paused ? 'Stop' : 'Listen'}</span>
+                    {playing || paused || ttsLoading ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                    <span>{playing || paused || ttsLoading ? 'Stop' : 'Listen'}</span>
                   </button>
                 )}
 
@@ -322,16 +337,25 @@ export default function TopicPage() {
             </div>
           </div>
 
-          {/* Active Audio Player Bar (shown when TTS is playing) */}
-          {ttsSupported && (playing || paused) && (
+          {/* Active Audio Player Bar (shown when TTS is playing, paused, or loading) */}
+          {ttsSupported && (playing || paused || ttsLoading) && (
             <div
               className="mb-8 px-4 py-3 rounded-xl bg-[var(--color-bg-elevated)] border border-[var(--color-accent-ring)] shadow-[var(--shadow-sm)] flex items-center gap-3 flex-wrap"
               role="region"
               aria-label="Text to speech player"
             >
-              <span className="text-xs font-semibold text-[var(--color-accent)]">Audio Guide</span>
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--color-accent)]">
+                {ttsLoading && <Loader2 size={13} className="animate-spin" />}
+                <span>
+                  {ttsLoading
+                    ? ttsLoadProgress !== null && ttsLoadProgress < 100
+                      ? `Loading Voice (${ttsLoadProgress}%)`
+                      : 'Preparing Audio…'
+                    : 'Audio Guide'}
+                </span>
+              </span>
               <div
-                className="flex-1 min-w-[120px] h-1.5 bg-[var(--color-bg-subtle)] rounded-full overflow-hidden"
+                className="flex-1 min-w-[100px] h-1.5 bg-[var(--color-bg-subtle)] rounded-full overflow-hidden"
                 role="progressbar"
                 aria-valuenow={Math.round(ttsProgress)}
                 aria-valuemin={0}
@@ -342,23 +366,47 @@ export default function TopicPage() {
                   style={{ width: `${ttsProgress}%` }}
                 />
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
                   onClick={skipBackward}
                   className="p-1.5 rounded-md bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] text-[var(--color-fg)]"
-                  aria-label="Previous paragraph"
+                  aria-label="Previous section"
                 >
                   <SkipBack size={14} />
                 </button>
                 <button
                   type="button"
+                  onClick={paused ? resume : pause}
+                  className="p-1.5 rounded-md bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] text-[var(--color-fg)]"
+                  aria-label={paused ? 'Resume narration' : 'Pause narration'}
+                >
+                  {paused ? <Play size={14} /> : <Pause size={14} />}
+                </button>
+                <button
+                  type="button"
                   onClick={skipForward}
                   className="p-1.5 rounded-md bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] text-[var(--color-fg)]"
-                  aria-label="Next paragraph"
+                  aria-label="Next section"
                 >
                   <SkipForward size={14} />
                 </button>
+                <label htmlFor="tts-voice" className="sr-only">
+                  Narration voice
+                </label>
+                <select
+                  id="tts-voice"
+                  value={voiceId}
+                  onChange={(e) => setVoiceId(e.target.value)}
+                  className="px-2 py-1 rounded-md bg-[var(--color-bg-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-fg)] max-w-[185px] truncate"
+                  aria-label="Narration voice"
+                >
+                  {availableVoices.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
                 <label htmlFor="tts-speed" className="sr-only">
                   Playback speed
                 </label>
@@ -369,6 +417,7 @@ export default function TopicPage() {
                   className="px-2 py-1 rounded-md bg-[var(--color-bg-subtle)] border border-[var(--color-border)] text-xs font-mono text-[var(--color-fg)]"
                 >
                   <option value={0.75}>0.75x</option>
+                  <option value={0.9}>0.9x</option>
                   <option value={1}>1x</option>
                   <option value={1.25}>1.25x</option>
                   <option value={1.5}>1.5x</option>
