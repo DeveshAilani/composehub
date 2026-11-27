@@ -48,6 +48,13 @@ export default function HomePage() {
     () => modules.reduce((sum, m) => sum + m.topics.reduce((s, t) => s + t.estimatedMinutes, 0), 0),
     [modules]
   )
+  const nextTopic = useMemo(() => {
+    for (const mod of modules) {
+      const pending = mod.topics.find((t) => !completed.has(t.slug))
+      if (pending) return pending
+    }
+    return modules[0]?.topics[0] ?? null
+  }, [modules, completed])
 
   const toggleModule = (slug: string) => {
     setExpandedModules((prev) =>
@@ -76,7 +83,7 @@ export default function HomePage() {
         <div className="relative">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--color-accent-light)] border border-[var(--color-accent-ring)] text-[var(--color-accent)] text-xs font-semibold mb-5">
             <Layers size={13} />
-            <span>Beginner to Senior · Visual + Interview Prep</span>
+            <span>Jetpack Compose Curriculum · Beginner to Senior</span>
           </div>
 
           <h1 className="text-3xl sm:text-4xl lg:text-[2.6rem] font-extrabold text-[var(--color-fg)] tracking-tight leading-[1.15] mb-4">
@@ -84,20 +91,26 @@ export default function HomePage() {
           </h1>
 
           <p className="text-[var(--color-fg-muted)] text-base sm:text-[17px] leading-relaxed max-w-2xl mb-7">
-            A concise, visual, and practical Jetpack Compose learning platform—taking you from core
-            UI elements and state management to runtime internals, architecture, and Android
-            interview mastery using real-world Lenskart e-commerce examples.
+            Learn Compose step-by-step—from core UI elements, layouts, and state hoisting to
+            runtime internals, architecture, and Android interview prep with practical Lenskart app
+            examples.
           </p>
 
           {/* Primary Action + Stats */}
           <div className="flex flex-wrap items-center gap-3 mb-7">
-            <Link
-              to="/topics/compose-basics"
-              className="inline-flex items-center gap-2 px-5 py-2.5 bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-sm font-semibold rounded-xl hover:bg-[var(--color-accent-hover)] transition-colors shadow-sm"
-            >
-              <span>Start with Compose Basics</span>
-              <ArrowRight size={16} />
-            </Link>
+            {nextTopic && (
+              <Link
+                to={`/topics/${nextTopic.slug}`}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-sm font-semibold rounded-xl hover:bg-[var(--color-accent-hover)] transition-colors shadow-sm"
+              >
+                <span>
+                  {completed.size > 0
+                    ? `Continue: ${formatTitle(nextTopic.title)}`
+                    : 'Start with Compose Basics'}
+                </span>
+                <ArrowRight size={16} />
+              </Link>
+            )}
             <Link
               to="/progress"
               className="inline-flex items-center gap-2 px-4 py-2.5 bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border)] text-[var(--color-fg)] text-sm font-medium rounded-xl transition-colors"

@@ -148,13 +148,12 @@ fun CatalogScreen(
 }
 ```
 
-<Callout type="exercise" title="Capstone Build Challenge">
+## Capstone Build Challenge
 Extend this app with a `CartScreen` that:
 1. Persists cart items in a Room `CartDao`
 2. Animates price changes with `animateIntAsState`
 3. Validates a coupon code (`LENS20`) via `OutlinedTextField`
 4. Includes one `ComposeTestRule` UI test verifying `"LENS20"` updates the total from `₹2,000` to `₹1,600`!
-</Callout>
 
 ## Rapid-Fire Android Interview Revision Cheat Sheet
 
@@ -181,9 +180,8 @@ A: Because each item has a stable `key = { it.id }`, immutable `Product` data, a
 **Q: How would you modularize this Lenskart app as the team grows from 3 to 30 Android engineers?**
 A: Extract `:core:ui` (LenskartTheme + shared cards), `:core:network`, `:core:database`, and independent `:feature:catalog`, `:feature:detail`, `:feature:cart` modules where each feature owns its screens, ViewModels, and `NavGraphBuilder` extension.
 
-<Callout type="takeaway" title="Final Mastery Checklist">
+## Quick Revision
 - Stateless UI composables + stateful Route wrappers = clean `@Preview`s & fast tests
 - Room `Flow` + `StateFlow(WhileSubscribed)` + `collectAsStateWithLifecycle()` = seamless offline-first reactive UI
 - Type-safe `@Serializable` routes + `saveState`/`restoreState` = bug-free multi-tab navigation
 - Stable keys, `derivedStateOf`, and deferred state reads = rock-solid 60/120fps scrolling
-</Callout>

@@ -137,15 +137,13 @@ fun LenskartEyewearCard(
 In the Lenskart product card, `Surface` wraps the `"3D TRY-ON"` badge. Because `Surface` automatically updates `LocalContentColor` to `onSecondaryContainer`, the `Text` inside stays legible in both Light and Dark themes without hardcoding text colors.
 </Callout>
 
-<Callout type="mistake" title="Common Mistakes">
-- **Hardcoding `Color.Black` on `Text`**: Breaks Dark Mode! Omit `color` inside `Surface` or use `MaterialTheme.colorScheme.onSurface`.
+## Common Mistakes
+- **Hardcoding `Color.Black` on `Text`**: Breaks Dark Mode. Omit `color` inside `Surface` or use `MaterialTheme.colorScheme.onSurface`.
 - **Using `Image` instead of `Icon` for UI icons**: `Image` doesn't tint to `LocalContentColor` automatically.
-- **Omitting `contentDescription` on meaningful icons/images**: Pass `null` ONLY for decorative icons inside labeled buttons (like the bag icon next to `"Add"`).
-</Callout>
+- **Omitting `contentDescription` on meaningful icons/images**: Pass `null` only for decorative icons inside already-labeled buttons (like the bag icon next to `"Add"`).
 
-<Callout type="exercise" title="Hands-On Exercise">
+## Try It Yourself
 Build a `GoldMembershipBanner` composable using `Card`, a `Row`, an `Icon(Icons.Rounded.Verified)`, two stacked `Text` lines (`"Lenskart Gold"`, `"Buy 1 Get 1 Free on Frames"`), and an `OutlinedButton("Join Now")`.
-</Callout>
 
 <QuickCheck
   question="What extra behavior does Surface provide compared to a plain Box with Modifier.background()?"
@@ -179,10 +177,9 @@ A: Styling sub-ranges of a single `Text` (mixed colors, bold weights, strikethro
 **Q: A product title on a compact phone overflows and pushes the price button off-screen in a `Row`. How do you fix it?**
 A: Give the `Text` `modifier = Modifier.weight(1f)` with `maxLines = 1` and `overflow = TextOverflow.Ellipsis` so the price/button keeps its required width first.
 
-<Callout type="takeaway" title="Quick Revision">
+## Quick Revision
 - Use **Slot APIs** (`Button { ... }`, `Card { ... }`) to compose rich UI cleanly
 - Use **`buildAnnotatedString`** for inline rich text like offer price + strikethrough MRP
 - **`Surface`** provides background, clipping, elevation, and `LocalContentColor`
 - Set `contentDescription = null` on decorative icons, meaningful labels on standalone icons
 - Use `Modifier.weight(1f)` + `TextOverflow.Ellipsis` to prevent text from squeezing buttons in `Row`
-</Callout>

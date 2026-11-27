@@ -38,11 +38,16 @@ function buildSearchIndex(modules: Module[]): SearchIndexEntry[] {
 }
 
 export function getSearchIndex(modules: Module[]): SearchIndexEntry[] {
+  const expectedCount = modules.reduce((sum, m) => sum + m.topics.length, 0);
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
     if (stored) {
       const index: SearchIndex = JSON.parse(stored);
-      if (index.lastBuilt && Date.now() - index.lastBuilt < 86400000) {
+      if (
+        index.lastBuilt &&
+        Date.now() - index.lastBuilt < 86400000 &&
+        index.topics.length === expectedCount
+      ) {
         return index.topics;
       }
     }

@@ -23,7 +23,7 @@ interface ComposeDiagramProps {
 
 export function ComposeDiagram({ type, caption }: ComposeDiagramProps) {
   return (
-    <figure className="my-7 rounded-2xl border border-[var(--color-border)] bg-[var(--color-bg-elevated)] p-4 sm:p-5 shadow-[var(--shadow-sm)] overflow-hidden">
+    <figure className="my-7 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-elevated)] p-4 sm:p-5 overflow-hidden">
       <DiagramContent type={type} />
       {caption && (
         <figcaption className="mt-3 text-xs text-center text-[var(--color-fg-muted)]">
@@ -67,37 +67,30 @@ function DiagramContent({ type }: { type: DiagramType }) {
 
 function PhasesDiagram() {
   const [mode, setMode] = useState<'state' | 'offset' | 'graphics'>('state')
-  const active =
-    mode === 'state'
-      ? { comp: true, layout: true, draw: true, note: 'Reading State in Composition re-runs all 3 phases.' }
-      : mode === 'offset'
-        ? { comp: false, layout: false, draw: true, note: 'Lambda Modifier.offset { } skips Composition, runs Layout + Draw (simulated fast path).' }
-        : { comp: false, layout: false, draw: true, note: 'graphicsLayer { alpha = anim.value } skips Composition & Layout — runs Draw on GPU!' }
 
-  // Note: for offset lambda, layout runs without composition
   const phases = [
     {
       name: '1. Composition',
-      desc: 'Runs @Composable functions, builds UI tree',
+      desc: 'Executes @Composable functions and updates the slot table',
       runs: mode === 'state',
     },
     {
       name: '2. Layout',
-      desc: 'Measures & places nodes in single pass',
+      desc: 'Measures children once and places them in coordinates',
       runs: mode === 'state' || mode === 'offset',
     },
     {
       name: '3. Drawing',
-      desc: 'Draws pixels & RenderNodes to Canvas',
-      runs: active.draw,
+      desc: 'Records Canvas draw commands and GPU layers',
+      runs: true,
     },
   ]
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-bold uppercase tracking-wider text-[var(--color-accent)]">
-          Interactive: Compose 3-Phase Frame Pipeline
+        <span className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
+          3-Phase Frame Pipeline
         </span>
         <div className="flex flex-wrap gap-1.5">
           {[
@@ -112,7 +105,7 @@ function PhasesDiagram() {
               className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
                 mode === btn.id
                   ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] border-[var(--color-accent)]'
-                  : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
+                  : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)] hover:text-[var(--color-fg)]'
               }`}
             >
               {btn.label}
@@ -121,14 +114,14 @@ function PhasesDiagram() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
         {phases.map((p) => (
           <div
             key={p.name}
-            className={`p-3.5 rounded-xl border transition-all ${
+            className={`p-3 rounded-xl border transition-all ${
               p.runs
                 ? 'border-[var(--color-accent)] bg-[var(--color-accent-light)]'
-                : 'border-[var(--color-border)] bg-[var(--color-bg-subtle)]/40 opacity-55'
+                : 'border-[var(--color-border)] bg-[var(--color-bg-subtle)]/40 opacity-50'
             }`}
           >
             <div className="flex items-center justify-between gap-2 mb-1">
@@ -148,10 +141,10 @@ function PhasesDiagram() {
         ))}
       </div>
 
-      <div className="text-xs text-[var(--color-fg-muted)] bg-[var(--color-bg-subtle)] px-3.5 py-2 rounded-xl">
-        {mode === 'state' && 'State read during Composition invalidates Composition → triggers Layout → triggers Draw.'}
-        {mode === 'offset' && 'Deferring read into Modifier.offset { IntOffset(x, y) } skips Composition completely!'}
-        {mode === 'graphics' && 'Deferring read into graphicsLayer { alpha = ... } skips both Composition and Layout!'}
+      <div className="text-xs text-[var(--color-fg-muted)] bg-[var(--color-bg-subtle)] px-3 py-2 rounded-lg">
+        {mode === 'state' && 'Reading state during Composition re-runs Composition → Layout → Drawing.'}
+        {mode === 'offset' && 'Reading state inside Modifier.offset { IntOffset(...) } skips Composition and jumps straight to Layout.'}
+        {mode === 'graphics' && 'Reading state inside graphicsLayer { alpha = ... } skips both Composition and Layout — updating directly on GPU Draw.'}
       </div>
     </div>
   )
@@ -160,34 +153,40 @@ function PhasesDiagram() {
 function ConstraintsDiagram() {
   return (
     <div className="space-y-3">
-      <div className="text-xs font-bold uppercase tracking-wider text-[var(--color-accent)]">
-        Single-Pass Layout Protocol: Constraints Down, Sizes Up
+      <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
+        Single-Pass Layout: Constraints Down, Sizes Up
       </div>
-      <svg viewBox="0 0 680 185" className="w-full h-auto" role="img" aria-label="Compose layout constraints diagram">
-        <rect x="20" y="18" width="190" height="58" rx="12" fill="var(--color-bg-subtle)" stroke="var(--color-border-strong)" strokeWidth="1.5" />
-        <text x="115" y="42" textAnchor="middle" fill="var(--color-fg)" fontSize="13" fontWeight="700">Parent (Row / Box)</text>
-        <text x="115" y="61" textAnchor="middle" fill="var(--color-fg-muted)" fontSize="11">maxWidth = 360.dp</text>
+      <svg viewBox="0 0 680 175" className="w-full h-auto" role="img" aria-label="Compose layout constraints diagram">
+        <defs>
+          <marker id="compose-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--color-accent)" />
+          </marker>
+        </defs>
 
-        <rect x="245" y="18" width="190" height="58" rx="12" fill="var(--color-accent-light)" stroke="var(--color-accent)" strokeWidth="1.5" />
-        <text x="340" y="42" textAnchor="middle" fill="var(--color-fg)" fontSize="13" fontWeight="700">Child (ProductCard)</text>
-        <text x="340" y="61" textAnchor="middle" fill="var(--color-accent)" fontSize="11">Measures once → 328×120</text>
+        <rect x="16" y="16" width="186" height="58" rx="10" fill="var(--color-bg-subtle)" stroke="var(--color-border-strong)" strokeWidth="1.5" />
+        <text x="109" y="40" textAnchor="middle" fill="var(--color-fg)" fontSize="12.5" fontWeight="700">Parent (Row / Box)</text>
+        <text x="109" y="59" textAnchor="middle" fill="var(--color-fg-muted)" fontSize="11">maxWidth = 360.dp</text>
 
-        <rect x="470" y="18" width="190" height="58" rx="12" fill="var(--color-bg-subtle)" stroke="var(--color-border-strong)" strokeWidth="1.5" />
-        <text x="565" y="42" textAnchor="middle" fill="var(--color-fg)" fontSize="13" fontWeight="700">Placement</text>
-        <text x="565" y="61" textAnchor="middle" fill="var(--color-fg-muted)" fontSize="11">placeable.place(x, y)</text>
+        <rect x="247" y="16" width="186" height="58" rx="10" fill="var(--color-accent-light)" stroke="var(--color-accent)" strokeWidth="1.5" />
+        <text x="340" y="40" textAnchor="middle" fill="var(--color-fg)" fontSize="12.5" fontWeight="700">Child (ProductCard)</text>
+        <text x="340" y="59" textAnchor="middle" fill="var(--color-accent)" fontSize="11">Measures once → 328×120</text>
 
-        <path d="M 210 40 L 243 40" stroke="var(--color-accent)" strokeWidth="2" markerEnd="url(#arrow)" />
-        <path d="M 435 47 L 468 47" stroke="var(--color-accent)" strokeWidth="2" />
+        <rect x="478" y="16" width="186" height="58" rx="10" fill="var(--color-bg-subtle)" stroke="var(--color-border-strong)" strokeWidth="1.5" />
+        <text x="571" y="40" textAnchor="middle" fill="var(--color-fg)" fontSize="12.5" fontWeight="700">Placement</text>
+        <text x="571" y="59" textAnchor="middle" fill="var(--color-fg-muted)" fontSize="11">placeable.place(x, y)</text>
 
-        <rect x="20" y="102" width="640" height="66" rx="12" fill="var(--color-bg-subtle)" stroke="var(--color-border)" strokeWidth="1" />
-        <text x="40" y="126" fill="var(--color-fg)" fontSize="12" fontWeight="600">
+        <line x1="202" y1="45" x2="241" y2="45" stroke="var(--color-accent)" strokeWidth="2" markerEnd="url(#compose-arrow)" />
+        <line x1="433" y1="45" x2="472" y2="45" stroke="var(--color-accent)" strokeWidth="2" markerEnd="url(#compose-arrow)" />
+
+        <rect x="16" y="94" width="648" height="68" rx="10" fill="var(--color-bg-subtle)" stroke="var(--color-border)" strokeWidth="1" />
+        <text x="32" y="116" fill="var(--color-fg)" fontSize="11.5" fontWeight="600">
           1. Parent passes Constraints(minW, maxW, minH, maxH) down
         </text>
-        <text x="40" y="144" fill="var(--color-fg-muted)" fontSize="11.5">
-          2. Each child measures itself once and returns Placeable(width, height) up
+        <text x="32" y="134" fill="var(--color-fg-muted)" fontSize="11.5">
+          2. Child measures once and returns Placeable(width, height) up
         </text>
-        <text x="40" y="160" fill="var(--color-fg-muted)" fontSize="11.5">
-          3. Parent positions every Placeable inside layout(w, h) &#123; placeable.place(x, y) &#125;
+        <text x="32" y="152" fill="var(--color-fg-muted)" fontSize="11.5">
+          3. Parent calls placeable.place(x, y) inside layout(width, height) &#123; &#125;
         </text>
       </svg>
     </div>
@@ -197,10 +196,10 @@ function ConstraintsDiagram() {
 function ModifierOrderDiagram() {
   const [order, setOrder] = useState<'padding-first' | 'bg-first'>('padding-first')
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-bold uppercase tracking-wider text-[var(--color-accent)]">
-          Interactive: Modifier Order Changes Visual Output
+        <span className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
+          Modifier Chain Order
         </span>
         <div className="flex gap-1.5">
           <button
@@ -229,7 +228,7 @@ function ModifierOrderDiagram() {
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
-        <div className="p-4 rounded-xl bg-[var(--color-bg-subtle)] flex items-center justify-center min-h-[120px]">
+        <div className="p-4 rounded-xl bg-[var(--color-bg-subtle)] flex items-center justify-center min-h-[112px]">
           {order === 'padding-first' ? (
             <div className="border-2 border-dashed border-amber-500/70 p-4 rounded-xl">
               <div className="px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-xs font-bold">
@@ -245,16 +244,16 @@ function ModifierOrderDiagram() {
           )}
         </div>
 
-        <div className="text-xs space-y-2 text-[var(--color-fg-muted)]">
+        <div className="text-xs space-y-1.5 text-[var(--color-fg-muted)]">
           <p className="!my-0 font-semibold text-[var(--color-fg)]">
             {order === 'padding-first'
-              ? 'Outer Margin Effect: padding wraps background'
-              : 'Inner Padding Effect: background wraps padding'}
+              ? 'Outer spacing: padding wraps background'
+              : 'Inner spacing: background wraps padding'}
           </p>
           <p className="!my-0">
             {order === 'padding-first'
-              ? 'First padding(16.dp) shrinks available space; then background() only paints the inner box. Clickable after padding only hits the inner area.'
-              : 'First background() paints the full outer box; then padding(16.dp) insets the Text inside it. Clickable before padding covers the whole pill.'}
+              ? 'padding(16.dp) shrinks bounds first; background() paints only the inner box. A trailing clickable() hits only the inner pill.'
+              : 'background() fills the outer box first; padding(16.dp) insets the Text inside it. Putting clickable() before padding covers the whole pill.'}
           </p>
         </div>
       </div>
@@ -265,29 +264,38 @@ function ModifierOrderDiagram() {
 function UdfDiagram() {
   return (
     <div className="space-y-3">
-      <div className="text-xs font-bold uppercase tracking-wider text-[var(--color-accent)]">
-        Unidirectional Data Flow (UDF): State Down, Events Up
+      <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
+        Unidirectional Data Flow (State Down, Events Up)
       </div>
       <svg viewBox="0 0 680 165" className="w-full h-auto" role="img" aria-label="Unidirectional Data Flow diagram">
-        <rect x="25" y="45" width="175" height="72" rx="14" fill="var(--color-accent-light)" stroke="var(--color-accent)" strokeWidth="1.5" />
-        <text x="112" y="75" textAnchor="middle" fill="var(--color-fg)" fontSize="13" fontWeight="700">ViewModel / Reducer</text>
-        <text x="112" y="95" textAnchor="middle" fill="var(--color-accent)" fontSize="11">StateFlow&lt;UiState&gt;</text>
+        <defs>
+          <marker id="udf-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--color-accent)" />
+          </marker>
+          <marker id="udf-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b" />
+          </marker>
+        </defs>
 
-        <rect x="255" y="45" width="175" height="72" rx="14" fill="var(--color-bg-subtle)" stroke="var(--color-border-strong)" strokeWidth="1.5" />
-        <text x="342" y="75" textAnchor="middle" fill="var(--color-fg)" fontSize="13" fontWeight="700">@Composable UI</text>
-        <text x="342" y="95" textAnchor="middle" fill="var(--color-fg-muted)" fontSize="11">Renders immutable State</text>
+        <rect x="20" y="34" width="176" height="68" rx="12" fill="var(--color-accent-light)" stroke="var(--color-accent)" strokeWidth="1.5" />
+        <text x="108" y="63" textAnchor="middle" fill="var(--color-fg)" fontSize="12.5" fontWeight="700">ViewModel / Reducer</text>
+        <text x="108" y="83" textAnchor="middle" fill="var(--color-accent)" fontSize="11">StateFlow&lt;UiState&gt;</text>
 
-        <rect x="480" y="45" width="175" height="72" rx="14" fill="var(--color-bg-subtle)" stroke="var(--color-border-strong)" strokeWidth="1.5" />
-        <text x="567" y="75" textAnchor="middle" fill="var(--color-fg)" fontSize="13" fontWeight="700">User Interaction</text>
-        <text x="567" y="95" textAnchor="middle" fill="var(--color-fg-muted)" fontSize="11">Tap Filter / Add to Cart</text>
+        <rect x="252" y="34" width="176" height="68" rx="12" fill="var(--color-bg-subtle)" stroke="var(--color-border-strong)" strokeWidth="1.5" />
+        <text x="340" y="63" textAnchor="middle" fill="var(--color-fg)" fontSize="12.5" fontWeight="700">@Composable UI</text>
+        <text x="340" y="83" textAnchor="middle" fill="var(--color-fg-muted)" fontSize="11">Renders immutable State</text>
 
-        <path d="M 200 68 L 252 68" stroke="var(--color-accent)" strokeWidth="2.2" />
-        <text x="226" y="59" textAnchor="middle" fill="var(--color-accent)" fontSize="10" fontWeight="700">State ↓</text>
+        <rect x="484" y="34" width="176" height="68" rx="12" fill="var(--color-bg-subtle)" stroke="var(--color-border-strong)" strokeWidth="1.5" />
+        <text x="572" y="63" textAnchor="middle" fill="var(--color-fg)" fontSize="12.5" fontWeight="700">User Interaction</text>
+        <text x="572" y="83" textAnchor="middle" fill="var(--color-fg-muted)" fontSize="11">Tap Filter / Add to Cart</text>
 
-        <path d="M 430 81 L 478 81" stroke="var(--color-fg-muted)" strokeWidth="2" />
+        <line x1="196" y1="68" x2="246" y2="68" stroke="var(--color-accent)" strokeWidth="2.2" markerEnd="url(#udf-green)" />
+        <text x="221" y="58" textAnchor="middle" fill="var(--color-accent)" fontSize="10" fontWeight="700">State</text>
 
-        <path d="M 567 117 Q 342 158 112 118" fill="none" stroke="#f59e0b" strokeWidth="2" strokeDasharray="5 4" />
-        <text x="342" y="150" textAnchor="middle" fill="#f59e0b" fontSize="11" fontWeight="700">
+        <line x1="428" y1="68" x2="478" y2="68" stroke="var(--color-fg-muted)" strokeWidth="2" markerEnd="url(#udf-green)" />
+
+        <path d="M 572 102 Q 340 152 114 106" fill="none" stroke="#f59e0b" strokeWidth="2" strokeDasharray="5 4" markerEnd="url(#udf-amber)" />
+        <text x="340" y="148" textAnchor="middle" fill="#f59e0b" fontSize="11" fontWeight="700">
           Events / Intents ↑ (onIntent / onFilterChange)
         </text>
       </svg>
@@ -298,10 +306,10 @@ function UdfDiagram() {
 function RecompositionTreeDiagram() {
   const [target, setTarget] = useState<'cart' | 'item2'>('cart')
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-bold uppercase tracking-wider text-[var(--color-accent)]">
-          Interactive: Smart Recomposition &amp; Skipping
+        <span className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
+          Scoped Recomposition Tree
         </span>
         <div className="flex gap-1.5">
           <button
@@ -313,7 +321,7 @@ function RecompositionTreeDiagram() {
                 : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
             }`}
           >
-            Update Cart Badge (cartCount)
+            Update cartCount
           </button>
           <button
             type="button"
@@ -329,34 +337,44 @@ function RecompositionTreeDiagram() {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
-        {[
-          { name: 'TopToolbar', reads: 'cartCount', active: target === 'cart' },
-          { name: 'Frame #1', reads: 'product1 (stable)', active: false },
-          { name: 'Frame #2', reads: 'product2 (stable)', active: target === 'item2' },
-          { name: 'Frame #3', reads: 'product3 (stable)', active: false },
-        ].map((node) => (
-          <div
-            key={node.name}
-            className={`p-3 rounded-xl border ${
-              node.active
-                ? 'border-amber-500 bg-amber-500/12'
-                : 'border-emerald-500/35 bg-emerald-500/[0.06]'
-            }`}
-          >
-            <div className="text-xs font-bold text-[var(--color-fg)]">{node.name}</div>
-            <div className="text-[10px] text-[var(--color-fg-muted)] mt-0.5">{node.reads}</div>
+      {/* Connected Parent -> Child Tree */}
+      <div className="flex flex-col items-center space-y-2 text-center">
+        <div className="px-4 py-2 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-subtle)] text-xs">
+          <span className="font-bold text-[var(--color-fg)]">CatalogScreen</span>{' '}
+          <span className="text-[var(--color-fg-subtle)] font-mono">(does not read leaf state → SKIPPED)</span>
+        </div>
+
+        <div className="h-3 w-px bg-[var(--color-border-strong)]" />
+
+        <div className="w-full grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+          {[
+            { name: 'TopToolbar', reads: 'reads cartCount', active: target === 'cart' },
+            { name: 'Frame #1', reads: 'product1 (stable)', active: false },
+            { name: 'Frame #2', reads: 'product2 (stable)', active: target === 'item2' },
+            { name: 'Frame #3', reads: 'product3 (stable)', active: false },
+          ].map((node) => (
             <div
-              className={`mt-2 inline-block px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+              key={node.name}
+              className={`p-3 rounded-xl border transition-colors ${
                 node.active
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+                  ? 'border-amber-500 bg-amber-500/12'
+                  : 'border-[var(--color-accent-ring)] bg-[var(--color-accent-light)]'
               }`}
             >
-              {node.active ? 'RECOMPOSED' : 'SKIPPED'}
+              <div className="text-xs font-bold text-[var(--color-fg)]">{node.name}</div>
+              <div className="text-[10px] text-[var(--color-fg-muted)] mt-0.5">{node.reads}</div>
+              <div
+                className={`mt-2 inline-block px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                  node.active
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-[var(--color-accent)]/20 text-[var(--color-accent)]'
+                }`}
+              >
+                {node.active ? 'RECOMPOSED' : 'SKIPPED'}
+              </div>
             </div>
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
     </div>
   )
@@ -389,7 +407,7 @@ function SideEffectsDiagram() {
 
   return (
     <div className="space-y-2.5 overflow-x-auto">
-      <div className="text-xs font-bold uppercase tracking-wider text-[var(--color-accent)]">
+      <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
         Side-Effect Lifecycle Timeline
       </div>
       <table className="w-full text-xs !my-0">
@@ -421,26 +439,26 @@ function SideEffectsDiagram() {
 function LazyViewportDiagram() {
   return (
     <div className="space-y-3">
-      <div className="text-xs font-bold uppercase tracking-wider text-[var(--color-accent)]">
+      <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
         LazyColumn Viewport + Subcomposition + Node Pool
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
         <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/50">
-          <div className="font-bold text-[var(--color-fg)] mb-1">1. BeyondBounds Buffer</div>
+          <div className="font-bold text-[var(--color-fg)] mb-1">1. Prefetch Buffer</div>
           <p className="text-[11px] text-[var(--color-fg-muted)] !my-0">
-            Items just above/below the screen are pre-composed in small batches to prevent scroll stutters.
+            Items just off-screen are pre-composed between frames to prevent scroll hitches.
           </p>
         </div>
         <div className="p-3 rounded-xl border border-[var(--color-accent)] bg-[var(--color-accent-light)]">
           <div className="font-bold text-[var(--color-accent)] mb-1">2. Visible Viewport</div>
           <p className="text-[11px] text-[var(--color-fg)] !my-0">
-            Only visible items (e.g. 5–8 cards) are active in layout &amp; draw at 60/120fps.
+            Only visible rows (5–8 cards) are measured and drawn on screen at 60/120fps.
           </p>
         </div>
         <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/50">
           <div className="font-bold text-[var(--color-fg)] mb-1">3. Reusable Node Pool</div>
           <p className="text-[11px] text-[var(--color-fg-muted)] !my-0">
-            Off-screen LayoutNodes (matched by `contentType` &amp; `key`) are recycled without fresh allocations.
+            Off-screen LayoutNodes (matched by contentType &amp; key) are recycled cleanly.
           </p>
         </div>
       </div>
@@ -462,10 +480,10 @@ function NavigationStackDiagram() {
   }
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-bold uppercase tracking-wider text-[var(--color-accent)]">
-          Interactive: NavController Back Stack Simulator
+        <span className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
+          NavController Back Stack Simulator
         </span>
         <div className="flex flex-wrap gap-1.5">
           <button
@@ -496,7 +514,7 @@ function NavigationStackDiagram() {
         {stack.map((route, idx) => (
           <div key={route} className="flex items-center gap-2">
             <span
-              className={`px-3 py-1.5 rounded-xl font-mono text-xs border ${
+              className={`px-3 py-1.5 rounded-lg font-mono text-xs border ${
                 idx === stack.length - 1
                   ? 'border-[var(--color-accent)] bg-[var(--color-accent-light)] text-[var(--color-accent)] font-bold'
                   : 'border-[var(--color-border)] bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)]'
@@ -525,10 +543,10 @@ function AnimationCurvesDiagram() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-bold uppercase tracking-wider text-[var(--color-accent)]">
-          Interactive: AnimationSpec Timing Comparison
+        <span className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
+          AnimationSpec Timing Curves
         </span>
         <button
           type="button"
@@ -563,12 +581,12 @@ function AnimationCurvesDiagram() {
               <span>{item.label}</span>
               <span>{item.duration}</span>
             </div>
-            <div className="h-7 rounded-xl bg-[var(--color-bg-subtle)] border border-[var(--color-border)] px-1.5 flex items-center overflow-hidden">
+            <div className="relative h-7 rounded-lg bg-[var(--color-bg-subtle)] border border-[var(--color-border)] overflow-hidden">
               <div
-                className="w-5 h-5 rounded-lg bg-[var(--color-accent)]"
+                className="absolute top-1 w-5 h-5 rounded-md bg-[var(--color-accent)]"
                 style={{
-                  transform: playing ? 'translateX(260px)' : 'translateX(0px)',
-                  transitionProperty: 'transform',
+                  left: playing ? 'calc(100% - 26px)' : '6px',
+                  transitionProperty: 'left',
                   transitionDuration: playing ? item.duration : '0ms',
                   transitionTimingFunction: item.timing,
                 }}
@@ -584,16 +602,16 @@ function AnimationCurvesDiagram() {
 function OfflineFirstDiagram() {
   return (
     <div className="space-y-3">
-      <div className="text-xs font-bold uppercase tracking-wider text-[var(--color-accent)]">
-        Offline-First Architecture: Room as Single Source of Truth
+      <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
+        Offline-First Data Pipeline: Room as Single Source of Truth
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-center text-center text-xs">
         <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]">
           <div className="font-bold text-[var(--color-fg)]">Retrofit API</div>
           <div className="text-[10px] text-[var(--color-fg-muted)] mt-1">Remote Lenskart JSON</div>
         </div>
-        <div className="p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/[0.08]">
-          <div className="font-bold text-emerald-600 dark:text-emerald-400">Room DB</div>
+        <div className="p-3 rounded-xl border border-[var(--color-accent-ring)] bg-[var(--color-accent-light)]">
+          <div className="font-bold text-[var(--color-accent)]">Room DB</div>
           <div className="text-[10px] text-[var(--color-fg-muted)] mt-1">Source of Truth Flow&lt;List&gt;</div>
         </div>
         <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]">
@@ -611,18 +629,18 @@ function OfflineFirstDiagram() {
 
 function SlotTableDiagram() {
   return (
-    <div className="space-y-3">
-      <div className="text-xs font-bold uppercase tracking-wider text-[var(--color-accent)]">
-        Slot Table Gap Buffer (Positional Memoization)
+    <div className="space-y-2.5">
+      <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
+        Slot Table Gap Buffer
       </div>
       <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-        {['Group: Column', 'Slot: remember(query)', 'Group: Text', '← GAP BUFFER →', 'Group: LazyColumn', 'Slot: LazyListState'].map(
+        {['Group: Column', 'Slot: remember(query)', 'Group: Text', '← GAP →', 'Group: LazyColumn', 'Slot: LazyListState'].map(
           (cell) => {
             const isGap = cell.includes('GAP')
             return (
               <div
                 key={cell}
-                className={`px-2.5 py-2 rounded-lg border ${
+                className={`px-2.5 py-1.5 rounded-lg border ${
                   isGap
                     ? 'border-dashed border-[var(--color-accent)] bg-[var(--color-accent-light)] text-[var(--color-accent)] font-bold'
                     : 'border-[var(--color-border)] bg-[var(--color-bg-subtle)] text-[var(--color-fg)]'
@@ -635,7 +653,7 @@ function SlotTableDiagram() {
         )}
       </div>
       <p className="text-xs text-[var(--color-fg-muted)] !my-0">
-        The gap moves to the active edit site in O(1) amortized time, avoiding full tree reallocations when conditional composables insert or remove slots.
+        Moving the gap to an edit point takes O(1) amortized time, avoiding full array shifts during conditional UI updates.
       </p>
     </div>
   )
@@ -644,17 +662,17 @@ function SlotTableDiagram() {
 function TestingSemanticsDiagram() {
   return (
     <div className="space-y-3">
-      <div className="text-xs font-bold uppercase tracking-wider text-[var(--color-accent)]">
+      <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
         Parallel Trees: UI Layout Tree vs Semantics Tree
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-        <div className="p-3.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/50 space-y-1.5">
+        <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/50 space-y-1">
           <div className="font-bold text-[var(--color-fg)]">UI Layout Tree (Drawing)</div>
           <div className="font-mono text-[11px] text-[var(--color-fg-muted)]">
             Card → Row → [AsyncImage, Column(Text, Text)]
           </div>
         </div>
-        <div className="p-3.5 rounded-xl border border-[var(--color-accent)] bg-[var(--color-accent-light)] space-y-1.5">
+        <div className="p-3 rounded-xl border border-[var(--color-accent)] bg-[var(--color-accent-light)] space-y-1">
           <div className="font-bold text-[var(--color-accent)]">Semantics Tree (Tests + TalkBack)</div>
           <div className="font-mono text-[11px] text-[var(--color-fg)]">
             Merged Node: role=Button, label="Ray-Ban Aviator, ₹12,999, In stock"
@@ -668,7 +686,7 @@ function TestingSemanticsDiagram() {
 function MvvmVsMviDiagram() {
   return (
     <div className="space-y-2.5 overflow-x-auto">
-      <div className="text-xs font-bold uppercase tracking-wider text-[var(--color-accent)]">
+      <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
         MVVM vs MVI Architecture Comparison
       </div>
       <table className="w-full text-xs !my-0">
@@ -682,17 +700,17 @@ function MvvmVsMviDiagram() {
         <tbody>
           <tr>
             <td className="font-semibold">State Shape</td>
-            <td>One or more `StateFlow` properties</td>
-            <td>Single immutable `UiState` data class</td>
+            <td>One or more StateFlow properties</td>
+            <td>Single immutable UiState data class</td>
           </tr>
           <tr>
             <td className="font-semibold">Actions</td>
-            <td>Direct ViewModel methods (`loadProducts()`)</td>
-            <td>Sealed `Intent` / `Action` hierarchy (`onIntent(...)`)</td>
+            <td>Direct ViewModel methods (loadProducts())</td>
+            <td>Sealed Intent / Action hierarchy (onIntent(...))</td>
           </tr>
           <tr>
             <td className="font-semibold">Best For</td>
-            <td>Simple to medium screens, rapid development</td>
+            <td>Simple to medium screens, rapid iteration</td>
             <td>Complex stateful screens (filters, checkout, cart)</td>
           </tr>
         </tbody>

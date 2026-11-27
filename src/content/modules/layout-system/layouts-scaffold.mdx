@@ -136,15 +136,13 @@ fun LenskartHomeScaffold(
 }
 ```
 
-<Callout type="mistake" title="Common Layout Mistakes">
+## Common Layout Mistakes
 - **Ignoring `innerPadding` in `Scaffold`**: Causes the first or last list item to render underneath the `TopAppBar` or `NavigationBar`. Always apply `Modifier.padding(innerPadding)` (or pass `contentPadding = innerPadding` to `LazyColumn`).
-- **Putting `clickable` before `padding`**: Only do this if you *want* the outer margin to be clickable too. Usually put `clip()` → `background()` → `clickable()` → `padding()` so the ripple clips to rounded corners and covers the whole card!
-- **Using `Spacer` instead of `Arrangement.spacedBy(12.dp)`**: `spacedBy` is cleaner and avoids trailing spacing after the last item.
-</Callout>
+- **Putting `clickable` before `clip` and `background`**: Place `clip()` → `background()` → `clickable()` → `padding()` so the touch ripple clips cleanly to rounded corners and covers the card.
+- **Using `Spacer` everywhere instead of `Arrangement.spacedBy(12.dp)`**: `spacedBy` keeps spacing uniform without trailing padding after the last item.
 
-<Callout type="exercise" title="Hands-On Exercise">
+## Try It Yourself
 Build a horizontal `ProductSummaryRow` with an `80.dp` thumbnail on the left, a `Column` of title + price using `Modifier.weight(1f)` in the middle, and a `"Buy"` `Button` on the right—aligned vertically to the center.
-</Callout>
 
 <QuickCheck
   question="What happens if you apply Modifier.clip(RoundedCornerShape(12.dp)) AFTER Modifier.background(Color.Teal)?"
@@ -178,10 +176,9 @@ A: Compose measures unweighted children first, then distributes the remaining sp
 **Q: A card has a `RoundedCornerShape(16.dp)` background, but tapping it shows a rectangular ripple outside the corners. Why?**
 A: `clickable { }` was chained *before* `clip(RoundedCornerShape(16.dp))`. Moving `clip(...)` before `background(...)` and `clickable(...)` keeps both background and ripple clipped cleanly.
 
-<Callout type="takeaway" title="Quick Revision">
+## Quick Revision
 - `Column` (vertical), `Row` (horizontal), `Box` (overlay/stack)
 - `Arrangement` controls the main axis; `Alignment` controls the cross axis
 - Modifier order matters: `clip` → `background` → `clickable` → `padding`
 - `Scaffold` coordinates bars, FAB, and snackbars—always apply `innerPadding`
 - Use `Modifier.weight(1f)` to let flexible content fill remaining space
-</Callout>

@@ -144,9 +144,8 @@ Scroll down:
 - `LazyLayout` = build custom lazy layouts
 - `Modifier.animateItem()` = add/remove/move animations
 
-<Callout type="exercise" title="Hands-On Exercise">
+## Try It Yourself
 Add `contentType = { item -> item.type }` to a `LazyColumn` that renders a promotional `Banner` header followed by `ProductCard` items, and add a floating `"Top"` button shown only when `derivedStateOf { listState.firstVisibleItemIndex > 3 }` is true.
-</Callout>
 
 <QuickCheck
   question="Why should you specify contentType in a LazyColumn with multiple item types (e.g. banners and product cards)?"

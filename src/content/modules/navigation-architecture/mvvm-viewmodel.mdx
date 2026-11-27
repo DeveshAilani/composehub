@@ -118,18 +118,16 @@ fun ProductDetailScreen(
 />
 
 <Callout type="lenskart">
-Splitting `ProductDetailRoute` (injects `hiltViewModel()`) from `ProductDetailScreen` (takes pure `uiState` + lambdas) lets Lenskart engineers write `@Preview`s for `Loading`, `Error`, and `Success` states and run fast Compose UI tests without mocking Hilt!
+Splitting `ProductDetailRoute` (injects `hiltViewModel()`) from `ProductDetailScreen` (takes pure `uiState` + lambdas) lets Lenskart engineers write `@Preview`s for `Loading`, `Error`, and `Success` states and run fast Compose UI tests without mocking Hilt.
 </Callout>
 
-<Callout type="mistake" title="Common MVVM Mistakes">
-- **Passing `ViewModel` down into child composables**: Couples reusable cards to one screen's ViewModel and breaks `@Preview`. Pass only the data + event lambdas (`onClick`) children need.
-- **Calling `viewModel.loadProduct()` directly inside a composable body**: Runs on every recomposition! Trigger initial loads in `ViewModel.init {}` or via `stateIn(...)`.
-- **Using `LiveData` in new Compose code**: `StateFlow` works natively with Coroutines, requires a non-null initial value, and has no main-thread `postValue` quirks.
-</Callout>
+## Common MVVM Mistakes
+- **Passing `ViewModel` down into child composables**: Couples reusable cards to one screen's ViewModel and breaks `@Preview`. Pass only the data and event lambdas (`onClick`) children need.
+- **Calling `viewModel.loadProduct()` directly inside a composable body**: Runs on every recomposition. Trigger initial loads in `ViewModel.init {}` or via `stateIn(...)`.
+- **Using `LiveData` in new Compose code**: `StateFlow` works natively with Coroutines, requires a non-null initial value, and avoids `postValue` threading quirks.
 
-<Callout type="exercise" title="Hands-On Exercise">
+## Try It Yourself
 Refactor a `WishlistScreen(viewModel: WishlistViewModel)` into a stateful `WishlistRoute` and stateless `WishlistContent(items, onRemove)` composable, and add a `@Preview` showing 3 eyewear frames.
-</Callout>
 
 <QuickCheck
   question="Why is it a best practice to separate ScreenRoute(viewModel) from ScreenContent(uiState, onAction)?"
@@ -163,9 +161,8 @@ A: Each `NavBackStackEntry` implements `ViewModelStoreOwner`. So calling `hiltVi
 **Q: Two screens in a checkout flow (Address and Payment) need to share the same `CheckoutViewModel`. How do you share it cleanly?**
 A: Place both screens inside a nested navigation graph (`navigation<CheckoutGraph>(...)`), then obtain the parent back stack entry (`remember(backStackEntry) { navController.getBackStackEntry<CheckoutGraph>() }`) and pass it to `hiltViewModel(parentEntry)`.
 
-<Callout type="takeaway" title="Quick Revision">
+## Quick Revision
 - Separate stateful `Route(viewModel)` from stateless `Screen(uiState, callbacks)`
 - Expose immutable `StateFlow<UiState>` using `_uiState.update { ... }`
 - Load initial data in `ViewModel.init` or `stateIn(WhileSubscribed(5000))`—not `LaunchedEffect(Unit)`
 - Scope shared ViewModels to a parent `NavBackStackEntry` graph
-</Callout>

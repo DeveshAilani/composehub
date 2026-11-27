@@ -88,19 +88,17 @@ private fun EyewearCardPreview() {
 }
 ```
 
+## Common Setup Mistakes
+- **Placing `ui-tooling` in `implementation` instead of `debugImplementation`**: Ships preview/inspection tooling into your release APK and bloats build size.
+- **Passing ViewModels into `@Preview` functions**: Android Studio previews run without Hilt or networking. Split screens into a stateful container (`Screen(viewModel)`) and a stateless UI composable (`ScreenContent(state, onAction)`).
+- **Using `AppCompatActivity` unnecessarily**: Pure Compose apps should extend `ComponentActivity` with `enableEdgeToEdge()`.
+
 <Callout type="lenskart">
-At Lenskart, designers validate every eyewear card across **Light Mode**, **Dark Mode**, and **1.5× Accessibility Font Scale** simultaneously using a custom `@LenskartPreviews` annotation—catching text truncation on "₹1,999 · Polarized" before code review.
+At Lenskart, designers validate every eyewear card across **Light Mode**, **Dark Mode**, and **1.5× Font Scale** simultaneously using `@LenskartPreviews`—catching price or badge truncation before code review.
 </Callout>
 
-<Callout type="mistake" title="Common Setup Pitfalls">
-- **Missing `debugImplementation("androidx.compose.ui:ui-tooling")`**: `@Preview` fails to render or inflates release APK size if placed in `implementation`.
-- **Passing ViewModels into `@Preview` composables**: Previews cannot instantiate Hilt or network ViewModels. Pass **plain state + lambdas** (`EyewearCardContent(state, onClick)`) so previews stay stateless and fast.
-- **Using `AppCompatActivity` instead of `ComponentActivity`**: Works if needed for legacy XML, but `ComponentActivity` is lighter and standard for pure Compose apps.
-</Callout>
-
-<Callout type="exercise" title="Try It Yourself">
-Create a custom `@DevicePreviews` annotation that previews a `FrameOfferBanner` composable on both a small phone (`widthDp = 320`) and a foldable/tablet (`widthDp = 700`). Pass dummy offer data instead of a ViewModel.
-</Callout>
+## Try It Yourself
+Create a custom `@DevicePreviews` annotation that previews a `FrameOfferBanner` composable on both a small phone (`widthDp = 320`) and a tablet (`widthDp = 700`) using plain sample data instead of a `ViewModel`.
 
 <QuickCheck
   question="Why should you use the Compose BOM in build.gradle.kts?"
@@ -134,10 +132,9 @@ A: The Compose Compiler moved into the main Kotlin repository (`org.jetbrains.ko
 **Q: Your `@Preview` builds cleanly but shows a blank white box or crashes in Studio. How do you debug?**
 A: Check if the composable relies on `LocalContext` resources, Hilt `hiltViewModel()`, or infinite animations without `LocalInspectionMode.current`. Use `if (LocalInspectionMode.current)` to provide lightweight placeholder visuals in previews.
 
-<Callout type="takeaway" title="Quick Revision">
+## Quick Revision
 - Use `org.jetbrains.kotlin.plugin.compose` + Compose BOM in `build.gradle.kts`
 - Use `ComponentActivity.setContent { }` + `enableEdgeToEdge()`
 - Keep `ui-tooling` in `debugImplementation`
 - Separate stateless content composables so `@Preview` works without ViewModels
 - Combine `@Preview` annotations into reusable multi-preview classes (`Light`, `Dark`, `fontScale`)
-</Callout>
