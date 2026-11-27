@@ -11,14 +11,9 @@ import {
   ArrowUp,
   Volume2,
   VolumeX,
-  SkipBack,
-  SkipForward,
   Home,
   Maximize2,
   X,
-  Play,
-  Pause,
-  Loader2,
 } from 'lucide-react'
 import { useProgress } from '../contexts/ProgressContext'
 import { useBookmarks } from '../contexts/BookmarkContext'
@@ -26,6 +21,7 @@ import { useLayout } from '../contexts/LayoutContext'
 import { useTTS } from '../hooks/useTTS'
 import { useReadingProgress } from '../hooks/useReadingProgress'
 import { TableOfContents, type Heading } from '../components/TableOfContents'
+import { FloatingAudioPlayer } from '../components/FloatingAudioPlayer'
 import { MdxPre } from '../components/CodeBlock'
 import { Callout, QuickCheck } from '../components/tutorial/Callout'
 import { PhoneMockup } from '../components/tutorial/PhoneMockup'
@@ -142,12 +138,12 @@ export default function TopicPage() {
     return () => setHasToc(false)
   }, [contentRef, slug, setHasToc])
 
-  // Pre-warm neural TTS model and first 2 chunks in the background after lesson settles
+  // Pre-warm neural TTS model and topic chunks in the background right after lesson mount
   useEffect(() => {
     if (!contentRef) return
     const timer = window.setTimeout(() => {
       warmUp(contentRef)
-    }, 600)
+    }, 150)
     return () => window.clearTimeout(timer)
   }, [contentRef, slug, warmUp])
 
@@ -337,94 +333,25 @@ export default function TopicPage() {
             </div>
           </div>
 
-          {/* Active Audio Player Bar (shown when TTS is playing, paused, or loading) */}
+          {/* Floating Movable Audio Guide Widget */}
           {ttsSupported && (playing || paused || ttsLoading) && (
-            <div
-              className="mb-8 px-4 py-3 rounded-xl bg-[var(--color-bg-elevated)] border border-[var(--color-accent-ring)] shadow-[var(--shadow-sm)] flex items-center gap-3 flex-wrap"
-              role="region"
-              aria-label="Text to speech player"
-            >
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--color-accent)]">
-                {ttsLoading && <Loader2 size={13} className="animate-spin" />}
-                <span>
-                  {ttsLoading
-                    ? ttsLoadProgress !== null && ttsLoadProgress < 100
-                      ? `Loading Voice (${ttsLoadProgress}%)`
-                      : 'Preparing Audio…'
-                    : 'Audio Guide'}
-                </span>
-              </span>
-              <div
-                className="flex-1 min-w-[100px] h-1.5 bg-[var(--color-bg-subtle)] rounded-full overflow-hidden"
-                role="progressbar"
-                aria-valuenow={Math.round(ttsProgress)}
-                aria-valuemin={0}
-                aria-valuemax={100}
-              >
-                <div
-                  className="h-full bg-[var(--color-accent)] rounded-full transition-all duration-150"
-                  style={{ width: `${ttsProgress}%` }}
-                />
-              </div>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <button
-                  type="button"
-                  onClick={skipBackward}
-                  className="p-1.5 rounded-md bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] text-[var(--color-fg)]"
-                  aria-label="Previous section"
-                >
-                  <SkipBack size={14} />
-                </button>
-                <button
-                  type="button"
-                  onClick={paused ? resume : pause}
-                  className="p-1.5 rounded-md bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] text-[var(--color-fg)]"
-                  aria-label={paused ? 'Resume narration' : 'Pause narration'}
-                >
-                  {paused ? <Play size={14} /> : <Pause size={14} />}
-                </button>
-                <button
-                  type="button"
-                  onClick={skipForward}
-                  className="p-1.5 rounded-md bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] text-[var(--color-fg)]"
-                  aria-label="Next section"
-                >
-                  <SkipForward size={14} />
-                </button>
-                <label htmlFor="tts-voice" className="sr-only">
-                  Narration voice
-                </label>
-                <select
-                  id="tts-voice"
-                  value={voiceId}
-                  onChange={(e) => setVoiceId(e.target.value)}
-                  className="px-2 py-1 rounded-md bg-[var(--color-bg-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-fg)] max-w-[185px] truncate"
-                  aria-label="Narration voice"
-                >
-                  {availableVoices.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.label}
-                    </option>
-                  ))}
-                </select>
-                <label htmlFor="tts-speed" className="sr-only">
-                  Playback speed
-                </label>
-                <select
-                  id="tts-speed"
-                  value={speed}
-                  onChange={(e) => setSpeed(parseFloat(e.target.value))}
-                  className="px-2 py-1 rounded-md bg-[var(--color-bg-subtle)] border border-[var(--color-border)] text-xs font-mono text-[var(--color-fg)]"
-                >
-                  <option value={0.75}>0.75x</option>
-                  <option value={0.9}>0.9x</option>
-                  <option value={1}>1x</option>
-                  <option value={1.25}>1.25x</option>
-                  <option value={1.5}>1.5x</option>
-                  <option value={2}>2x</option>
-                </select>
-              </div>
-            </div>
+            <FloatingAudioPlayer
+              playing={playing}
+              paused={paused}
+              loading={ttsLoading}
+              loadProgress={ttsLoadProgress}
+              progress={ttsProgress}
+              speed={speed}
+              voiceId={voiceId}
+              availableVoices={availableVoices}
+              onPause={pause}
+              onResume={resume}
+              onStop={stop}
+              onSkipBack={skipBackward}
+              onSkipForward={skipForward}
+              onSpeedChange={setSpeed}
+              onVoiceChange={setVoiceId}
+            />
           )}
 
           {/* MDX Tutorial Content */}

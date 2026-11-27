@@ -30,7 +30,17 @@ export const KOKORO_VOICES: VoiceOption[] = [
   },
 ]
 
-const MAX_CACHE_ENTRIES = 250
+const MAX_CACHE_ENTRIES = 300
+const AUDIO_CACHE_NAME = 'composehub-tts-audio-v1'
+
+function hashKey(input: string): string {
+  let h = 2166136261
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return (h >>> 0).toString(36) + '-' + input.length
+}
 
 /**
  * Finds a genuine Neerja voice if exposed by the browser (e.g. Microsoft Edge
@@ -147,16 +157,24 @@ export function getDefaultVoiceId(): string {
   return 'kokoro:af_heart'
 }
 
-interface PendingSynthesis {
+interface QueuedJob {
+  text: string
+  voiceKey: string
+  speed: number
+  cacheKey: string
+  priority: 'high' | 'background'
+  scopeId?: string
   resolve: (url: string) => void
   reject: (err: Error) => void
-  cacheKey: string
 }
 
 class TTSService {
   private worker: Worker | null = null
   private requestId = 0
-  private pending = new Map<number, PendingSynthesis>()
+  private activeRequest: { id: number; job: QueuedJob } | null = null
+  private pumping = false
+  private highQueue: QueuedJob[] = []
+  private bgQueue: QueuedJob[] = []
   private audioCache = new Map<string, string>()
   private inflightByKey = new Map<string, Promise<string>>()
   private progressListeners = new Set<(progress: number | null, status: string) => void>()
@@ -181,30 +199,114 @@ class TTSService {
         return
       }
       if (msg.type === 'audio' && typeof msg.id === 'number') {
-        const entry = this.pending.get(msg.id)
-        if (!entry) return
-        this.pending.delete(msg.id)
-        const url = URL.createObjectURL(msg.blob as Blob)
-        this.setCachedUrl(entry.cacheKey, url)
-        entry.resolve(url)
+        const active = this.activeRequest
+        if (active && active.id === msg.id) {
+          const { job } = active
+          this.activeRequest = null
+          const blob = msg.blob as Blob
+          const url = URL.createObjectURL(blob)
+          this.setCachedUrl(job.cacheKey, url)
+          void this.persistBlob(job.cacheKey, blob)
+          this.inflightByKey.delete(job.cacheKey)
+          job.resolve(url)
+          this.pumpQueue()
+        }
         return
       }
       if (msg.type === 'error' && typeof msg.id === 'number') {
-        const entry = this.pending.get(msg.id)
-        if (!entry) return
-        this.pending.delete(msg.id)
-        entry.reject(new Error(msg.message || 'TTS synthesis failed'))
+        const active = this.activeRequest
+        if (active && active.id === msg.id) {
+          const { job } = active
+          this.activeRequest = null
+          this.inflightByKey.delete(job.cacheKey)
+          job.reject(new Error(msg.message || 'TTS synthesis failed'))
+          this.pumpQueue()
+        }
       }
     }
 
     this.worker.onerror = (err) => {
       const error = new Error(err.message || 'TTS worker error')
-      this.pending.forEach((entry) => entry.reject(error))
-      this.pending.clear()
-      this.inflightByKey.clear()
+      if (this.activeRequest) {
+        const { job } = this.activeRequest
+        this.activeRequest = null
+        this.inflightByKey.delete(job.cacheKey)
+        job.reject(error)
+      }
+      for (const job of [...this.highQueue, ...this.bgQueue]) {
+        this.inflightByKey.delete(job.cacheKey)
+        job.reject(error)
+      }
+      this.highQueue = []
+      this.bgQueue = []
     }
 
     return this.worker
+  }
+
+  private async getPersistedUrl(key: string): Promise<string | null> {
+    if (typeof caches === 'undefined') return null
+    try {
+      const cache = await caches.open(AUDIO_CACHE_NAME)
+      const res = await cache.match(`https://composehub.local/tts/${hashKey(key)}`)
+      if (!res) return null
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      this.setCachedUrl(key, url)
+      return url
+    } catch {
+      return null
+    }
+  }
+
+  private async persistBlob(key: string, blob: Blob) {
+    if (typeof caches === 'undefined') return
+    try {
+      const cache = await caches.open(AUDIO_CACHE_NAME)
+      await cache.put(
+        `https://composehub.local/tts/${hashKey(key)}`,
+        new Response(blob, { headers: { 'Content-Type': 'audio/wav' } })
+      )
+    } catch {
+      // Ignore quota/cache errors
+    }
+  }
+
+  private pumpQueue() {
+    if (this.activeRequest || this.pumping) return
+    const nextJob = this.highQueue.shift() ?? this.bgQueue.shift()
+    if (!nextJob) return
+
+    // If cached in the meantime, resolve immediately and move to next
+    const cached = this.audioCache.get(nextJob.cacheKey)
+    if (cached) {
+      this.inflightByKey.delete(nextJob.cacheKey)
+      nextJob.resolve(cached)
+      this.pumpQueue()
+      return
+    }
+
+    this.pumping = true
+    void this.getPersistedUrl(nextJob.cacheKey).then((persistedUrl) => {
+      this.pumping = false
+      if (persistedUrl) {
+        this.inflightByKey.delete(nextJob.cacheKey)
+        nextJob.resolve(persistedUrl)
+        this.pumpQueue()
+        return
+      }
+
+      const worker = this.ensureWorker()
+      const id = ++this.requestId
+      this.activeRequest = { id, job: nextJob }
+      worker.postMessage({
+        type: 'synthesize',
+        id,
+        text: nextJob.text,
+        voice: nextJob.voiceKey,
+        speed: nextJob.speed,
+      })
+    })
   }
 
   private setCachedUrl(key: string, url: string) {
@@ -244,42 +346,93 @@ class TTSService {
     return this.audioCache.has(cacheKey)
   }
 
-  async synthesizeKokoro(text: string, voiceKey: string, speed = 1): Promise<string> {
+  /**
+   * Cancels pending background pre-generation for other topics/scopes
+   * without interrupting any active high-priority playback request.
+   */
+  clearBackgroundQueue(keepScopeId?: string) {
+    this.bgQueue = this.bgQueue.filter((job) => {
+      const keep = keepScopeId !== undefined && job.scopeId === keepScopeId
+      if (!keep) {
+        this.inflightByKey.delete(job.cacheKey)
+      }
+      return keep
+    })
+  }
+
+  private enqueue(
+    text: string,
+    voiceKey: string,
+    speed: number,
+    priority: 'high' | 'background',
+    scopeId?: string
+  ): Promise<string> {
     const cacheKey = `${voiceKey}::${speed.toFixed(2)}::${text}`
     const cached = this.audioCache.get(cacheKey)
     if (cached) {
-      // Refresh LRU order
       this.audioCache.delete(cacheKey)
       this.audioCache.set(cacheKey, cached)
-      return cached
+      return Promise.resolve(cached)
     }
 
     const existing = this.inflightByKey.get(cacheKey)
-    if (existing) return existing
+    if (existing) {
+      // Promote background job to high-priority if user now needs it immediately
+      if (priority === 'high') {
+        const bgIdx = this.bgQueue.findIndex((j) => j.cacheKey === cacheKey)
+        if (bgIdx !== -1) {
+          const [promoted] = this.bgQueue.splice(bgIdx, 1)
+          promoted.priority = 'high'
+          this.highQueue.push(promoted)
+        }
+      }
+      return existing
+    }
 
     const promise = new Promise<string>((resolve, reject) => {
-      const worker = this.ensureWorker()
-      const id = ++this.requestId
-      this.pending.set(id, { resolve, reject, cacheKey })
-      worker.postMessage({
-        type: 'synthesize',
-        id,
+      const job: QueuedJob = {
         text,
-        voice: voiceKey,
+        voiceKey,
         speed,
-      })
-    }).finally(() => {
-      this.inflightByKey.delete(cacheKey)
+        cacheKey,
+        priority,
+        scopeId,
+        resolve,
+        reject,
+      }
+      if (priority === 'high') {
+        this.highQueue.push(job)
+      } else {
+        this.bgQueue.push(job)
+      }
+      this.pumpQueue()
     })
 
     this.inflightByKey.set(cacheKey, promise)
     return promise
   }
 
-  prefetchKokoro(text: string, voiceKey: string, speed = 1) {
-    void this.synthesizeKokoro(text, voiceKey, speed).catch(() => {
+  synthesizeKokoro(text: string, voiceKey: string, speed = 1): Promise<string> {
+    return this.enqueue(text, voiceKey, speed, 'high')
+  }
+
+  prefetchKokoro(text: string, voiceKey: string, speed = 1, scopeId?: string) {
+    void this.enqueue(text, voiceKey, speed, 'background', scopeId).catch(() => {
       // Ignore background prefetch failures
     })
+  }
+
+  /**
+   * Queues an entire topic's chunks for continuous background synthesis
+   * so students can listen non-stop without waiting between sections.
+   */
+  enqueueTopicBackground(texts: string[], voiceKey: string, scopeId: string) {
+    this.clearBackgroundQueue(scopeId)
+    for (const text of texts) {
+      if (!this.hasCached(text, voiceKey, 1)) {
+        this.prefetchKokoro(text, voiceKey, 1, scopeId)
+      }
+    }
   }
 }
 
