@@ -5,6 +5,7 @@ interface LayoutContextValue {
   tocOpen: boolean
   searchOpen: boolean
   hasToc: boolean
+  focusMode: boolean
   openSidebar: () => void
   closeSidebar: () => void
   toggleSidebar: () => void
@@ -14,6 +15,9 @@ interface LayoutContextValue {
   openSearch: () => void
   closeSearch: () => void
   setHasToc: (value: boolean) => void
+  enterFocusMode: () => void
+  exitFocusMode: () => void
+  toggleFocusMode: () => void
 }
 
 const LayoutContext = createContext<LayoutContextValue | null>(null)
@@ -23,6 +27,7 @@ export function LayoutProvider({ children }: { children: ReactNode }) {
   const [tocOpen, setTocOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [hasToc, setHasToc] = useState(false)
+  const [focusMode, setFocusMode] = useState(false)
 
   const openSidebar = useCallback(() => {
     setTocOpen(false)
@@ -47,6 +52,18 @@ export function LayoutProvider({ children }: { children: ReactNode }) {
   const openSearch = useCallback(() => setSearchOpen(true), [])
   const closeSearch = useCallback(() => setSearchOpen(false), [])
 
+  const enterFocusMode = useCallback(() => {
+    setSidebarOpen(false)
+    setTocOpen(false)
+    setFocusMode(true)
+  }, [])
+  const exitFocusMode = useCallback(() => setFocusMode(false), [])
+  const toggleFocusMode = useCallback(() => {
+    setSidebarOpen(false)
+    setTocOpen(false)
+    setFocusMode((p) => !p)
+  }, [])
+
   useEffect(() => {
     const onResize = () => {
       if (window.innerWidth >= 1024) setSidebarOpen(false)
@@ -61,11 +78,13 @@ export function LayoutProvider({ children }: { children: ReactNode }) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setSearchOpen((p) => !p)
+      } else if (e.key === 'Escape' && focusMode && !searchOpen) {
+        setFocusMode(false)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [focusMode, searchOpen])
 
   useEffect(() => {
     document.body.style.overflow = sidebarOpen || tocOpen || searchOpen ? 'hidden' : ''
@@ -81,6 +100,7 @@ export function LayoutProvider({ children }: { children: ReactNode }) {
         tocOpen,
         searchOpen,
         hasToc,
+        focusMode,
         openSidebar,
         closeSidebar,
         toggleSidebar,
@@ -90,6 +110,9 @@ export function LayoutProvider({ children }: { children: ReactNode }) {
         openSearch,
         closeSearch,
         setHasToc,
+        enterFocusMode,
+        exitFocusMode,
+        toggleFocusMode,
       }}
     >
       {children}

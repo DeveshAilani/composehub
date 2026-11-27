@@ -14,6 +14,8 @@ import {
   SkipBack,
   SkipForward,
   Home,
+  Maximize2,
+  X,
 } from 'lucide-react'
 import { useProgress } from '../contexts/ProgressContext'
 import { useBookmarks } from '../contexts/BookmarkContext'
@@ -51,7 +53,7 @@ export default function TopicPage() {
 
   const { isDone, mark } = useProgress()
   const { isBookmarked, toggle } = useBookmarks()
-  const { setHasToc } = useLayout()
+  const { setHasToc, focusMode, toggleFocusMode, exitFocusMode } = useLayout()
   const {
     play,
     stop,
@@ -178,9 +180,30 @@ export default function TopicPage() {
         aria-hidden="true"
       />
 
-      <div className="max-w-[1160px] mx-auto px-4 sm:px-6 lg:px-10 py-8 flex gap-10">
+      {/* Exit Focus Mode Button (top-right corner) */}
+      {focusMode && (
+        <button
+          type="button"
+          onClick={exitFocusMode}
+          className="fixed top-4 right-4 sm:top-5 sm:right-6 z-50 w-10 h-10 rounded-full bg-[var(--color-bg-elevated)] border border-[var(--color-border)] text-[var(--color-fg-muted)] hover:text-[var(--color-fg)] hover:bg-[var(--color-bg-hover)] shadow-[var(--shadow-md)] flex items-center justify-center transition-colors"
+          aria-label="Exit focus mode"
+          title="Exit focus mode (Esc)"
+        >
+          <X size={18} />
+        </button>
+      )}
+
+      <div
+        className={`max-w-[1160px] mx-auto px-4 sm:px-6 lg:px-10 py-8 flex gap-10 ${
+          focusMode ? 'justify-center' : ''
+        }`}
+      >
         {/* Main Tutorial Column */}
-        <article className="flex-1 min-w-0 max-w-[var(--content-width)]">
+        <article
+          className={`flex-1 min-w-0 max-w-[var(--content-width)] ${
+            focusMode ? 'mx-auto' : ''
+          }`}
+        >
           {/* Breadcrumb + Lesson Metadata Bar */}
           <div className="mb-6 space-y-4">
             <nav
@@ -279,6 +302,21 @@ export default function TopicPage() {
                 >
                   <CheckCircle2 size={14} />
                   <span>{done ? 'Completed' : 'Complete'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={toggleFocusMode}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                    focusMode
+                      ? 'bg-[var(--color-accent-light)] text-[var(--color-accent)] border-[var(--color-accent-ring)]'
+                      : 'bg-[var(--color-bg-elevated)] text-[var(--color-fg-muted)] border-[var(--color-border)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-fg)]'
+                  }`}
+                  aria-pressed={focusMode}
+                  aria-label={focusMode ? 'Exit focus mode' : 'Enter focus mode'}
+                >
+                  <Maximize2 size={14} />
+                  <span>Focus</span>
                 </button>
               </div>
             </div>
@@ -435,12 +473,14 @@ export default function TopicPage() {
         </article>
 
         {/* Right Table of Contents */}
-        <TableOfContents
-          headings={headings}
-          activeId={activeHeading}
-          onScrollToTop={scrollToTop}
-          readingProgress={readingProgress}
-        />
+        {!focusMode && (
+          <TableOfContents
+            headings={headings}
+            activeId={activeHeading}
+            onScrollToTop={scrollToTop}
+            readingProgress={readingProgress}
+          />
+        )}
       </div>
 
       {/* Floating Back to Top */}
