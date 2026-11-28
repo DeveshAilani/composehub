@@ -249,3 +249,17 @@ Use this file to persist context across tasks. Always read this before making up
 - **Included Changes**:
   - `src/services/ttsService.ts`, `src/hooks/useTTS.ts`, `src/layouts/RootLayout.tsx`, `src/workers/ttsWorker.ts`, `src/utils/ttsTextProcessor.ts`, `src/pages/TopicPage.tsx`, `.agents/memory/MEMORY.md`.
 - **Pending**: None.
+
+## 2026-11-27 — Design Review & Visual Audit (No Code Changes)
+- **Goal**: Audit layout, themes, components, responsiveness, and accessibility across desktop (`1440x900`), tablet (`768x1024`), and mobile (`390x844`), and list all issues.
+- **Key Findings**:
+  - Header overlap at `390px` & `768px` (`MobileHeader.tsx` `min-w-0` left brand + `w-full` search + 4-button theme switcher).
+  - `CodeBlock.tsx` (`prismTheme`) uses light `themes.github` on dark `#0a101f` background in `syntax` theme.
+  - `getDifficultyColor('beginner')` produces invalid `var(--color-accent)1f` background CSS in `HomePage`, `TopicPage`, `BookmarksPage`.
+  - `FloatingAudioPlayer` overlaps bottom-right Back-to-Top button; voice select truncates; minimize shifts pill horizontally.
+  - `Warm` Back-to-Top contrast (`#0f766e` / pale fill vs white arrow), `Syntax` Progress ring (`--color-border` blends into `#1e293b`), Dark/Syntax `⌘K` contrast, H1 inline code sizing, ToC scroll tracking at bottom, Sidebar active highlight sync, mobile touch targets (`30x22px`), and nested `<button>` inside `<Link>` in `BookmarksPage`.
+- **Pending**: Awaiting user instruction on which issues to fix.
+
+## 2026-11-28 — Commit & Push Memory Update
+- **Goal**: Commit updated `.agents/memory/MEMORY.md` and push to `origin/main`.
+- **Pending**: None.
