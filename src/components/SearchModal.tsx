@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
-import { Search, X, ArrowRight, BookOpen } from 'lucide-react'
+import { Search, X, ArrowRight } from 'lucide-react'
+import { SubjectIcon } from './SubjectIcon'
 import type { Module } from '../utils/content'
 import { formatTitle, getModuleLabel } from '../utils/content'
 import { ACTIVE_SUBJECTS, getSubjectBySlug, type ActiveSubjectSlug } from '../utils/subjects'
@@ -66,7 +67,7 @@ export function SearchModal({ open, onClose, modules }: SearchModalProps) {
                 handleKeyDown(e)
               }
             }}
-            placeholder="Search Kotlin & Compose lessons, internals, tags…"
+            placeholder="Search Kotlin, Compose & Coroutines lessons, internals, tags…"
             className="flex-1 bg-transparent text-sm text-[var(--color-fg)] placeholder-[var(--color-fg-subtle)] focus:outline-none"
             autoComplete="off"
           />
@@ -97,13 +98,18 @@ export function SearchModal({ open, onClose, modules }: SearchModalProps) {
               key={subj.slug}
               type="button"
               onClick={() => setSubjectFilter(subj.slug as ActiveSubjectSlug)}
-              className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium transition-colors ${
                 subjectFilter === subj.slug
                   ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]'
                   : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
               }`}
             >
-              {subj.title}
+              <SubjectIcon
+                slug={subj.slug}
+                size={12}
+                variant={subjectFilter === subj.slug ? 'mono' : 'brand'}
+              />
+              <span>{subj.title}</span>
             </button>
           ))}
         </div>
@@ -140,8 +146,9 @@ export function SearchModal({ open, onClose, modules }: SearchModalProps) {
                           </div>
                           <div className="flex items-center gap-2 text-xs text-[var(--color-fg-muted)] mt-0.5 truncate">
                             {subjTitle && (
-                              <span className="px-1.5 py-0.2 rounded bg-[var(--color-bg-subtle)] text-[var(--color-fg)] border border-[var(--color-border)] text-[10px] font-semibold">
-                                {subjTitle}
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-[var(--color-bg-subtle)] text-[var(--color-fg)] border border-[var(--color-border)] text-[10px] font-semibold">
+                                <SubjectIcon slug={result.subject} size={11} />
+                                <span>{subjTitle}</span>
                               </span>
                             )}
                             <span>{getModuleLabel(result.module)}</span>
@@ -184,13 +191,14 @@ export function SearchModal({ open, onClose, modules }: SearchModalProps) {
                         className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-left hover:bg-[var(--color-bg-hover)] text-[var(--color-fg)] transition-colors"
                       >
                         <span className="flex items-center gap-2.5 min-w-0">
-                          <BookOpen size={14} className="text-[var(--color-accent)] flex-shrink-0" />
+                          <SubjectIcon slug={topic.subject} size={14} />
                           <span className="text-sm font-medium truncate">{formatTitle(topic.title)}</span>
                         </span>
                         <span className="flex items-center gap-1.5 text-xs text-[var(--color-fg-subtle)] flex-shrink-0">
                           {subjTitle && (
-                            <span className="px-1.5 py-0.2 rounded bg-[var(--color-bg-subtle)] border border-[var(--color-border)] text-[10px] font-semibold text-[var(--color-fg-muted)]">
-                              {subjTitle}
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-[var(--color-bg-subtle)] border border-[var(--color-border)] text-[10px] font-semibold text-[var(--color-fg-muted)]">
+                              <SubjectIcon slug={topic.subject} size={10} />
+                              <span>{subjTitle}</span>
                             </span>
                           )}
                           <span className="hidden sm:inline">{getModuleLabel(topic.module)}</span>

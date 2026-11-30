@@ -22,6 +22,7 @@ import { useTTS } from '../hooks/useTTS'
 import { useReadingProgress } from '../hooks/useReadingProgress'
 import { TableOfContents, type Heading } from '../components/TableOfContents'
 import { FloatingAudioPlayer } from '../components/FloatingAudioPlayer'
+import { SubjectIcon } from '../components/SubjectIcon'
 import { MdxPre } from '../components/CodeBlock'
 import { Callout, QuickCheck } from '../components/tutorial/Callout'
 import { PhoneMockup } from '../components/tutorial/PhoneMockup'
@@ -240,9 +241,10 @@ export default function TopicPage() {
               <ChevronRight size={12} className="text-[var(--color-fg-subtle)]" />
               <Link
                 to={`/subjects/${subjectSlug}`}
-                className="hover:text-[var(--color-accent)] transition-colors"
+                className="inline-flex items-center gap-1.5 hover:text-[var(--color-accent)] transition-colors"
               >
-                {subjectInfo?.title || subjectSlug}
+                <SubjectIcon slug={subjectSlug} size={13} />
+                <span>{subjectInfo?.title || subjectSlug}</span>
               </Link>
               <ChevronRight size={12} className="text-[var(--color-fg-subtle)]" />
               {meta && (

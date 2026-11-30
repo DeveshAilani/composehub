@@ -5,20 +5,10 @@ import {
   BookOpen,
   CheckCircle2,
   Clock,
-  Code2,
-  Compass,
-  Cpu,
-  Database,
-  GitBranch,
-  Layers,
   Lock,
-  Network,
-  Radio,
-  ShieldCheck,
   Sparkles,
-  Workflow,
-  Box,
 } from 'lucide-react'
+import { SubjectIcon } from '../components/SubjectIcon'
 import {
   ACTIVE_SUBJECTS,
   COMING_SOON_SUBJECTS,
@@ -27,7 +17,7 @@ import {
   type SubjectInfo,
 } from '../utils/subjects'
 import { getAllSubjectModules, getModulesBySubject } from '../utils/modules'
-import { formatTitle } from '../utils/content'
+import { formatDurationHHMM, formatTitle } from '../utils/content'
 import { useProgress } from '../contexts/ProgressContext'
 
 const CATEGORY_FILTERS: Array<{ id: 'all' | RoadmapCategory; label: string }> = [
@@ -37,40 +27,6 @@ const CATEGORY_FILTERS: Array<{ id: 'all' | RoadmapCategory; label: string }> = 
   { id: 'jetpack-data', label: 'Jetpack & Data' },
   { id: 'networking', label: 'Networking' },
 ]
-
-function SubjectIcon({ slug }: { slug: string }) {
-  switch (slug) {
-    case 'kotlin':
-      return <Code2 size={20} />
-    case 'jetpack-compose':
-      return <Layers size={20} />
-    case 'coroutines-internals':
-      return <Workflow size={18} />
-    case 'flow-api':
-      return <Radio size={18} />
-    case 'threadpool':
-      return <Cpu size={18} />
-    case 'dagger':
-    case 'hilt':
-      return <GitBranch size={18} />
-    case 'mvvm-architecture':
-    case 'mvvm-clean-architecture':
-      return <Compass size={18} />
-    case 'android-jetpack-components':
-      return <Box size={18} />
-    case 'viewmodel-internals':
-    case 'build-your-own-livedata':
-      return <Sparkles size={18} />
-    case 'room-database':
-      return <Database size={18} />
-    case 'networking-multipart-oauth':
-      return <ShieldCheck size={18} />
-    case 'retrofit-okhttp-internals':
-      return <Network size={18} />
-    default:
-      return <BookOpen size={18} />
-  }
-}
 
 export default function HomePage() {
   const { completed } = useProgress()
@@ -168,7 +124,7 @@ export default function HomePage() {
               to="/subjects/kotlin"
               className="inline-flex items-center gap-2 px-5 py-2.5 bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-sm font-semibold rounded-xl hover:bg-[var(--color-accent-hover)] transition-colors shadow-sm"
             >
-              <Code2 size={16} />
+              <SubjectIcon slug="kotlin" size={16} variant="mono" />
               <span>Explore Kotlin Track</span>
               <ArrowRight size={16} />
             </Link>
@@ -176,15 +132,15 @@ export default function HomePage() {
               to="/subjects/jetpack-compose"
               className="inline-flex items-center gap-2 px-5 py-2.5 bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border)] text-[var(--color-fg)] text-sm font-semibold rounded-xl transition-colors"
             >
-              <Layers size={16} className="text-[var(--color-accent)]" />
+              <SubjectIcon slug="jetpack-compose" size={16} />
               <span>Explore Jetpack Compose</span>
             </Link>
             <Link
               to="/subjects/coroutines-internals"
               className="inline-flex items-center gap-2 px-5 py-2.5 bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border)] text-[var(--color-fg)] text-sm font-semibold rounded-xl transition-colors"
             >
-              <Workflow size={16} className="text-[var(--color-accent)]" />
-              <span>Coroutines &amp; Internal</span>
+              <SubjectIcon slug="coroutines-internals" size={16} />
+              <span>Coroutines &amp; Flow</span>
             </Link>
           </div>
 
@@ -202,7 +158,7 @@ export default function HomePage() {
                 <Clock size={15} />
               </span>
               <span className="text-xs sm:text-sm font-medium">
-                {totalLiveMinutes} min curated reading &amp; audio
+                {formatDurationHHMM(totalLiveMinutes)} hrs curated reading &amp; audio
               </span>
             </div>
             <div className="flex items-center gap-2.5 text-[var(--color-fg-muted)]">
@@ -357,26 +313,20 @@ function ActiveSubjectCard({
   hasStarted: boolean
 }) {
   return (
-    <article className="flex flex-col justify-between rounded-2xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)] hover:border-[var(--color-accent)] p-6 shadow-[var(--shadow-sm)] transition-all">
+    <article className="flex flex-col justify-between rounded-2xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)] hover:border-[var(--color-accent)] p-5 xl:p-6 shadow-[var(--shadow-sm)] transition-all">
       <div>
-        <div className="flex items-start justify-between gap-2.5 mb-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="w-11 h-11 rounded-xl bg-[var(--color-accent-light)] border border-[var(--color-accent-ring)] text-[var(--color-accent)] flex items-center justify-center flex-shrink-0">
-              <SubjectIcon slug={subject.slug} />
-            </span>
-            <div className="min-w-0">
-              <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-[var(--color-accent)]">
-                {subject.accentLabel}
-              </span>
-              <h3 className="text-lg sm:text-xl font-extrabold text-[var(--color-fg)] tracking-tight leading-snug">
-                {subject.title}
-              </h3>
-            </div>
-          </div>
-
-          <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[var(--color-accent-light)] text-[var(--color-accent)] border border-[var(--color-accent-ring)] flex-shrink-0">
-            Ready
+        <div className="flex items-center gap-3 mb-4">
+          <span className="w-11 h-11 rounded-xl bg-[var(--color-accent-light)] border border-[var(--color-accent-ring)] text-[var(--color-accent)] flex items-center justify-center flex-shrink-0">
+            <SubjectIcon slug={subject.slug} size={22} />
           </span>
+          <div className="min-w-0">
+            <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--color-accent)] whitespace-nowrap">
+              {subject.accentLabel}
+            </span>
+            <h3 className="text-lg xl:text-xl font-extrabold text-[var(--color-fg)] tracking-tight leading-snug whitespace-nowrap">
+              {subject.title}
+            </h3>
+          </div>
         </div>
 
         <p className="text-xs font-semibold text-[var(--color-fg)] mb-1.5">{subject.subtitle}</p>
@@ -400,11 +350,11 @@ function ActiveSubjectCard({
       <div className="space-y-4 pt-4 border-t border-[var(--color-border)]">
         {/* Stats + Progress Bar */}
         <div className="space-y-2">
-          <div className="flex items-center justify-between text-xs text-[var(--color-fg-muted)]">
-            <span className="font-mono">
-              {modulesCount} modules · {topicsCount} lessons · {totalMinutes}m
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-[var(--color-fg-muted)]">
+            <span className="font-medium tabular-nums whitespace-nowrap">
+              {modulesCount} modules · {topicsCount} lessons · {formatDurationHHMM(totalMinutes)} hrs
             </span>
-            <span className="font-mono font-semibold text-[var(--color-accent)]">
+            <span className="font-medium tabular-nums text-[var(--color-accent)] whitespace-nowrap">
               {completedCount}/{topicsCount} ({percent}%)
             </span>
           </div>
@@ -417,10 +367,10 @@ function ActiveSubjectCard({
         </div>
 
         {/* Actions */}
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <Link
             to={subject.route || `/subjects/${subject.slug}`}
-            className="flex-1 min-w-[150px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] text-sm font-semibold transition-colors"
+            className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] text-sm font-semibold whitespace-nowrap transition-colors"
           >
             <span>Open Curriculum</span>
             <ArrowRight size={15} />
@@ -429,7 +379,7 @@ function ActiveSubjectCard({
           {nextSlug && (
             <Link
               to={`/topics/${nextSlug}`}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border)] text-xs font-semibold text-[var(--color-fg)] transition-colors max-w-full truncate"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border)] text-xs font-semibold text-[var(--color-fg)] transition-colors whitespace-nowrap max-w-full truncate"
               title={nextTitle}
             >
               <span className="truncate">

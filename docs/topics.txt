@@ -1,0 +1,1402 @@
+
+ANDROID DEVELOPMENT – COMPLETE LEARNING ROADMAP
+
+GROUP 01: KOTLIN PROGRAMMING
+    1.1 Kotlin Fundamentals
+        - Introduction to Kotlin
+        - Kotlin vs Java
+        - Variables: val and var
+        - Data Types
+        - Type Inference
+        - Operators and Expressions
+        - Null Safety
+        - Type Casting and Smart Casts
+        - Control Flow
+        - Loops and Ranges
+        - Arrays and Collections
+        - Strings and String Templates
+
+    1.2 Object-Oriented Programming
+        - Classes and Objects
+        - Constructors
+        - Primary and Secondary Constructors
+        - Inheritance
+        - Polymorphism
+        - Abstraction
+        - Encapsulation
+        - Abstract Classes vs Interfaces
+        - Visibility Modifiers
+        - Data Classes
+        - Enum Classes
+        - Sealed Classes and Interfaces
+        - Object and Companion Objects
+
+    1.3 Functional Programming
+        - Lambda Expressions
+        - Higher-Order Functions
+        - Function Types
+        - Extension Functions
+        - Inline Functions
+        - Noinline and Crossinline
+        - Local Functions
+        - Anonymous Functions
+        - Function References
+        - Closures
+
+    1.4 Advanced Kotlin
+        - Generics
+        - Variance: In, Out and Invariant
+        - Reified Types
+        - Delegation
+        - Delegated Properties
+        - Lazy Initialization
+        - Lateinit
+        - Scope Functions
+        - let, run, with, apply, also
+        - Operator Overloading
+        - Destructuring Declarations
+        - Type Aliases
+        - Annotations
+        - Reflection
+        - Sequences vs Collections
+
+    1.5 Kotlin Internals
+        - Kotlin Compiler Internals
+        - Kotlin to JVM Bytecode
+        - JVM Fundamentals
+        - Kotlin-Java Interoperability
+        - Data Class Internals
+        - Inline Function Internals
+        - Suspend Function Compilation
+        - Memory Allocation in Kotlin
+        - equals() and hashCode() Internals
+
+    1.6 Kotlin Interview Preparation
+        - Basic Kotlin Interview Questions
+        - Intermediate Kotlin Interview Questions
+        - Advanced Kotlin Interview Questions
+        - Kotlin Output-Based Questions
+        - Kotlin Coding Problems
+        - Kotlin Tricky Questions
+
+
+GROUP 02: MULTITHREADING, COROUTINES AND FLOW
+    2.1 Threading Fundamentals
+        - Process vs Thread
+        - Main Thread and Background Thread
+        - Thread Lifecycle
+        - ThreadPool
+        - ExecutorService
+        - Runnable and Callable
+        - Synchronization
+        - Locks and Mutex
+        - Race Conditions
+        - Deadlocks
+        - Volatile Variables
+        - Atomic Variables
+        - Thread Safety
+
+    2.2 Kotlin Coroutines Fundamentals
+        - Introduction to Coroutines
+        - Coroutines vs Threads
+        - Suspend Functions
+        - Coroutine Builders
+        - Launch vs Async
+        - CoroutineScope
+        - GlobalScope
+        - Dispatchers
+        - Job and Deferred
+        - CoroutineContext
+        - withContext
+        - Structured Concurrency
+        - Coroutine Cancellation
+        - Exception Handling
+        - SupervisorJob
+        - SupervisorScope
+        - Timeout Handling
+
+    2.3 Coroutines Internals
+        - How Suspend Functions Work Internally
+        - Continuation Passing Style (CPS)
+        - State Machine Transformation
+        - Continuation Interface
+        - Coroutine Lifecycle Internals
+        - CoroutineContext Internals
+        - CoroutineDispatcher Internals
+        - Job Internals
+        - Cancellation Internals
+        - Exception Propagation
+        - Structured Concurrency Internals
+        - Coroutine Scheduling
+
+    2.4 Flow API
+        - Introduction to Flow
+        - Cold Flow vs Hot Flow
+        - Flow Builders
+        - Flow Operators
+        - Intermediate and Terminal Operators
+        - map, filter, transform
+        - flatMapConcat
+        - flatMapMerge
+        - flatMapLatest
+        - combine and zip
+        - merge
+        - catch and retry
+        - flowOn
+        - buffer
+        - conflate
+        - collectLatest
+        - StateFlow
+        - SharedFlow
+        - stateIn and shareIn
+        - Channels vs Flow
+        - Backpressure Handling
+
+    2.5 Coroutines and Flow Practical Implementation
+        - API Calls Using Coroutines
+        - Parallel API Calls
+        - Sequential API Calls
+        - Multiple API Calls with Async
+        - Cancellation on Screen Exit
+        - Retry Mechanism
+        - Search Using Debounce
+        - Pagination Using Flow
+        - State Management Using StateFlow
+        - Event Handling Using SharedFlow
+
+    2.6 Coroutines and Flow Interview Preparation
+        - Basic Interview Questions
+        - Advanced Interview Questions
+        - Internal Working Questions
+        - Output-Based Questions
+        - Real-World Scenarios
+        - Coding Problems
+
+
+GROUP 03: DEPENDENCY INJECTION – DAGGER AND HILT
+    3.1 Dependency Injection Fundamentals
+        - What is Dependency Injection?
+        - Why Dependency Injection?
+        - Tight vs Loose Coupling
+        - Inversion of Control
+        - Constructor Injection
+        - Field Injection
+        - Method Injection
+        - Manual Dependency Injection
+        - Dependency Injection vs Service Locator
+
+    3.2 Dagger
+        - Dagger Introduction
+        - Components
+        - Modules
+        - @Provides
+        - @Binds
+        - @Inject
+        - @Qualifier
+        - @Scope
+        - Singleton Scope
+        - Component Dependencies
+        - Subcomponents
+        - Multibindings
+        - Lazy and Provider
+        - Assisted Injection
+        - Dagger Code Generation
+        - Dagger Internals
+
+    3.3 Dagger Hilt
+        - Hilt Architecture
+        - Hilt Components
+        - Hilt Scopes
+        - Hilt Modules
+        - Hilt EntryPoints
+        - Qualifiers
+        - ViewModel Injection
+        - Application Injection
+        - Assisted Injection
+        - Hilt Testing
+        - Custom Components
+        - Dagger vs Hilt
+
+    3.4 DI Practical Implementation
+        - Implement Manual DI
+        - Implement Dagger in Android
+        - Implement Hilt in MVVM
+        - Inject Retrofit
+        - Inject Room Database
+        - Inject Repositories
+        - Inject ViewModels
+        - Multi-Module Dependency Injection
+
+    3.5 DI Interview Preparation
+        - Dagger Interview Questions
+        - Hilt Interview Questions
+        - Scope-Based Questions
+        - Internal Working Questions
+        - Dependency Graph Problems
+
+
+GROUP 04: ANDROID FUNDAMENTALS AND INTERNALS
+    4.1 Android Fundamentals
+        - Android Architecture
+        - Android OS Architecture
+        - Linux Kernel
+        - Android Runtime
+        - Dalvik vs ART
+        - Zygote Process
+        - Application Process
+        - Android Application Structure
+        - Android Manifest
+        - Resources and Assets
+
+    4.2 Android Application Components
+        - Activity
+        - Activity Lifecycle
+        - Fragment
+        - Fragment Lifecycle
+        - Service
+        - Started vs Bound Service
+        - Broadcast Receiver
+        - Content Provider
+        - Intent
+        - Intent Filters
+        - Explicit vs Implicit Intent
+        - PendingIntent
+        - Application Class
+
+    4.3 Android OS Internals
+        - How Android Starts an Application
+        - How Android Launches an Activity
+        - ActivityManagerService
+        - WindowManagerService
+        - PackageManagerService
+        - Binder IPC
+        - AIDL
+        - Handler
+        - Looper
+        - MessageQueue
+        - Choreographer
+        - Main Thread Internals
+        - Process Death
+        - Configuration Changes
+        - Application Lifecycle Internals
+
+    4.4 Android UI Fundamentals
+        - View and ViewGroup
+        - View Hierarchy
+        - Measure, Layout and Draw
+        - Custom Views
+        - Canvas and Paint
+        - Touch Event Dispatch
+        - View Event Handling
+        - RecyclerView
+        - Adapter and ViewHolder
+        - DiffUtil
+        - ViewBinding
+        - DataBinding
+
+    4.5 Android Jetpack Components
+        - ViewModel
+        - Lifecycle
+        - LiveData
+        - Navigation Component
+        - Paging 3
+        - WorkManager
+        - Room
+        - DataStore
+        - SavedStateHandle
+        - ViewModelStore
+        - LifecycleOwner
+
+    4.6 Android Internals Practical Implementation
+        - Implement Custom View
+        - Implement Custom LiveData
+        - Implement Custom Lifecycle Observer
+        - Implement Custom ViewModel
+        - Implement Custom Handler
+        - Handle Process Death
+        - Handle Configuration Changes
+
+    4.7 Android Interview Preparation
+        - Android Fundamentals Questions
+        - Activity and Fragment Lifecycle
+        - Android OS Internals
+        - Handler and Looper Questions
+        - Output-Based Questions
+        - Real-World Debugging Scenarios
+
+
+GROUP 05: ANDROID ARCHITECTURE AND DESIGN PATTERNS
+    5.1 Software Design Principles
+        - SOLID Principles
+        - DRY Principle
+        - KISS Principle
+        - YAGNI Principle
+        - Separation of Concerns
+        - Dependency Inversion
+        - Composition vs Inheritance
+
+    5.2 Design Patterns
+        - Singleton
+        - Factory
+        - Abstract Factory
+        - Builder
+        - Observer
+        - Strategy
+        - Adapter
+        - Decorator
+        - Facade
+        - Proxy
+        - Command
+        - Repository
+        - Dependency Injection
+
+    5.3 Android Architecture Patterns
+        - MVC
+        - MVP
+        - MVVM
+        - MVI
+        - Clean Architecture
+        - Redux Architecture
+        - Unidirectional Data Flow
+        - Architecture Comparison
+
+    5.4 MVVM Architecture
+        - Model
+        - View
+        - ViewModel
+        - Repository Pattern
+        - UI State Management
+        - State and Events
+        - One-Time Events
+        - Lifecycle-Aware UI
+        - ViewModel Scope
+
+    5.5 Clean Architecture
+        - Clean Architecture Fundamentals
+        - Presentation Layer
+        - Domain Layer
+        - Data Layer
+        - Use Cases
+        - Repository Interfaces
+        - Data Sources
+        - DTO vs Entity vs Domain Model
+        - Dependency Rule
+        - Dependency Inversion
+        - Error Handling
+        - Result Wrappers
+        - Architecture Trade-Offs
+
+    5.6 Multi-Module Architecture
+        - Why Modularization?
+        - Feature Modules
+        - Core Modules
+        - Dependency Graph
+        - Module Boundaries
+        - Build Time Optimization
+        - Dynamic Feature Modules
+        - Gradle Module Configuration
+        - Dependency Management
+
+    5.7 ViewModel Internals
+        - How ViewModel Works Internally
+        - ViewModelProvider
+        - ViewModelStore
+        - ViewModelStoreOwner
+        - ViewModel Lifecycle
+        - ViewModel Retention
+        - SavedStateHandle
+        - ViewModel with Coroutines
+        - ViewModel with Compose
+
+    5.8 Architecture Practical Projects
+        - Build MVVM Application
+        - Build Clean Architecture Application
+        - Build Multi-Module Application
+        - Implement Repository Pattern
+        - Implement Use Cases
+        - Implement UI State Management
+
+    5.9 Architecture Interview Preparation
+        - Architecture Comparison Questions
+        - SOLID Questions
+        - Design Pattern Questions
+        - Clean Architecture Questions
+        - Project Architecture Discussion
+        - Architecture Trade-Off Scenarios
+
+
+GROUP 06: DATABASE AND OFFLINE-FIRST ARCHITECTURE
+    6.1 Database Fundamentals
+        - Database Fundamentals
+        - SQL Basics
+        - CRUD Operations
+        - Primary and Foreign Keys
+        - Joins
+        - Indexing
+        - Transactions
+        - Normalization
+        - Database Relationships
+
+    6.2 SQLite
+        - SQLite Fundamentals
+        - SQLite Architecture
+        - SQLite Queries
+        - Transactions
+        - Indexing
+        - Database Optimization
+
+    6.3 Room Database
+        - Room Architecture
+        - Entity
+        - DAO
+        - Database
+        - Relations
+        - One-to-One Relationships
+        - One-to-Many Relationships
+        - Many-to-Many Relationships
+        - Type Converters
+        - Migrations
+        - Transactions
+        - Room with Flow
+        - Room Internals
+
+    6.4 DataStore
+        - Preferences DataStore
+        - Proto DataStore
+        - DataStore vs SharedPreferences
+        - DataStore with Flow
+        - DataStore Internals
+
+    6.5 Offline-First Architecture
+        - Offline-First Fundamentals
+        - Local vs Remote Data Source
+        - Single Source of Truth
+        - Caching Strategies
+        - Data Synchronization
+        - Conflict Resolution
+        - Optimistic Updates
+        - Retry Mechanism
+        - Pending Operations
+        - Sync Queue
+        - Network Connectivity Handling
+
+    6.6 Database Practical Projects
+        - Build Notes App Using Room
+        - Build Offline News App
+        - Implement Data Synchronization
+        - Implement Cache Expiration
+        - Implement Conflict Resolution
+
+    6.7 Database Interview Preparation
+        - SQL Interview Questions
+        - Room Interview Questions
+        - Database Internals
+        - Offline-First Scenarios
+        - Database Design Problems
+
+
+GROUP 07: NETWORKING AND API INTEGRATION
+    7.1 Networking Fundamentals
+        - Client-Server Architecture
+        - TCP vs UDP
+        - HTTP vs HTTPS
+        - HTTP Methods
+        - HTTP Status Codes
+        - Request and Response
+        - Headers and Cookies
+        - REST API
+        - JSON Serialization
+        - Authentication vs Authorization
+        - OAuth 2.0
+        - JWT
+        - Access and Refresh Tokens
+        - Multipart Requests
+        - File Upload
+        - File Download
+
+    7.2 Retrofit
+        - Retrofit Fundamentals
+        - Retrofit Architecture
+        - Retrofit Annotations
+        - Converters
+        - Call Adapters
+        - Interceptors
+        - Error Handling
+        - Coroutine Integration
+        - Flow Integration
+        - Retrofit Internals
+
+    7.3 OkHttp
+        - OkHttp Architecture
+        - Interceptors vs Network Interceptors
+        - Connection Pooling
+        - Caching
+        - Timeouts
+        - Retry Mechanism
+        - Certificate Pinning
+        - DNS Resolution
+        - Dispatcher
+        - OkHttp Internals
+
+    7.4 Advanced Networking
+        - API Error Handling
+        - Token Refresh Mechanism
+        - Request Retry
+        - Request Cancellation
+        - Request Prioritization
+        - API Pagination
+        - Request Batching
+        - Network Monitoring
+        - Network Security
+
+    7.5 WebSockets
+        - WebSocket Fundamentals
+        - WebSocket vs HTTP
+        - Connection Lifecycle
+        - Connection Management
+        - Heartbeats
+        - Reconnection
+        - Message Queuing
+        - Real-Time Communication
+
+    7.6 Networking Practical Projects
+        - Build Networking Layer
+        - Implement API Client
+        - Implement Token Refresh
+        - Implement Multipart Upload
+        - Implement File Download
+        - Implement WebSocket Client
+
+    7.7 Networking Interview Preparation
+        - HTTP and REST Questions
+        - Retrofit Internals
+        - OkHttp Internals
+        - OAuth and JWT Questions
+        - Networking Scenarios
+        - WebSocket Questions
+
+
+GROUP 08: BACKGROUND PROCESSING AND WORKMANAGER
+    8.1 Background Processing Fundamentals
+        - Android Background Execution
+        - Main Thread vs Background Thread
+        - Services
+        - Foreground Services
+        - Started vs Bound Services
+        - JobScheduler
+        - AlarmManager
+        - WorkManager
+        - Doze Mode
+        - App Standby
+        - Background Execution Restrictions
+
+    8.2 WorkManager
+        - WorkManager Architecture
+        - Worker
+        - CoroutineWorker
+        - OneTimeWorkRequest
+        - PeriodicWorkRequest
+        - Constraints
+        - Work Chaining
+        - Unique Work
+        - Retry and Backoff
+        - Work Status
+        - WorkManager Internals
+
+    8.3 Practical Implementation
+        - Background File Upload
+        - Background File Download
+        - Periodic Data Sync
+        - Retry Failed API Calls
+        - Chain Multiple Workers
+        - Handle Network Constraints
+
+    8.4 Interview Preparation
+        - WorkManager vs Service
+        - WorkManager vs JobScheduler
+        - Foreground Service Scenarios
+        - Background Execution Questions
+
+
+GROUP 09: JETPACK COMPOSE
+    9.1 Compose Fundamentals
+        - Introduction to Jetpack Compose
+        - Declarative UI
+        - Imperative vs Declarative UI
+        - Composable Functions
+        - Composition
+        - Recomposition
+        - State
+        - State Hoisting
+        - remember
+        - rememberSaveable
+        - MutableState
+        - DerivedStateOf
+
+    9.2 Compose Layouts and UI
+        - Row
+        - Column
+        - Box
+        - LazyColumn
+        - LazyRow
+        - LazyGrid
+        - Modifiers
+        - Custom Layouts
+        - Material Design
+        - Theming
+        - Typography
+        - Shapes
+        - Custom Drawing
+        - Canvas
+
+    9.3 Compose State Management
+        - State Management
+        - State Hoisting
+        - UI State and UI Events
+        - StateFlow Integration
+        - SharedFlow Integration
+        - ViewModel Integration
+        - remember vs rememberSaveable
+        - SnapshotStateList
+        - SnapshotStateMap
+        - DerivedStateOf
+
+    9.4 Compose Side Effects
+        - LaunchedEffect
+        - DisposableEffect
+        - SideEffect
+        - rememberCoroutineScope
+        - rememberUpdatedState
+        - produceState
+        - snapshotFlow
+
+    9.5 Compose Navigation
+        - Navigation Fundamentals
+        - Navigation Compose
+        - Navigation Graph
+        - Navigation Arguments
+        - Nested Navigation
+        - Deep Link Navigation
+        - Back Stack Management
+
+    9.6 Compose Animations
+        - Animation Fundamentals
+        - animateAsState
+        - AnimatedVisibility
+        - AnimatedContent
+        - Crossfade
+        - updateTransition
+        - InfiniteTransition
+        - Custom Animations
+
+    9.7 Compose Internals
+        - Compose Compiler
+        - Compose Runtime
+        - Composition Internals
+        - Slot Table
+        - Recomposition Internals
+        - Composition Phases
+        - Snapshot System
+        - Stability
+        - Skipping
+        - Strong Skipping
+        - Compiler Optimizations
+
+    9.8 Compose Performance Optimization
+        - Avoiding Unnecessary Recomposition
+        - Stable vs Unstable Types
+        - remember Optimization
+        - Lazy Layout Optimization
+        - Key and ContentType
+        - Derived State Optimization
+        - Compose Profiling
+
+    9.9 Compose Testing
+        - Compose UI Testing
+        - Semantics
+        - Test Tags
+        - Assertions
+        - Actions
+        - Compose Test Rules
+        - Screenshot Testing
+
+    9.10 Compose Practical Projects
+        - Build UI Components
+        - Build Login Screen
+        - Build News App
+        - Build Pagination Screen
+        - Build Custom Components
+        - Build Animations
+        - Build Reusable UI Library
+
+    9.11 Compose Interview Preparation
+        - Compose Fundamentals Questions
+        - Recomposition Questions
+        - State Management Questions
+        - Compose Internals Questions
+        - Performance Questions
+        - Compose Coding Problems
+
+
+GROUP 10: ANDROID SECURITY AND APK OPTIMIZATION
+    10.1 Android Security Fundamentals
+        - Android Security Architecture
+        - Application Sandbox
+        - Permission System
+        - Runtime Permissions
+        - App Signing
+        - Android Keystore
+        - Secure Storage
+        - Encrypted Data
+        - Secure API Communication
+        - SSL Pinning
+        - Certificate Validation
+        - Root Detection
+        - OWASP Mobile Top 10
+
+    10.2 ProGuard and R8
+        - Code Shrinking
+        - Resource Shrinking
+        - Obfuscation
+        - Optimization
+        - Keep Rules
+        - Mapping Files
+        - Consumer ProGuard Rules
+        - Release Crash Debugging
+
+    10.3 Android NDK and JNI
+        - Native Development Kit
+        - JNI Fundamentals
+        - C and C++ Integration
+        - Native Libraries
+        - Kotlin and Native Communication
+        - Native Memory Management
+        - Native vs Kotlin Performance
+
+    10.4 APK and AAB Optimization
+        - APK vs AAB
+        - APK Structure
+        - DEX Files
+        - Resource Optimization
+        - Image Compression
+        - ABI Splits
+        - Dynamic Feature Modules
+        - App Bundle
+        - Dependency Optimization
+        - APK Size Analysis
+
+    10.5 Security and APK Interview Preparation
+        - Android Security Questions
+        - ProGuard and R8 Questions
+        - NDK Questions
+        - APK Optimization Scenarios
+
+
+GROUP 11: MEMORY MANAGEMENT AND LEAK DETECTION
+    11.1 Memory Fundamentals
+        - Heap and Stack
+        - Object Allocation
+        - Memory Management
+        - Garbage Collection
+        - Strong References
+        - Weak References
+        - Soft References
+        - Phantom References
+        - Memory Pressure
+        - Low Memory Killer
+
+    11.2 Memory Leaks
+        - What is a Memory Leak?
+        - Activity Memory Leak
+        - Fragment Memory Leak
+        - Context Memory Leak
+        - Static Reference Leak
+        - Listener and Callback Leak
+        - Handler Memory Leak
+        - Coroutine Scope Leak
+        - Anonymous Inner Class Leak
+
+    11.3 Memory Leak Detection
+        - LeakCanary
+        - Android Profiler
+        - Heap Dump
+        - MAT
+        - Memory Allocation Tracking
+        - Heap Analysis
+        - Leak Investigation Workflow
+
+    11.4 Memory Optimization
+        - Bitmap Memory Management
+        - Image Loading Optimization
+        - RecyclerView Memory Optimization
+        - Object Allocation Reduction
+        - Large Object Handling
+        - Memory Efficient Collections
+        - Memory Profiling
+
+    11.5 Interview Preparation
+        - Garbage Collection Questions
+        - Memory Leak Scenarios
+        - Heap Dump Analysis
+        - Production Memory Issues
+
+
+GROUP 12: TESTING AND CODE QUALITY
+    12.1 Testing Fundamentals
+        - What is Unit Testing?
+        - Unit vs Integration Testing
+        - Instrumentation Testing
+        - UI Testing
+        - Test Pyramid
+        - Test-Driven Development
+
+    12.2 Unit Testing
+        - JUnit
+        - Assertions
+        - MockK
+        - Mockito
+        - Mock vs Stub vs Fake
+        - Test Doubles
+        - Test Fixtures
+        - Parameterized Tests
+        - Testing Exceptions
+
+    12.3 Coroutine and Flow Testing
+        - runTest
+        - TestDispatcher
+        - StandardTestDispatcher
+        - UnconfinedTestDispatcher
+        - TestScope
+        - Testing StateFlow
+        - Testing SharedFlow
+        - Turbine
+        - Testing Cancellation
+
+    12.4 Android Testing
+        - ViewModel Testing
+        - Repository Testing
+        - Use Case Testing
+        - Room Testing
+        - Retrofit Testing
+        - Espresso
+        - Compose UI Testing
+        - Instrumentation Testing
+        - Integration Testing
+
+    12.5 Code Quality
+        - Clean Code
+        - SOLID Principles
+        - Static Code Analysis
+        - Lint
+        - Detekt
+        - Code Coverage
+        - Code Review
+        - Maintainability
+        - Technical Debt
+
+    12.6 Testing Practical Projects
+        - Test ViewModel
+        - Test Repository
+        - Test Use Cases
+        - Test API Layer
+        - Test Database
+        - Test Compose UI
+
+
+GROUP 13: MACHINE CODING AND HANDS-ON PROJECTS
+    13.1 Machine Coding Fundamentals
+        - Requirement Analysis
+        - Functional Requirements
+        - Non-Functional Requirements
+        - Clarifying Requirements
+        - Class Design
+        - Interface Design
+        - SOLID Principles
+        - Design Patterns
+        - Extensibility
+        - Testability
+        - Time Management
+
+    13.2 Android Machine Coding Problems
+        - Build a News App
+        - Build a Notes App
+        - Build a Todo Application
+        - Build an E-Commerce Application
+        - Build a Shopping Cart
+        - Build a Search Application
+        - Build a Pagination Application
+        - Build an Offline-First Application
+        - Build a File Downloader
+        - Build an Image Gallery
+        - Build a Chat Application
+
+    13.3 Advanced Implementation Challenges
+        - API Integration
+        - Pagination
+        - Search and Filtering
+        - Offline Caching
+        - Error and Loading States
+        - Image Loading
+        - State Management
+        - Dependency Injection
+        - Unit Testing
+        - Modularization
+        - Dynamic UI
+
+    13.4 Machine Coding Interview Preparation
+        - 30-Minute Coding Challenges
+        - 45-Minute Coding Challenges
+        - 60-Minute Coding Challenges
+        - Requirement Change Scenarios
+        - Code Review Round
+        - Architecture Explanation
+        - Common Coding Mistakes
+
+
+GROUP 14: ANDROID SYSTEM DESIGN
+    14.1 System Design Fundamentals
+        - What is System Design?
+        - High-Level Design
+        - Low-Level Design
+        - Functional Requirements
+        - Non-Functional Requirements
+        - Scalability
+        - Extensibility
+        - Maintainability
+        - Availability
+        - Reliability
+        - Performance
+        - API Design
+        - Database Design
+        - Caching
+        - Thread Safety
+        - SOLID Principles
+        - Design Patterns
+        - Trade-Off Analysis
+
+    14.2 WhatsApp System Design
+        - Functional Requirements
+        - Chat Architecture
+        - One-to-One Chat
+        - Group Chat
+        - WebSocket Communication
+        - Message Delivery
+        - Message Acknowledgement
+        - Message Ordering
+        - Read Receipts
+        - Offline Messages
+        - Media Upload and Download
+        - Message Persistence
+
+    14.3 Image Loading Library Design
+        - Requirements Analysis
+        - Image Request Pipeline
+        - Memory Cache
+        - Disk Cache
+        - LRU Cache
+        - Bitmap Decoding
+        - Image Transformations
+        - Request Prioritization
+        - Request Cancellation
+        - Lifecycle Awareness
+        - Thread Management
+
+    14.4 File Downloader Library Design
+        - Requirements Analysis
+        - Download Manager
+        - Multi-Threaded Downloads
+        - Chunked Downloads
+        - Pause and Resume
+        - Retry Mechanism
+        - Progress Tracking
+        - Background Downloads
+        - Notification Handling
+        - Download Persistence
+
+    14.5 Networking Library Design
+        - Requirements Analysis
+        - Request Builder
+        - API Client
+        - Interceptors
+        - Connection Management
+        - Retry Mechanism
+        - Timeout Handling
+        - Serialization
+        - Error Handling
+        - Request Cancellation
+
+    14.6 Caching Library Design
+        - Cache Fundamentals
+        - Memory Cache
+        - Disk Cache
+        - LRU Cache
+        - Cache Eviction
+        - Cache Expiration
+        - Cache Invalidation
+        - Thread Safety
+        - Cache Consistency
+
+    14.7 Instagram Stories Design
+        - Requirements Analysis
+        - Story Upload
+        - Story Download
+        - Story Timeline
+        - Story Expiration
+        - Media Processing
+        - Pagination
+        - Caching
+        - Story Viewer
+        - Performance Optimization
+
+    14.8 Nearby Friends App Design
+        - Requirements Analysis
+        - Location Tracking
+        - Location Permissions
+        - Geofencing
+        - Nearby Search
+        - Distance Calculation
+        - Real-Time Updates
+        - Battery Optimization
+        - Privacy and Security
+
+    14.9 Location Sharing App Design
+        - Requirements Analysis
+        - Real-Time Location Updates
+        - Background Location
+        - WebSocket Integration
+        - Location Persistence
+        - Permission Management
+        - Battery Optimization
+        - Location Sharing Controls
+
+    14.10 Analytics Library Design
+        - Requirements Analysis
+        - Event Tracking
+        - Event Queue
+        - Event Batching
+        - Offline Event Storage
+        - Retry Mechanism
+        - Event Delivery
+        - Event Prioritization
+        - Data Serialization
+
+    14.11 Deep Links Library Design
+        - Deep Link Fundamentals
+        - URI Parsing
+        - Android App Links
+        - Navigation Routing
+        - Deferred Deep Linking
+        - Authentication Handling
+        - Back Stack Management
+        - Link Validation
+
+    14.12 Additional System Design Problems
+        - Notification Library
+        - Logging Library
+        - Analytics SDK
+        - Payment SDK
+        - Video Streaming Application
+        - Music Player Application
+        - Download Manager
+        - Image Editing Library
+        - Push Notification System
+        - Feature Flag Library
+
+    14.13 System Design Interview Preparation
+        - Requirement Gathering
+        - Architecture Diagram
+        - Component Design
+        - API Design
+        - Database Design
+        - Class Diagram
+        - Sequence Diagram
+        - Trade-Off Discussion
+        - Scalability Discussion
+        - Bottleneck Identification
+
+
+GROUP 15: ADVANCED ANDROID ENGINEERING
+    15.1 Dynamic UI and Server-Driven UI
+        - Dynamic UI Fundamentals
+        - Server-Driven UI Architecture
+        - JSON-Based UI
+        - Dynamic Component Rendering
+        - Component Registry
+        - UI Configuration
+        - Versioning
+        - Backward Compatibility
+        - Error Handling
+        - Caching UI Configuration
+        - Server-Driven Navigation
+
+    15.2 Native vs Cross-Platform Development
+        - Native Android Development
+        - React Native Architecture
+        - Flutter Architecture
+        - Rendering Engines
+        - Native Bridge
+        - Performance Comparison
+        - Memory Usage
+        - Development Cost
+        - Maintenance
+        - When to Choose Which Technology
+
+    15.3 WebSockets and Real-Time Systems
+        - WebSocket Architecture
+        - Connection Lifecycle
+        - Heartbeat
+        - Reconnection
+        - Message Queuing
+        - Connection State Management
+        - Network Failure Handling
+        - Real-Time Data Synchronization
+
+    15.4 Open Source Library Development
+        - Library Architecture
+        - Public API Design
+        - API Stability
+        - Semantic Versioning
+        - Backward Compatibility
+        - Documentation
+        - Unit Testing
+        - CI/CD
+        - Publishing to Maven Central
+        - Dependency Management
+        - Open Source Contribution Best Practices
+
+
+GROUP 16: ANDROID PERFORMANCE OPTIMIZATION
+    16.1 App Startup Optimization
+        - Cold Start
+        - Warm Start
+        - Hot Start
+        - Application Class Optimization
+        - Lazy Initialization
+        - Content Providers
+        - App Startup Library
+        - Baseline Profiles
+        - Startup Profiling
+
+    16.2 Android Runtime Optimization
+        - Android Runtime Architecture
+        - ART Internals
+        - JIT Compilation
+        - AOT Compilation
+        - Garbage Collection
+        - Class Loading
+        - DEX Optimization
+        - Runtime Performance
+
+    16.3 UI Performance Optimization
+        - Frame Rendering
+        - 60 FPS and 120 FPS
+        - UI Jank
+        - ANR
+        - Main Thread Optimization
+        - RecyclerView Optimization
+        - Compose Optimization
+        - Overdraw
+        - Layout Performance
+        - Rendering Pipeline
+
+    16.4 Memory Performance
+        - Memory Profiling
+        - Object Allocation
+        - Garbage Collection Optimization
+        - Bitmap Optimization
+        - Memory Leak Prevention
+        - Heap Analysis
+
+    16.5 Network Performance
+        - API Caching
+        - Request Batching
+        - Connection Reuse
+        - Image Optimization
+        - Payload Compression
+        - Network Monitoring
+
+    16.6 Battery Optimization
+        - Battery Consumption
+        - Background Tasks
+        - Wake Locks
+        - Location Tracking
+        - Doze Mode
+        - Job Scheduling
+        - Battery Profiling
+
+    16.7 Performance Profiling Tools
+        - Android Studio Profiler
+        - CPU Profiler
+        - Memory Profiler
+        - Network Inspector
+        - Layout Inspector
+        - Perfetto
+        - Macrobenchmark
+        - Microbenchmark
+        - Baseline Profiles
+
+    16.8 Performance Interview Preparation
+        - Startup Optimization Scenarios
+        - ANR Debugging
+        - Memory Optimization
+        - UI Performance
+        - Battery Optimization
+        - Production Performance Issues
+
+
+GROUP 17: DATA STRUCTURES AND ALGORITHMS
+    17.1 DSA Fundamentals
+        - Time Complexity
+        - Space Complexity
+        - Big O Notation
+        - Recursion
+        - Iteration
+        - Problem Solving Approach
+
+    17.2 Arrays and Strings
+        - Array Operations
+        - String Manipulation
+        - Two Pointers
+        - Sliding Window
+        - Prefix Sum
+        - Matrix Problems
+
+    17.3 Linked Lists
+        - Singly Linked List
+        - Doubly Linked List
+        - Circular Linked List
+        - Fast and Slow Pointers
+        - Reversal Problems
+
+    17.4 Stack and Queue
+        - Stack
+        - Queue
+        - Circular Queue
+        - Deque
+        - Monotonic Stack
+        - Priority Queue
+
+    17.5 Hashing
+        - HashMap
+        - HashSet
+        - Hash Functions
+        - Collision Handling
+        - Frequency Counting
+
+    17.6 Trees
+        - Binary Tree
+        - Binary Search Tree
+        - Tree Traversals
+        - BFS
+        - DFS
+        - Height and Depth
+        - Lowest Common Ancestor
+
+    17.7 Heap and Trie
+        - Min Heap
+        - Max Heap
+        - Priority Queue
+        - Trie
+        - Prefix Search
+
+    17.8 Graphs
+        - Graph Representation
+        - BFS
+        - DFS
+        - Cycle Detection
+        - Topological Sorting
+        - Shortest Path
+        - Connected Components
+
+    17.9 Algorithms
+        - Sorting
+        - Binary Search
+        - Greedy Algorithms
+        - Backtracking
+        - Dynamic Programming
+        - Divide and Conquer
+        - Recursion and Memoization
+
+    17.10 DSA Interview Preparation
+        - Easy Problems
+        - Medium Problems
+        - Hard Problems
+        - Pattern-Based Problems
+        - Time and Space Complexity
+        - Edge Cases
+        - Common Interview Mistakes
+
+
+GROUP 18: CAREER, RESUME AND INTERVIEW PREPARATION
+    18.1 Resume Building
+        - Android Developer Resume
+        - Senior Android Developer Resume
+        - Lead Android Developer Resume
+        - ATS Optimization
+        - Technical Skills Section
+        - Project Description
+        - Achievement-Based Resume
+        - Quantifying Impact
+        - Resume Mistakes
+
+    18.2 Portfolio Building
+        - GitHub Profile
+        - Android Portfolio
+        - Project Selection
+        - Project Documentation
+        - README Writing
+        - Clean Architecture Projects
+        - Jetpack Compose Projects
+        - Open Source Contributions
+        - Demonstrating Technical Skills
+
+    18.3 Interview Preparation
+        - HR Interview
+        - Technical Screening
+        - Android Technical Round
+        - Kotlin Technical Round
+        - Architecture Round
+        - Machine Coding Round
+        - System Design Round
+        - DSA Round
+        - Project Deep Dive
+        - Managerial Round
+        - Leadership Round
+
+    18.4 Real-World Experience Questions
+        - Production Bug Debugging
+        - App Crash Investigation
+        - Performance Issues
+        - Memory Leak Investigation
+        - Architecture Migration
+        - Technical Debt
+        - Code Review
+        - Release Management
+        - CI/CD
+        - Team Collaboration
+        - Technical Decision Making
+
+    18.5 Senior and Lead Developer Preparation
+        - Technical Leadership
+        - Mentoring Junior Developers
+        - Code Quality Standards
+        - Architecture Ownership
+        - Project Estimation
+        - Technical Roadmaps
+        - Engineering Best Practices
+        - Conflict Resolution
+        - Cross-Team Collaboration
+        - Ownership and Accountability
+
+    18.6 Final Interview Preparation
+        - Mock Interviews
+        - Frequently Asked Questions
+        - Top 100 Android Questions
+        - Top 100 Kotlin Questions
+        - Top 50 Coroutines Questions
+        - Top 50 Compose Questions
+        - Top 50 System Design Questions
+        - Machine Coding Practice
+        - Project Explanation Practice
+        - Behavioral Interview Practice
+        - Salary Negotiation

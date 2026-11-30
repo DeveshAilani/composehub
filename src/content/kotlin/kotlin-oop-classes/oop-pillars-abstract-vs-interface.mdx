@@ -1,0 +1,168 @@
+export const meta = {
+  slug: 'oop-pillars-abstract-vs-interface',
+  title: 'OOP Pillars, Abstract Class vs Interface & Inner Class Leaks',
+  module: 'kotlin-oop-classes',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['oop', 'inheritance', 'polymorphism', 'abstraction', 'encapsulation', 'abstract-vs-interface', 'inner-class'],
+  prerequisites: ['classes-constructors-properties'],
+  related: ['data-enum-sealed', 'objects-companion-interfaces', 'delegation-by'],
+  interviewCount: 10,
+  order: 2,
+}
+
+# OOP Pillars, Abstract Class vs Interface & `inner` Class Leaks
+
+## Concept
+Senior Android architecture relies on applying the **4 OOP pillars** cleanly in Kotlin: **Encapsulation** (protecting invariants via `private set` and backing properties), **Inheritance** (explicit `open` + `override` + `final override`), **Polymorphism** (compile-time overloading vs runtime virtual dispatch), and **Abstraction** (deciding cleanly between **`abstract class`**, **`interface`**, **`sealed interface`**, and **composition via `by` delegation**).
+
+<Callout type="memory" title="Memory Hook: Abstract Class = Identity + State; Interface = Capability + Contract">
+- **`abstract class`**: Has **constructors + backing fields (state)**, single inheritance only (`BaseStore`).
+- **`interface`**: **Stateless** (abstract props + default methods, **no backing fields**), supports **multiple inheritance** + SAM (`fun interface`) + delegation (`by`).
+- **Nested vs `inner`**: Nested `class B` inside `A` is **`static` (safe!)**; `inner class B` holds hidden **`this$0`** reference to `A` (**Android memory leak risk!**).
+</Callout>
+
+## Why
+Java apps suffered terribly from deep inheritance trees (`BaseActivity → BaseNetworkActivity → BaseCartActivity`) and accidental `Activity` leaks from non-static inner classes. Kotlin prevents both by default: classes are **`final`** unless marked `open`, and nested classes are **static (`no this$0`)** unless marked `inner`.
+
+## How it works
+1. **Encapsulation & Visibility in Multi-Module SDKs**:
+   - `private set`: Expose readable property (`var count: Int = 0; private set`) without allocating a second backing property when custom validation isn't needed!
+   - `internal`: Scoped to the Gradle module (compiled as `public` with name mangling on JVM).
+   - **Explicit API Mode (`kotlin { explicitApi() }`)**: Enforced in library/SDK repos (`-Xexplicit-api=strict`)—forces explicit visibility (`public`/`internal`) and explicit return types on every public declaration!
+2. **Inheritance & Polymorphism**:
+   - Class AND overriding members must explicitly opt in: `open class PaymentProcessor { open fun process() }` → `class UpiProcessor : PaymentProcessor() { override fun process() }`.
+   - **`final override`**: Locks an overridden method so grandchildren **cannot** override it again!
+   - Compile-time polymorphism (overloading by parameter types/arity) vs Runtime polymorphism (JVM `invokevirtual` / `invokeinterface` dispatch based on actual object instance).
+   - **Fragile Base Class Trap**: Calling an `open` method/property inside a base class `init` runs before subclass properties initialize (`0` or `null` crash!).
+3. **Abstract Class vs Interface**:
+   - **Abstract class**: Can store mutable/immutable **fields (state)**, declare `protected` constructors/methods, share lifecycle hooks. A subclass extends **at most one**.
+   - **Interface**: Can declare abstract properties (`val tag: String`), computed properties (`val label get() = "Tag:$tag"`), and default method implementations, **but zero backing fields**. Resolves diamond collisions explicitly via `super<InterfaceA>.action()`.
+   - **When to prefer Delegation over Inheritance**: Implement an `interface` and delegate boilerplate (`class CachedRepo(api: Repo by remote)`) instead of extending an abstract base class!
+4. **Nested `class` vs `inner class` (`this$0` Leak Trap)**:
+   - Regular nested `class ViewHolder` inside `Adapter` compiles to `public static final class ViewHolder` (holds **zero** implicit reference to `Adapter`!).
+   - Adding `inner class ViewHolder` injects a synthetic `final Adapter this$0` field into every instance! If an `inner class` or anonymous `object : Runnable` outlives an `Activity`/`Fragment`, GC cannot collect the entire UI tree + Bitmaps!
+
+## Code example
+```kotlin
+// 1. Interface with default implementation + no state
+interface Trackable {
+    val screenName: String
+    fun trackClick(buttonId: String) {
+        println("[$screenName] clicked: $buttonId")
+    }
+}
+
+interface RetryPolicy {
+    fun trackClick(buttonId: String) { // Diamond name clash demo
+        println("[Retry] $buttonId")
+    }
+}
+
+// 2. Abstract class holding shared state + protected constructor
+abstract class BasePaymentGateway(
+    protected val merchantId: String
+) {
+    // Encapsulation: readable everywhere, mutable only inside hierarchy
+    var attemptCount: Int = 0
+        private set
+
+    // Subclasses MUST implement; cannot call safely from init!
+    abstract fun charge(paise: Long): Boolean
+
+    fun executeCharge(paise: Long): Boolean {
+        attemptCount++
+        return charge(paise)
+    }
+}
+
+// 3. Multiple interfaces + single abstract parent + diamond resolution
+class UpiGateway(merchantId: String) : BasePaymentGateway(merchantId), Trackable, RetryPolicy {
+    override val screenName: String = "UPI_Checkout"
+
+    // final prevents any future subclass of UpiGateway from altering this behavior
+    final override fun charge(paise: Long): Boolean {
+        println("Charging ₹${paise / 100.0} via $merchantId")
+        return true
+    }
+
+    override fun trackClick(buttonId: String) {
+        super<Trackable>.trackClick(buttonId) // Explicit diamond resolution!
+        super<RetryPolicy>.trackClick(buttonId)
+    }
+}
+
+// 4. Nested (Static - Safe) vs inner class (Holds this$0)
+class EyewearActivity {
+    private val heavyCatalogCache = ByteArray(1024 * 1024)
+
+    // ✅ Default nested class: NO reference to EyewearActivity (Zero leak risk)
+    class FilterSpec(val brand: String)
+
+    // ⚠️ inner class: holds hidden reference `this@EyewearActivity` (this$0 in bytecode!)
+    inner class FrameObserver {
+        fun logCacheSize() = println(heavyCatalogCache.size)
+    }
+}
+```
+
+## Lenskart-inspired scenario
+In a multi-module Lenskart SDK (`:analytics-sdk`, `:ar-tryon`), team leads configure **Explicit API Mode** so nobody accidentally exposes an internal cache class or alters a public return type during inference. Meanwhile, `TrackingAdapter` keeps `FrameViewHolder` as a **default static nested class** rather than an `inner class` (passing only a click lambda or callback reference), ensuring RecyclerView pool holders never retain a finished `Activity`.
+
+<Callout type="interview" title="30-Second Interview Answer: Abstract Class vs Interface in Kotlin">
+"Even though Kotlin interfaces can declare abstract properties and default method implementations, **interfaces still cannot hold state (no backing fields) or constructors**. Use an **`abstract class`** when closely related types share constructor setup, `protected` internals, or mutable backing state with single inheritance. Use an **`interface`** for plug-in capabilities, multiple inheritance, test mocking, and composition via `by` delegation."
+</Callout>
+
+## Common mistakes
+- **Accidental `inner class` on Android listeners, BroadcastReceivers, or ViewHolders**: Holds an implicit `this$0` strong reference to `Activity`/`Fragment`; use nested `class` + `WeakReference` or lifecycle-aware `viewModelScope`/`repeatOnLifecycle`.
+- **Overriding `open` members accessed during base `init`**: Superclass `init` reads uninitialized default `0`/`null` in subclass fields (`NullPointerException` on non-null `val`!). Fix by avoiding `open` calls in `init` or using factory functions / lazy init.
+- **Forgetting `sealed interface` when the subtype hierarchy is fixed**: Prefer `sealed interface` over a loose `abstract class` for `UiState` or domain errors so `when` becomes compiler-exhaustive!
+
+## Performance & bytecode
+- Calling methods on a concrete `final` class (Kotlin default) allows ART/JIT to inline or statically bind (`invokevirtual` devirtualized), whereas deep `open` hierarchies add virtual table lookups (`vtable` / `itable`).
+- Kotlin interfaces with default methods compile to static `$DefaultImpls` helper classes (or Java 8 default interface methods when `-Xjvm-default=all` is configured, saving extra `$DefaultImpls` classes from the APK!).
+
+## Interview Q&A
+
+### Basic
+**Q: What is the difference between a nested class and an `inner class` in Kotlin?**
+A: Unlike Java (where a nested class holds an outer reference unless marked `static`), Kotlin's nested class has **no reference** to the outer class (`static` by default). Adding `inner` creates a strong `this$0` reference so it can access outer instance members—creating a memory leak hazard if it outlives an Android `Activity`.
+
+**Q: Can an interface have `val` or `var` properties in Kotlin?**
+A: Yes, as abstract declarations (`val id: String`) or computed properties (`val label get() = "ID-$id"`), but it **cannot** initialize a property (`val id = "x"`) because interfaces have no backing fields.
+
+### Intermediate
+**Q: How do you resolve a diamond problem when a class implements two interfaces with the same default method signature?**
+A: You must override the conflicting method and explicitly pick which parent implementation(s) to invoke using qualified `super<InterfaceName>.methodName()`.
+
+**Q: What does `var total: Int = 0; private set` compile to?**
+A: A private field `total`, a `public final int getTotal()`, and a **`private`** `setTotal(int)` (or direct field writes inside the class)—giving external read-only encapsulation without needing a second `_total` field.
+
+### Advanced
+**Q: Why might an Android Architect enable `-Xjvm-default=all` and Kotlin Explicit API mode?**
+A: `-Xjvm-default=all` emits true JVM default interface methods instead of extra synthetic `$DefaultImpls` helper classes (reducing DEX method count and APK size). Explicit API mode (`strict`) enforces explicit visibility modifiers and return types on public library APIs, preventing accidental API surface leaks and binary breaks across SDK upgrades.
+
+## Quick revision
+- 4 Pillars: Encapsulation (`private`/`internal`/`private set`), Inheritance (`final` default, `open`), Polymorphism (overloading + virtual `override`), Abstraction (`abstract` vs `interface` vs `sealed`)
+- `abstract class` = state + constructor + single inheritance; `interface` = stateless capabilities + multiple inheritance + `by` delegation
+- Nested class = safe static default; `inner class` = hidden `this$0` ref (leak watch!)
+
+## Try It Yourself
+Spot the bug: create `open class Base { open val name = "Base"; init { println(name.length) } }` and `class Sub : Base() { override val name = "Sub" }`. Run it in Kotlin Playground and trace why it crashes with `NullPointerException`!
+
+<QuickCheck
+  question={'Which statement accurately contrasts Kotlin abstract classes and interfaces?'}
+  options={[
+    "Interfaces can hold private constructor parameters and backing fields, while abstract classes cannot",
+    "Abstract classes can store backing fields and constructors (single inheritance), while interfaces support multiple inheritance and default methods without backing state",
+    "Nested classes in Kotlin hold an implicit reference to the outer class unless marked static",
+    "Kotlin interfaces generate no extra classes even without -Xjvm-default=all"
+  ]}
+  correctIndex={1}
+  explanation="Kotlin interfaces allow abstract/computed properties and default implementations, but only abstract classes can hold constructors and stored backing fields (`field`)."
+/>
+
+## References
+- [Inheritance & Overriding Rules](https://kotlinlang.org/docs/inheritance.html)
+- [Interfaces & Diamond Resolution](https://kotlinlang.org/docs/interfaces.html)
+- [Nested and Inner Classes](https://kotlinlang.org/docs/nested-classes.html)

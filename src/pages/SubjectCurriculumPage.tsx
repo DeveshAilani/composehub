@@ -8,12 +8,11 @@ import {
   ArrowLeft,
   ChevronDown,
   Bookmark,
-  Layers,
-  Code2,
-  Workflow,
   ChevronsUpDown,
 } from 'lucide-react'
+import { SubjectIcon } from '../components/SubjectIcon'
 import {
+  formatDurationHHMM,
   formatTitle,
   getModuleLabel,
   getModuleOrder,
@@ -122,7 +121,7 @@ function SubjectCurriculumContent({ subjectSlug }: { subjectSlug: ActiveSubjectS
     subjectSlug === 'jetpack-compose'
       ? 'Android Jetpack Compose'
       : subjectSlug === 'coroutines-internals'
-        ? 'Coroutines & Internal'
+        ? 'Coroutines & Flow'
         : 'Kotlin Programming & Internals'
 
   const startLabel = subjectInfo.startButtonLabel || `Start with ${subjectInfo.title} Basics`
@@ -154,13 +153,7 @@ function SubjectCurriculumContent({ subjectSlug }: { subjectSlug: ActiveSubjectS
 
         <div className="relative">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--color-accent-light)] border border-[var(--color-accent-ring)] text-[var(--color-accent)] text-xs font-semibold mb-5">
-            {subjectSlug === 'kotlin' ? (
-              <Code2 size={13} />
-            ) : subjectSlug === 'coroutines-internals' ? (
-              <Workflow size={13} />
-            ) : (
-              <Layers size={13} />
-            )}
+            <SubjectIcon slug={subjectSlug} size={14} />
             <span>{subjectInfo.badge}</span>
           </div>
 
@@ -207,7 +200,7 @@ function SubjectCurriculumContent({ subjectSlug }: { subjectSlug: ActiveSubjectS
                 <Clock size={15} />
               </span>
               <span className="text-xs sm:text-sm font-medium">
-                {totalMinutes} min total reading time
+                {formatDurationHHMM(totalMinutes)} hrs total reading time
               </span>
             </div>
             <div className="flex items-center gap-2.5 text-[var(--color-fg-muted)]">
@@ -305,7 +298,7 @@ function SubjectCurriculumContent({ subjectSlug }: { subjectSlug: ActiveSubjectS
                     </h3>
                     <p className="text-xs text-[var(--color-fg-muted)] mt-0.5 truncate">
                       {visibleTopics.length} {visibleTopics.length === 1 ? 'topic' : 'topics'} •{' '}
-                      {moduleMinutes} min
+                      {formatDurationHHMM(moduleMinutes)} hrs
                       {moduleDone > 0 && ` • ${moduleDone}/${visibleTopics.length} completed`}
                     </p>
                   </div>

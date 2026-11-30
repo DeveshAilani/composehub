@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { BookOpen, Clock, CheckCircle2, ArrowRight, RotateCcw, Award } from 'lucide-react'
+import { SubjectIcon } from '../components/SubjectIcon'
 import { useProgress } from '../contexts/ProgressContext'
 import {
+  formatDurationHHMM,
   formatTitle,
   getModuleLabel,
   getDifficultyBg,
@@ -161,7 +163,7 @@ export default function ProgressPage() {
             Learning Progress
           </h1>
           <p className="text-sm text-[var(--color-fg-muted)] mt-1">
-            Track your mastery across Kotlin &amp; Jetpack Compose tracks
+            Track your mastery across Kotlin, Jetpack Compose &amp; Coroutines tracks
           </p>
         </div>
 
@@ -183,13 +185,18 @@ export default function ProgressPage() {
                 key={subj.slug}
                 type="button"
                 onClick={() => setSubjectFilter(subj.slug as ActiveSubjectSlug)}
-                className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors ${
                   subjectFilter === subj.slug
                     ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]'
                     : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
                 }`}
               >
-                {subj.shortTitle}
+                <SubjectIcon
+                  slug={subj.slug}
+                  size={13}
+                  variant={subjectFilter === subj.slug ? 'mono' : 'brand'}
+                />
+                <span>{subj.shortTitle}</span>
               </button>
             ))}
           </div>
@@ -202,7 +209,7 @@ export default function ProgressPage() {
       </header>
 
       {/* Per-Subject Breakdown */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
         {subjectSummaries.map((subj) => (
           <Link
             key={subj.slug}
@@ -210,7 +217,10 @@ export default function ProgressPage() {
             className="bg-[var(--color-bg-elevated)] border border-[var(--color-border)] hover:border-[var(--color-accent)] rounded-2xl p-4 shadow-[var(--shadow-sm)] transition-colors"
           >
             <div className="flex items-center justify-between gap-3 mb-2.5">
-              <span className="text-sm font-bold text-[var(--color-fg)]">{subj.title}</span>
+              <span className="inline-flex items-center gap-2 text-sm font-bold text-[var(--color-fg)]">
+                <SubjectIcon slug={subj.slug} size={16} />
+                <span>{subj.title}</span>
+              </span>
               <span className="text-xs font-mono font-semibold text-[var(--color-accent)]">
                 {subj.completed}/{subj.total} ({subj.percent}%)
               </span>
@@ -235,9 +245,10 @@ export default function ProgressPage() {
         />
         <StatCard
           icon={<Clock size={20} />}
-          value={`${completedMinutes}/${totalMinutes}m`}
-          label="Reading Time"
+          value={`${formatDurationHHMM(completedMinutes)}/${formatDurationHHMM(totalMinutes)}`}
+          label="Reading Time (hh:mm)"
           color="#f59e0b"
+          mediumValue
         />
         <div className="flex flex-col items-center justify-center p-5 bg-[var(--color-bg-elevated)] border border-[var(--color-border)] rounded-2xl shadow-[var(--shadow-sm)]">
           <CircularProgress percent={progressPercent} size={72} />
@@ -273,8 +284,9 @@ export default function ProgressPage() {
                       {getModuleLabel(module.slug)}
                     </span>
                     {subjectFilter === 'all' && (
-                      <span className="text-[11px] text-[var(--color-fg-subtle)]">
-                        {getSubjectBySlug(module.subject)?.shortTitle}
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--color-fg-subtle)]">
+                        <SubjectIcon slug={module.subject} size={11} />
+                        <span>{getSubjectBySlug(module.subject)?.shortTitle}</span>
                       </span>
                     )}
                   </div>
@@ -293,7 +305,7 @@ export default function ProgressPage() {
 
               <div className="mt-2.5 flex items-center justify-between text-xs text-[var(--color-fg-muted)]">
                 <span className="font-mono">
-                  {module.completedMinutes}/{module.totalMinutes} min
+                  {formatDurationHHMM(module.completedMinutes)} / {formatDurationHHMM(module.totalMinutes)} hrs
                 </span>
                 {module.percent === 100 ? (
                   <span className="flex items-center gap-1 text-[var(--color-accent)] font-medium">
@@ -325,7 +337,10 @@ export default function ProgressPage() {
                     {formatTitle(topic.title)}
                   </h3>
                   <div className="flex items-center gap-2.5 text-xs text-[var(--color-fg-muted)] mt-0.5">
-                    <span>{getSubjectBySlug(topic.subject)?.shortTitle}</span>
+                    <span className="inline-flex items-center gap-1">
+                      <SubjectIcon slug={topic.subject} size={11} />
+                      <span>{getSubjectBySlug(topic.subject)?.shortTitle}</span>
+                    </span>
                     <span>•</span>
                     <span>{getModuleLabel(topic.module)}</span>
                     <span>•</span>
@@ -425,12 +440,14 @@ function StatCard({
   label,
   color,
   compactValue = false,
+  mediumValue = false,
 }: {
   icon: React.ReactNode
   value: string
   label: string
   color: string
   compactValue?: boolean
+  mediumValue?: boolean
 }) {
   return (
     <div className="bg-[var(--color-bg-elevated)] border border-[var(--color-border)] rounded-2xl p-5 flex flex-col items-center justify-center text-center shadow-[var(--shadow-sm)]">
@@ -445,7 +462,7 @@ function StatCard({
       </div>
       <div
         className={`font-bold text-[var(--color-fg)] max-w-full truncate ${
-          compactValue ? 'text-base' : 'text-2xl font-mono'
+          compactValue ? 'text-base' : mediumValue ? 'text-lg font-mono' : 'text-2xl font-mono'
         }`}
         title={value}
       >

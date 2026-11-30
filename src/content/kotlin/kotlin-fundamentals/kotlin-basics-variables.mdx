@@ -1,17 +1,17 @@
 export const meta = {
   slug: 'kotlin-basics-variables',
-  title: 'Variables, Types & Equality: val, var, const val, == vs ===',
+  title: 'Variables, Data Types, Type Inference & Equality (val, var, const)',
   module: 'kotlin-fundamentals',
   difficulty: 'beginner',
-  estimatedMinutes: 8,
-  tags: ['basics', 'val', 'var', 'const-val', 'primitives', 'equality', 'strings'],
-  prerequisites: [],
-  related: ['kotlin-control-flow', 'kotlin-type-hierarchy', 'null-safety-operators'],
-  interviewCount: 8,
+  estimatedMinutes: 10,
+  tags: ['basics', 'val', 'var', 'const-val', 'data-types', 'type-inference', 'primitives', 'equality'],
+  prerequisites: ['kotlin-introduction-vs-java'],
+  related: ['kotlin-operators-strings-arrays', 'kotlin-control-flow', 'kotlin-type-hierarchy', 'null-safety-operators'],
+  interviewCount: 10,
   order: 1,
 }
 
-# Variables, Types & Equality: `val`, `var`, `const val`, `==` vs `===`
+# Variables, Data Types, Type Inference & Equality (`val`, `var`, `const val`)
 
 ## Concept
 Kotlin separates **read-only references (`val`)**, **mutable references (`var`)**, and **compile-time constants (`const val`)**. Everything looks like an object in Kotlin source code (`Int`, `Boolean`), yet the compiler maps non-null numeric/boolean types down to fast JVM primitives (`int`, `boolean`) automatically.
@@ -27,8 +27,15 @@ Java forces developers to constantly juggle primitives (`int`) vs boxed wrappers
 1. **`val` (Read-Only Reference)**: Generates a `private final` field + a `get()` method in JVM bytecode. Note: a `val` with a custom `get()` returns a different value on every read!
 2. **`var` (Mutable Reference)**: Generates a `private` field + `get()` and `set()`.
 3. **`const val` (Compile-Time Constant)**: Allowed only at top level or inside `object` / `companion object` with primitives or `String`. Compiler **inlines the literal directly** at call sites (`public static final`).
-4. **Primitive Boxing**: `Int` compiles to JVM `int` (4 bytes on stack). `Int?` (nullable) or `List<Int>` (generic) compiles to `java.lang.Integer` (heap object).
-5. **Equality (`==` vs `===`)**:
+4. **Primitive Data Types, Unsigned Types & No Implicit Widening**:
+   - Integer types (`Byte` 8-bit, `Short` 16-bit, `Int` 32-bit, `Long` 64-bit), Floating-point (`Float` 32-bit, `Double` 64-bit), `Boolean`, `Char` (16-bit UTF-16 code unit—NOT numeric in Kotlin!).
+   - **Unsigned types (`UByte`, `UShort`, `UInt`, `ULong`)**: Implemented as zero-cost `@JvmInline value class` wrappers (`val mask: UInt = 0xFFu`).
+   - **No implicit numeric widening**: `val l: Long = 10` (OK via literal coercion) vs `val i = 10; val l: Long = i` (**Compile Error!** Use `i.toLong()`, preventing silent precision loss and Java overload surprises).
+5. **Type Inference Internals & Lead Best Practices**:
+   - Kotlin infers local variable types, single-expression returns (`fun double(x: Int) = x * 2`), and generic constraints cleanly from initializer expressions.
+   - **Binary-Compatibility Hazard on Public APIs**: Relying on return-type inference for `public` SDK functions (`fun getCart() = repo.load()`) means changing `repo.load()` tomorrow silently breaks callers' binary signatures! Enforce **Explicit API Mode** (`explicitApi()`) on shared library modules so public members always declare explicit return types.
+   - **Java Platform Type Inference Trap**: `val title = javaObj.getTitle()` infers **platform type `String!`**, hiding null checks until a crash! Always write explicit types (`val title: String? = javaObj.getTitle()`) at Java boundaries.
+6. **Equality (`==` vs `===`)**:
    - `a == b` calls `a?.equals(b) ?: (b === null)` — **Structural (value) equality**, completely null-safe.
    - `a === b` checks **Referential equality** — whether two references point to the exact same object in heap memory.
 

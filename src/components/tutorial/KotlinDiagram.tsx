@@ -13,6 +13,10 @@ export type KotlinDiagramType =
   | 'coroutines-job-tree'
   | 'flow-streams-matrix'
   | 'value-class-boxing'
+  | 'anonymous-vs-lambda-return'
+  | 'jvm-art-memory'
+  | 'data-class-equals-internals'
+  | 'kotlin-compiler-pipeline'
 
 interface KotlinDiagramProps {
   type: KotlinDiagramType
@@ -58,6 +62,14 @@ function DiagramContent({ type }: { type: KotlinDiagramType }) {
       return <FlowStreamsMatrixDiagram />
     case 'value-class-boxing':
       return <ValueClassBoxingDiagram />
+    case 'anonymous-vs-lambda-return':
+      return <AnonymousVsLambdaReturnDiagram />
+    case 'jvm-art-memory':
+      return <JvmArtMemoryDiagram />
+    case 'data-class-equals-internals':
+      return <DataClassEqualsInternalsDiagram />
+    case 'kotlin-compiler-pipeline':
+      return <KotlinCompilerPipelineDiagram />
   }
 }
 
@@ -779,6 +791,293 @@ function ValueClassBoxingDiagram() {
             </p>
           </>
         )}
+      </div>
+    </div>
+  )
+}
+
+function AnonymousVsLambdaReturnDiagram() {
+  const [mode, setMode] = useState<'inline-lambda' | 'labeled' | 'anonymous-fun'>('inline-lambda')
+
+  const modes = {
+    'inline-lambda': {
+      label: 'inline Lambda (return)',
+      code: 'listOf(1, 2, 3, 4).forEach { if (it == 3) return; print(it) }; print("Done")',
+      output: '12',
+      flow: 'Non-local return: because forEach is inline, bare return compiles as a return from the ENCLOSING outer function!',
+      accent: 'text-amber-500',
+    },
+    labeled: {
+      label: 'Labeled return@forEach',
+      code: 'listOf(1, 2, 3, 4).forEach { if (it == 3) return@forEach; print(it) }; print("Done")',
+      output: '124Done',
+      flow: 'Local lambda exit: acts like "continue" in the loop — skips item 3, continues to 4, then reaches Done.',
+      accent: 'text-sky-500',
+    },
+    'anonymous-fun': {
+      label: 'Anonymous fun(it)',
+      code: 'listOf(1, 2, 3, 4).forEach(fun(it) { if (it == 3) return; print(it) }); print("Done")',
+      output: '124Done',
+      flow: 'Local return ALWAYS: inside fun(...) { ... }, bare return ALWAYS exits ONLY the nearest fun — i.e. the anonymous function itself!',
+      accent: 'text-emerald-500',
+    },
+  }
+
+  const current = modes[mode]
+
+  return (
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap gap-1.5">
+        {(Object.keys(modes) as Array<keyof typeof modes>).map(key => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setMode(key)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+              mode === key
+                ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] border-[var(--color-accent)]'
+                : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
+            }`}
+          >
+            {modes[key].label}
+          </button>
+        ))}
+      </div>
+
+      <div className="p-3.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/50 space-y-2 text-xs">
+        <div className="font-mono text-[11px] px-2.5 py-2 rounded-lg bg-[var(--color-bg)] border border-[var(--color-border)] overflow-x-auto">
+          {current.code}
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="font-semibold text-[var(--color-fg)]">Console Output:</span>
+          <code className={`font-mono font-bold ${current.accent}`}>{current.output}</code>
+        </div>
+        <p className="!my-0 text-[var(--color-fg-muted)]">{current.flow}</p>
+      </div>
+    </div>
+  )
+}
+
+function JvmArtMemoryDiagram() {
+  const [view, setView] = useState<'runtime' | 'memory' | 'hotpath'>('runtime')
+
+  return (
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap gap-1.5">
+        <button
+          type="button"
+          onClick={() => setView('runtime')}
+          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+            view === 'runtime'
+              ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] border-[var(--color-accent)]'
+              : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
+          }`}
+        >
+          HotSpot JVM vs Android ART
+        </button>
+        <button
+          type="button"
+          onClick={() => setView('memory')}
+          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+            view === 'memory'
+              ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] border-[var(--color-accent)]'
+              : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
+          }`}
+        >
+          Stack vs Heap vs Native
+        </button>
+        <button
+          type="button"
+          onClick={() => setView('hotpath')}
+          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+            view === 'hotpath'
+              ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] border-[var(--color-accent)]'
+              : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
+          }`}
+        >
+          Kotlin Allocation Hotspots
+        </button>
+      </div>
+
+      {view === 'runtime' && (
+        <div className="grid sm:grid-cols-2 gap-3 text-xs">
+          <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/40 space-y-1.5">
+            <div className="font-semibold text-[var(--color-accent)]">Desktop / Server HotSpot JVM</div>
+            <p className="!my-0 text-[var(--color-fg-muted)]">
+              Executes stack-based <code>.class</code> bytecode. Interprets cold code and uses C1/C2 tiered JIT compilation at runtime; stores class metadata in native Metaspace.
+            </p>
+          </div>
+          <div className="p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-1.5">
+            <div className="font-semibold text-emerald-500">Android ART (.dex + dex2oat)</div>
+            <p className="!my-0 text-[var(--color-fg-muted)]">
+              D8/R8 compiles <code>.class</code> to register-based <code>.dex</code> bytecode. ART pairs fast JIT + <strong>Profile-Guided AOT (<code>dex2oat</code>)</strong> + <strong>Baseline Profiles</strong> and <strong>Zygote Copy-on-Write (COW)</strong> shared system pages.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {view === 'memory' && (
+        <div className="grid sm:grid-cols-3 gap-2.5 text-xs">
+          <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/40 space-y-1">
+            <div className="font-semibold text-sky-500">Thread Stack (~1 MB/thread)</div>
+            <p className="!my-0 text-[var(--color-fg-muted)]">
+              Stores call frames, local primitives (<code>Int</code>, <code>Boolean</code>), and object references. Zero GC needed; popped on return.
+            </p>
+          </div>
+          <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/40 space-y-1">
+            <div className="font-semibold text-amber-500">Managed Heap (Young / Old / LOS)</div>
+            <p className="!my-0 text-[var(--color-fg-muted)]">
+              Stores every object (<code>data class</code>, lambdas, arrays). Fast TLAB bump-pointer allocation, cleared by ART generational GC (CC/CMC).
+            </p>
+          </div>
+          <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/40 space-y-1">
+            <div className="font-semibold text-purple-500">Native / Metaspace / Code Cache</div>
+            <p className="!my-0 text-[var(--color-fg-muted)]">
+              Bitmaps (Android 8+ moved pixels here), NIO direct buffers, AOT <code>.oat</code> native code, and class metadata.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {view === 'hotpath' && (
+        <div className="p-3.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/50 text-xs space-y-1.5">
+          <div className="font-semibold text-[var(--color-accent)]">Top 5 Hidden Allocations in Kotlin 60fps/120fps Paths</div>
+          <ul className="!my-0 pl-4 space-y-1 text-[var(--color-fg-muted)]">
+            <li><strong><code>Array&lt;Int&gt;</code> / <code>Int?</code> / <code>List&lt;Int&gt;</code></strong> boxes every number into <code>java.lang.Integer</code> — use <code>IntArray</code>.</li>
+            <li><strong>Capturing non-inline lambdas</strong> allocate new <code>FunctionN</code> (and <code>Ref.*Ref</code> for <code>var</code>) per invocation.</li>
+            <li><strong><code>Enum.values()</code></strong> clones a fresh array every call — use Kotlin 1.9+ <strong><code>Enum.entries</code></strong>.</li>
+            <li><strong>Multi-step <code>List.filter().map()</code></strong> allocates intermediate <code>ArrayList</code> per operator — use <code>asSequence()</code> on big pipelines.</li>
+            <li><strong><code>inner class</code></strong> captures implicit <code>this$0</code> outer <code>Activity</code> reference — omit <code>inner</code> unless outer state is required.</li>
+          </ul>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function DataClassEqualsInternalsDiagram() {
+  const [tab, setTab] = useState<'generated' | 'array-trap' | 'hashmap-trap' | 'copy-leak'>('generated')
+
+  const panels = {
+    generated: {
+      title: 'Compiler-Synthesized Methods (Primary Constructor Props ONLY)',
+      highlight: 'equals() · hashCode() · toString() · componentN() · copy() + copy$default(..., int mask, Object marker)',
+      detail: 'Properties declared inside the class body are EXCLUDED from equality, hashing, toString, and copy! copy$default uses bitmask flags to check which fields the caller passed vs preserved.',
+    },
+    'array-trap': {
+      title: 'Trap #1: IntArray / Array<T> Reference Equality',
+      highlight: 'DataWithArray(intArrayOf(1,2)) == DataWithArray(intArrayOf(1,2))  // FALSE!',
+      detail: 'JVM arrays do NOT override Object.equals(). Generated data class equals() calls Intrinsics.areEqual(this.ids, other.ids) which falls back to reference equality! Always override equals/hashCode with contentEquals()/contentHashCode() or prefer ImmutableList/List.',
+    },
+    'hashmap-trap': {
+      title: 'Trap #2: Mutating a var Key Inside HashMap / HashSet',
+      highlight: 'val k = MutableKey(1); map[k] = "Lenskart"; k.id = 2; map[k]  // NULL!',
+      detail: 'HashMap stores entry in bucket hash(1). Mutating k.id changes hashCode() to hash(2), so lookup searches the wrong bucket forever — entry becomes unreachable and leaks!',
+    },
+    'copy-leak': {
+      title: 'Trap #3: private constructor + Exposed public copy()',
+      highlight: 'data class Price private constructor(val amount: Int) -> price.copy(amount = -99) STILL COMPILES!',
+      detail: 'Historically, generated copy() remained public even when primary constructor was private! Annotate @ConsistentCopyVisibility (or enable Kotlin 2.0/2.1 compiler flag -Xconsistent-data-class-copy-visibility) so copy() inherits constructor visibility.',
+    },
+  }
+
+  const p = panels[tab]
+
+  return (
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap gap-1.5">
+        {(Object.keys(panels) as Array<keyof typeof panels>).map(key => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setTab(key)}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+              tab === key
+                ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] border-[var(--color-accent)]'
+                : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
+            }`}
+          >
+            {key === 'generated'
+              ? 'Bytecode Methods'
+              : key === 'array-trap'
+                ? 'Array == Trap'
+                : key === 'hashmap-trap'
+                  ? 'HashMap Key Trap'
+                  : 'Copy Visibility'}
+          </button>
+        ))}
+      </div>
+
+      <div className="p-3.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/50 text-xs space-y-2">
+        <div className="font-semibold text-[var(--color-accent)]">{p.title}</div>
+        <div className="font-mono text-[11px] px-2.5 py-1.5 rounded-lg bg-[var(--color-bg)] border border-[var(--color-border)] text-amber-500 overflow-x-auto">
+          {p.highlight}
+        </div>
+        <p className="!my-0 text-[var(--color-fg-muted)]">{p.detail}</p>
+      </div>
+    </div>
+  )
+}
+
+function KotlinCompilerPipelineDiagram() {
+  const [stage, setStage] = useState<'fir' | 'ir' | 'cps' | 'tailcall'>('cps')
+
+  const stages = {
+    fir: {
+      title: '1. K2 Frontend (FIR — Frontend Intermediate Representation)',
+      summary: 'Replaces K1 BindingContext maps. Runs RAW_FIR -> IMPORTS -> SUPER_TYPES -> TYPES -> BODY_RESOLVE in parallel passes for up to 2x faster builds and smarter dataflow smart casts.',
+      output: 'Produces resolved FIR tree + @Metadata Protobuf annotation attached to every JVM .class file.',
+    },
+    ir: {
+      title: '2. Unified Backend IR + Compose Compiler Plugin',
+      summary: 'Converts FIR into unified Kotlin IR shared across JVM, Native, JS, Wasm, and Compose compiler plugins (lowering Composable functions + stability tracking directly in the Kotlin compiler release).',
+      output: 'Emits JVM .class bytecode (or platform binaries) ready for D8/R8 dexing on Android.',
+    },
+    cps: {
+      title: '3. suspend CPS State Machine Rewrite',
+      summary: 'suspend fun fetchProfile(id: String): Profile becomes Object fetchProfile(String id, Continuation<? super Profile> $completion) with a generated ContinuationImpl holding int label and L$0/I$0 spill fields.',
+      output: 'label=0 runs until first suspension -> returns COROUTINE_SUSPENDED to free the thread -> resumeWith invokes invokeSuspend at label=1 with spilled locals restored!',
+    },
+    tailcall: {
+      title: '4. Tail-Call Optimization & Synchronous Fast Path',
+      summary: 'If a suspend call is the VERY LAST operation (`return api.fetchProfile(id)`), the compiler skips generating a ContinuationImpl state machine wrapper and passes caller $completion directly.',
+      output: 'Zero extra Continuation allocation; synchronous completion avoids heap churn completely.',
+    },
+  }
+
+  const s = stages[stage]
+
+  return (
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap gap-1.5">
+        {(Object.keys(stages) as Array<keyof typeof stages>).map(key => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setStage(key)}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+              stage === key
+                ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] border-[var(--color-accent)]'
+                : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
+            }`}
+          >
+            {key === 'fir'
+              ? 'K2 FIR'
+              : key === 'ir'
+                ? 'Unified IR'
+                : key === 'cps'
+                  ? 'suspend CPS'
+                  : 'Tail-Call Path'}
+          </button>
+        ))}
+      </div>
+
+      <div className="p-3.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/50 text-xs space-y-2">
+        <div className="font-semibold text-[var(--color-accent)]">{s.title}</div>
+        <p className="!my-0 text-[var(--color-fg)]">{s.summary}</p>
+        <div className="font-mono text-[11px] px-2.5 py-1.5 rounded-lg bg-[var(--color-bg)] border border-[var(--color-border)] text-emerald-500">
+          {s.output}
+        </div>
       </div>
     </div>
   )
