@@ -1,9 +1,9 @@
-import { Menu, Search, Sun, Moon, Sparkles, Eye, ListTree, Layers } from 'lucide-react'
+import { Menu, Search, Sun, Moon, Sparkles, Eye, ListTree, Cpu } from 'lucide-react'
 import { Link, NavLink } from 'react-router-dom'
 import { useTheme } from '../contexts/ThemeContext'
 import { useBookmarks } from '../contexts/BookmarkContext'
 import { useProgress } from '../contexts/ProgressContext'
-import { getOrderedModules } from '../utils/modules'
+import { getAllSubjectModules } from '../utils/modules'
 
 interface TopHeaderProps {
   onOpenMenu: () => void
@@ -22,17 +22,17 @@ export function MobileHeader({
   const { bookmarks } = useBookmarks()
   const { completed } = useProgress()
 
-  const totalTopics = getOrderedModules().reduce((sum, m) => sum + m.topics.length, 0)
+  const totalTopics = getAllSubjectModules().reduce((sum, m) => sum + m.topics.length, 0)
   const pct = totalTopics > 0 ? Math.round((completed.size / totalTopics) * 100) : 0
 
   return (
     <header className="fixed top-0 left-0 right-0 h-[var(--header-height)] bg-[var(--color-header-bg)] backdrop-blur-md border-b border-[var(--color-border)] z-40">
-      <div className="h-full px-4 lg:px-6 flex items-center justify-between gap-3">
+      <div className="h-full px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-3">
         {/* Left: Drawer Toggle + Brand */}
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             onClick={onOpenMenu}
-            className="lg:hidden p-2 -ml-1 rounded-lg hover:bg-[var(--color-bg-hover)] text-[var(--color-fg-muted)] transition-colors"
+            className="lg:hidden p-2 -ml-1 rounded-lg hover:bg-[var(--color-bg-hover)] text-[var(--color-fg-muted)] transition-colors flex-shrink-0"
             aria-label="Open curriculum navigation"
           >
             <Menu size={20} />
@@ -40,16 +40,16 @@ export function MobileHeader({
 
           <Link
             to="/"
-            className="flex items-center gap-2.5 text-[var(--color-fg)] hover:opacity-90 transition-opacity"
-            aria-label="ComposeHub Home"
+            className="flex items-center gap-2 text-[var(--color-fg)] hover:opacity-90 transition-opacity min-w-0"
+            aria-label="DroidHub Home"
           >
-            <span className="w-8 h-8 rounded-lg bg-[var(--color-accent)] text-[var(--color-accent-fg)] flex items-center justify-center shadow-sm">
-              <Layers size={17} strokeWidth={2.3} />
+            <span className="w-8 h-8 rounded-lg bg-[var(--color-accent)] text-[var(--color-accent-fg)] flex items-center justify-center shadow-sm flex-shrink-0">
+              <Cpu size={17} strokeWidth={2.3} />
             </span>
-            <span className="flex items-center gap-2">
-              <span className="font-bold text-base tracking-tight">ComposeHub</span>
-              <span className="hidden sm:inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-full bg-[var(--color-accent-light)] text-[var(--color-accent)] border border-[var(--color-accent-ring)]">
-                Tutorial
+            <span className="flex items-center gap-2 min-w-0">
+              <span className="font-bold text-base tracking-tight truncate">DroidHub</span>
+              <span className="hidden xl:inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-full bg-[var(--color-accent-light)] text-[var(--color-accent)] border border-[var(--color-accent-ring)] flex-shrink-0">
+                Android Hub
               </span>
             </span>
           </Link>
@@ -58,21 +58,21 @@ export function MobileHeader({
         {/* Center: Search Trigger */}
         <button
           onClick={onOpenSearch}
-          className="hidden sm:flex items-center justify-between gap-4 w-full max-w-xs md:max-w-sm px-3 py-1.5 rounded-lg bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border)] text-sm text-[var(--color-fg-muted)] transition-colors"
+          className="hidden sm:flex items-center justify-between gap-3 flex-1 max-w-[260px] md:max-w-xs lg:max-w-sm px-3 py-1.5 rounded-lg bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border)] text-sm text-[var(--color-fg-muted)] transition-colors min-w-0"
           aria-label="Search tutorial topics"
         >
           <span className="flex items-center gap-2 truncate">
             <Search size={14} className="text-[var(--color-fg-subtle)] flex-shrink-0" />
             <span className="truncate">Search lessons &amp; tags…</span>
           </span>
-          <kbd className="hidden md:inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[11px] font-mono rounded bg-[var(--color-bg-elevated)] border border-[var(--color-border)] text-[var(--color-fg-subtle)]">
+          <kbd className="hidden md:inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[11px] font-mono rounded bg-[var(--color-bg-elevated)] border border-[var(--color-border)] text-[var(--color-fg-subtle)] flex-shrink-0">
             ⌘K
           </kbd>
         </button>
 
         {/* Right: Quick Links + Theme + Mobile Search/ToC */}
-        <div className="flex items-center gap-1.5">
-          <nav className="hidden lg:flex items-center gap-1 mr-2" aria-label="Primary sections">
+        <div className="flex items-center gap-1.5 flex-shrink-0">
+          <nav className="hidden lg:flex items-center gap-1 mr-1" aria-label="Primary sections">
             <NavLink
               to="/"
               end
@@ -84,7 +84,7 @@ export function MobileHeader({
                 }`
               }
             >
-              Curriculum
+              Subjects
             </NavLink>
             <NavLink
               to="/bookmarks"

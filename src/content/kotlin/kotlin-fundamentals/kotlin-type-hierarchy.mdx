@@ -1,0 +1,162 @@
+export const meta = {
+  slug: 'kotlin-type-hierarchy',
+  title: 'Type Hierarchy: Any, Unit, Nothing & Smart Casts',
+  module: 'kotlin-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 8,
+  tags: ['any', 'unit', 'nothing', 'smart-cast', 'type-system', 'k2'],
+  prerequisites: ['kotlin-basics-variables', 'kotlin-control-flow'],
+  related: ['null-safety-operators', 'generics-variance-projections'],
+  interviewCount: 9,
+  order: 3,
+}
+
+# Type Hierarchy: `Any`, `Unit`, `Nothing` & Smart Casts
+
+## Concept
+Kotlin's type system forms a complete lattice with **`Any?` at the top** and **`Nothing` at the bottom**. Understanding `Any`, `Unit`, and `Nothing` unlocks how smart casts, Elvis early returns (`?: return`), and generic empty collections (`emptyList()`) actually compile.
+
+<Callout type="memory" title="Memory Hook: Top, Singleton, Bottom">
+- **`Any`** = **Every non-null object** (Java `Object`).
+- **`Unit`** = **1 instance** ("finished, nothing useful to return" — replaces `void`).
+- **`Nothing`** = **0 instances** ("never returns normally" — subtype of everything!).
+</Callout>
+
+## Why
+In Java, `void` isn't a real type—so `Function<String, void>` doesn't compile and forces awkward `Void` workarounds returning `null`. Java also can't express that a helper function like `fail()` never returns, forcing dummy `return null;` lines after throwing. Kotlin solves both cleanly with `Unit` and `Nothing`.
+
+## How it works
+1. **`Any` & `Any?`**: `Any` declares `equals()`, `hashCode()`, and `toString()`. Every non-nullable type (even `Int`) extends `Any`, and `Any` is a subtype of `Any?`—making `Any?` the true root of all types.
+2. **`Unit`**: A singleton `object` (`public static final Unit INSTANCE`). Regular functions returning `Unit` compile to JVM `void`, while generic lambdas `() -> Unit` return `Unit.INSTANCE` seamlessly.
+3. **`Nothing` & `Nothing?`**: `Nothing` has a private constructor—no instance can ever exist! Because `Nothing` is a subtype of **every** type (`String`, `Int`, `User`), expressions of type `Nothing` (`throw`, `TODO()`, `return`) can sit on the right side of `?:` or inside any branch without breaking type inference. `null` alone has type `Nothing?`!
+4. **Smart Casts & K2 Upgrades**: Once you check `is String` or `!= null`, the compiler tracks dataflow and casts automatically. Since **Kotlin 2.0 (K2 compiler)**, smart casts also work across local variables captured in inline lambdas (`run { ... }`), chained boolean checks, and `||`/`&&` expressions!
+
+<KotlinDiagram
+  type="type-hierarchy"
+  caption="Click Any / Unit / Nothing to inspect JVM representation and real code examples."
+/>
+
+## Code example
+```kotlin
+// 1. Nothing enables type-safe early exit and never-returning helpers
+fun fail(reason: String): Nothing {
+    throw IllegalStateException(reason)
+}
+
+fun buildCheckoutPayload(userId: String?): String {
+    // `fail()` returns Nothing -> subtype of String -> compiler infers `id: String`!
+    val id: String = userId ?: fail("User must be signed in")
+    return "checkout:$id"
+}
+
+// 2. Notice how emptyList() works for ANY type!
+// Standard library: fun <T> emptyList(): List<T> uses EmptyList : List<Nothing>
+val emptyStrings: List<String> = emptyList()
+val emptyUsers: List<Int> = emptyList()
+
+// 3. Smart casts & Safe cast (as?)
+fun describeEvent(event: Any) {
+    // Unsafe cast `as String` throws ClassCastException!
+    // Safe cast `as? String` returns null if wrong type:
+    val text = event as? String ?: return
+    // `text` is smart-cast to non-null String here
+    println(text.uppercase())
+}
+
+// 4. When smart cast FAILS vs SUCCEEDS
+class CartHolder {
+    var openProp: String? = "Lenskart"
+
+    fun check() {
+        // ❌ Smart cast impossible on mutable `var` property (another thread could change it)
+        // if (openProp != null) println(openProp.length)
+
+        // ✅ Capture in local val first:
+        val snapshot = openProp
+        if (snapshot != null) {
+            println(snapshot.length)
+        }
+    }
+}
+```
+
+## Lenskart-inspired scenario
+In a deep-link parser (`lenskart://frame/42`), `val frameId = uri.getQueryParameter("id")?.toLongOrNull() ?: return Result.Invalid`. Because `return` evaluates to `Nothing`, Kotlin infers `frameId` as non-null `Long` on every line below—avoiding nested `if (frameId != null)` pyramids and impossible states.
+
+<Callout type="interview" title="30-Second Interview Answer: Unit vs Nothing">
+"`Unit` corresponds to Java's `void`—a function returns normally with no meaningful value, and `Unit` is a singleton object so it works cleanly in generic function types like `() -> Unit`. `Nothing` is the bottom type with zero instances—it means a function never completes normally (throws an exception or loops forever). Because `Nothing` is a subtype of every type, expressions like `throw` or `return` can be used on the right side of the Elvis operator (`val x = y ?: throw ...`)."
+</Callout>
+
+## Common mistakes
+- **Using unsafe `as` instead of safe `as?`**: `val user = obj as User` crashes with `ClassCastException` on unexpected types. Prefer `val user = obj as? User ?: return`.
+- **Expecting smart casts on `var` class properties or `open val`**: Another thread or a subclass custom getter could mutate the value between check and use, so the compiler forbids smart casting. Capture into a local `val`!
+- **Returning `Nothing?` unintentionally**: `val empty = null` has inferred type `Nothing?`, which is useless if you later want to assign a `String` (`var x = null` gives `Nothing?`—always write `var x: String? = null`).
+
+## Performance & bytecode
+- Smart casts produce a single `INSTANCEOF` + `CHECKCAST` check in JVM bytecode, identical to manual casting in Java but checked by the compiler.
+- Functions returning `Unit` compile directly to `void` on the JVM unless implementing a generic interface (`Function0<Unit>`), where `Unit.INSTANCE` is returned with zero allocation.
+
+## Interview Q&A
+
+### Basic
+**Q: What is the difference between `Any`, `Unit`, and `Nothing`?**
+A: `Any` is the root of all non-null classes (like Java `Object`). `Unit` is the return type of functions that finish normally without a value (like `void`, singleton object). `Nothing` is the bottom type with no instances, representing functions that never return normally (e.g., always throw).
+
+**Q: What is the difference between `as` and `as?`?**
+A: `as` is an unsafe cast that throws `ClassCastException` if the cast fails. `as?` is a safe cast that returns `null` instead of throwing.
+
+### Intermediate
+**Q: Why is `Nothing` useful in generic collections like `emptyList()`?**
+A: Kotlin's internal `EmptyList` implements `List<Nothing>`. Because `List<out T>` is covariant and `Nothing` is a subtype of every type `T`, a single `EmptyList` singleton instance can be safely cast to `List<String>`, `List<Product>`, or any other `List<T>` with zero allocation!
+
+**Q: Why won't Kotlin smart-cast a `var` property of a class after `if (prop != null)`?**
+A: Because another thread (or a function call inside the `if`) could mutate `prop` back to `null` between the check and the usage. Local `val` variables (and private `val`s without custom getters) are safe to smart-cast.
+
+### Advanced
+**Q: What happens if you declare `val x = null` without an explicit type?**
+A: Kotlin infers `x` as `Nothing?`—the only value `Nothing?` can hold is `null`. If it's a `var x = null`, you can never assign a `String` or `Int` to it later.
+
+**Q: How did the Kotlin 2.0 K2 compiler improve smart casts?**
+A: K2 tracks dataflow through local variables captured inside inline lambdas (e.g. checking type in a `when` or `let` and preserving smart cast outside), boolean variables holding type checks (`val isStr = x is String; if (isStr) x.length`), and `||` type checks.
+
+## Deep dive: The Type Lattice
+```
+           Any?          <- Root of ALL types (nullable + non-null)
+          /    \
+        Any    ...       <- Root of non-null types (Object)
+       /   \
+    String  Unit  Int
+      |      |     |
+   String?  Unit? Int?
+       \     |    /
+        Nothing?         <- Type of literal `null`
+           |
+        Nothing          <- Bottom of ALL types (0 instances)
+```
+
+## Quick revision
+- `Any?` = top type; `Any` = non-null root (`Object`)
+- `Unit` = 1 instance (`void` equivalent, usable as generic type arg)
+- `Nothing` = 0 instances, bottom type (never returns normally: `throw`, `TODO()`, `return`)
+- `EmptyList : List<Nothing>` lets one singleton serve as every empty `List<T>`
+- Smart casts fail on mutable properties (`var`) and custom getters (`open val`)
+
+## Try It Yourself
+Write a generic helper `inline fun <reified T> Any?.safeAsOrThrow(msg: String): T` (or a non-inline `parseOrFail` using `as?` and a helper returning `Nothing`) so that calling `val count: Int = input.safeAsOrFail("Expected Int")` compiles cleanly without explicit casting.
+
+<QuickCheck
+  question="Why does `val id: String = nullableId ?: throw IllegalStateException()` compile to type String?"
+  options={[
+    "throw returns Unit which implicitly converts to String",
+    "throw has type Nothing, and Nothing is a subtype of String (and every other type)",
+    "The compiler removes the Elvis operator at runtime",
+    "IllegalStateException extends String"
+  ]}
+  correctIndex={1}
+  explanation="In Kotlin, `throw` is an expression of type `Nothing`. Because `Nothing` is a subtype of every type (including `String`), the common supertype of `String` and `Nothing` is `String`."
+/>
+
+## References
+- [Type checks and casts](https://kotlinlang.org/docs/typecasts.html)
+- [Nothing, Unit & exceptions](https://kotlinlang.org/docs/exceptions.html#the-nothing-type)
+- [K2 smart cast improvements](https://kotlinlang.org/docs/whatsnew20.html#smart-cast-improvements)

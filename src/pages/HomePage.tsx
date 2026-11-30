@@ -1,121 +1,190 @@
 import { Link } from 'react-router-dom'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
-  BookOpen,
-  Clock,
-  CheckCircle2,
   ArrowRight,
-  ChevronDown,
-  Bookmark,
+  BookOpen,
+  CheckCircle2,
+  Clock,
+  Code2,
+  Compass,
+  Cpu,
+  Database,
+  GitBranch,
   Layers,
-  ChevronsUpDown,
+  Lock,
+  Network,
+  Radio,
+  ShieldCheck,
+  Sparkles,
+  Workflow,
+  Box,
 } from 'lucide-react'
 import {
-  formatTitle,
-  getModuleLabel,
-  getModuleOrder,
-  getDifficultyColor,
-  getDifficultyLabel,
-} from '../utils/content'
-import { getOrderedModules } from '../utils/modules'
+  ACTIVE_SUBJECTS,
+  COMING_SOON_SUBJECTS,
+  type ActiveSubjectSlug,
+  type RoadmapCategory,
+  type SubjectInfo,
+} from '../utils/subjects'
+import { getAllSubjectModules, getModulesBySubject } from '../utils/modules'
+import { formatTitle } from '../utils/content'
 import { useProgress } from '../contexts/ProgressContext'
-import { useBookmarks } from '../contexts/BookmarkContext'
+
+const CATEGORY_FILTERS: Array<{ id: 'all' | RoadmapCategory; label: string }> = [
+  { id: 'all', label: 'All Topics' },
+  { id: 'language-concurrency', label: 'Concurrency' },
+  { id: 'di-architecture', label: 'DI & Architecture' },
+  { id: 'jetpack-data', label: 'Jetpack & Data' },
+  { id: 'networking', label: 'Networking' },
+]
+
+function SubjectIcon({ slug }: { slug: string }) {
+  switch (slug) {
+    case 'kotlin':
+      return <Code2 size={20} />
+    case 'jetpack-compose':
+      return <Layers size={20} />
+    case 'coroutines-internals':
+      return <Workflow size={18} />
+    case 'flow-api':
+      return <Radio size={18} />
+    case 'threadpool':
+      return <Cpu size={18} />
+    case 'dagger':
+    case 'hilt':
+      return <GitBranch size={18} />
+    case 'mvvm-architecture':
+    case 'mvvm-clean-architecture':
+      return <Compass size={18} />
+    case 'android-jetpack-components':
+      return <Box size={18} />
+    case 'viewmodel-internals':
+    case 'build-your-own-livedata':
+      return <Sparkles size={18} />
+    case 'room-database':
+      return <Database size={18} />
+    case 'networking-multipart-oauth':
+      return <ShieldCheck size={18} />
+    case 'retrofit-okhttp-internals':
+      return <Network size={18} />
+    default:
+      return <BookOpen size={18} />
+  }
+}
 
 export default function HomePage() {
-  const modules = useMemo(() => getOrderedModules(), [])
   const { completed } = useProgress()
-  const { isBookmarked } = useBookmarks()
-  const [difficultyFilter, setDifficultyFilter] = useState<'all' | 'beginner' | 'intermediate' | 'advanced'>('all')
+  const [categoryFilter, setCategoryFilter] = useState<'all' | RoadmapCategory>('all')
 
-  const [expandedModules, setExpandedModules] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('composehub:home-expanded')
-      return saved ? JSON.parse(saved) : getModuleOrder().slice(0, 3)
-    } catch {
-      return getModuleOrder().slice(0, 3)
+  const allModules = useMemo(() => getAllSubjectModules(), [])
+
+  const subjectStats = useMemo(() => {
+    const map = new Map<
+      ActiveSubjectSlug,
+      {
+        modulesCount: number
+        topicsCount: number
+        totalMinutes: number
+        completedCount: number
+        percent: number
+        nextSlug: string
+        nextTitle: string
+      }
+    >()
+
+    for (const subj of ACTIVE_SUBJECTS) {
+      const slug = subj.slug as ActiveSubjectSlug
+      const mods = getModulesBySubject(slug)
+      const topics = mods.flatMap((m) => m.topics)
+      const completedCount = topics.filter((t) => completed.has(t.slug)).length
+      const nextTopic = topics.find((t) => !completed.has(t.slug)) ?? topics[0]
+      const totalMinutes = topics.reduce((sum, t) => sum + t.estimatedMinutes, 0)
+      map.set(slug, {
+        modulesCount: mods.length,
+        topicsCount: topics.length,
+        totalMinutes,
+        completedCount,
+        percent: topics.length > 0 ? Math.round((completedCount / topics.length) * 100) : 0,
+        nextSlug: nextTopic?.slug ?? subj.startSlug ?? '',
+        nextTitle: nextTopic ? formatTitle(nextTopic.title) : subj.title,
+      })
     }
-  })
+    return map
+  }, [completed])
 
-  useEffect(() => {
-    localStorage.setItem('composehub:home-expanded', JSON.stringify(expandedModules))
-  }, [expandedModules])
-
-  const totalTopics = useMemo(
-    () => modules.reduce((sum, m) => sum + m.topics.length, 0),
-    [modules]
+  const totalLiveTopics = useMemo(
+    () => allModules.reduce((sum, m) => sum + m.topics.length, 0),
+    [allModules]
   )
-  const totalMinutes = useMemo(
-    () => modules.reduce((sum, m) => sum + m.topics.reduce((s, t) => s + t.estimatedMinutes, 0), 0),
-    [modules]
+  const totalLiveMinutes = useMemo(
+    () => allModules.reduce((sum, m) => sum + m.topics.reduce((s, t) => s + t.estimatedMinutes, 0), 0),
+    [allModules]
   )
-  const nextTopic = useMemo(() => {
-    for (const mod of modules) {
-      const pending = mod.topics.find((t) => !completed.has(t.slug))
-      if (pending) return pending
-    }
-    return modules[0]?.topics[0] ?? null
-  }, [modules, completed])
+  const totalCompleted = useMemo(
+    () =>
+      allModules.reduce(
+        (sum, m) => sum + m.topics.filter((t) => completed.has(t.slug)).length,
+        0
+      ),
+    [allModules, completed]
+  )
 
-  const toggleModule = (slug: string) => {
-    setExpandedModules((prev) =>
-      prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug]
-    )
-  }
-
-  const allExpanded = expandedModules.length === modules.length
-  const toggleAllModules = () => {
-    setExpandedModules(allExpanded ? [] : modules.map((m) => m.slug))
-  }
+  const filteredUpcoming = useMemo(() => {
+    if (categoryFilter === 'all') return COMING_SOON_SUBJECTS
+    return COMING_SOON_SUBJECTS.filter((s) => s.category === categoryFilter)
+  }, [categoryFilter])
 
   return (
-    <div className="max-w-[960px] mx-auto px-4 sm:px-6 lg:px-10 py-8 lg:py-10">
-      {/* Tutorial Hero Card */}
+    <div className="max-w-[1080px] mx-auto px-4 sm:px-6 lg:px-10 py-8 lg:py-10">
+      {/* Platform Hero */}
       <header className="relative overflow-hidden rounded-2xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)] p-6 sm:p-8 lg:p-10 mb-10 shadow-[var(--shadow-sm)]">
         <div
           className="absolute inset-0 tutorial-grid-bg opacity-40 pointer-events-none"
           aria-hidden="true"
         />
         <div
-          className="absolute -top-24 -right-24 w-72 h-72 rounded-full bg-[var(--color-accent)] opacity-[0.07] blur-3xl pointer-events-none"
+          className="absolute -top-24 -right-24 w-72 h-72 rounded-full bg-[var(--color-accent)] opacity-[0.08] blur-3xl pointer-events-none"
           aria-hidden="true"
         />
 
         <div className="relative">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--color-accent-light)] border border-[var(--color-accent-ring)] text-[var(--color-accent)] text-xs font-semibold mb-5">
-            <Layers size={13} />
-            <span>Jetpack Compose Curriculum · Beginner to Senior</span>
+            <Sparkles size={13} />
+            <span>DroidHub · In-Depth Android &amp; Kotlin Interview Mastery</span>
           </div>
 
-          <h1 className="text-3xl sm:text-4xl lg:text-[2.6rem] font-extrabold text-[var(--color-fg)] tracking-tight leading-[1.15] mb-4">
-            Android Jetpack Compose
+          <h1 className="text-3xl sm:text-4xl lg:text-[2.65rem] font-extrabold text-[var(--color-fg)] tracking-tight leading-[1.14] mb-4">
+            Learn Android Internals. Explain Anything in Interviews.
           </h1>
 
           <p className="text-[var(--color-fg-muted)] text-base sm:text-[17px] leading-relaxed max-w-2xl mb-7">
-            Learn Compose step-by-step—from core UI elements, layouts, and state hoisting to
-            runtime internals, architecture, and Android interview prep with practical Lenskart app
-            examples.
+            A structured multi-subject engineering hub built so every concept is easy to understand,
+            easy to remember with mental hooks, and crisp enough to explain clearly under interview
+            pressure.
           </p>
 
-          {/* Primary Action + Stats */}
           <div className="flex flex-wrap items-center gap-3 mb-7">
-            {nextTopic && (
-              <Link
-                to={`/topics/${nextTopic.slug}`}
-                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-sm font-semibold rounded-xl hover:bg-[var(--color-accent-hover)] transition-colors shadow-sm"
-              >
-                <span>
-                  {completed.size > 0
-                    ? `Continue: ${formatTitle(nextTopic.title)}`
-                    : 'Start with Compose Basics'}
-                </span>
-                <ArrowRight size={16} />
-              </Link>
-            )}
             <Link
-              to="/progress"
-              className="inline-flex items-center gap-2 px-4 py-2.5 bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border)] text-[var(--color-fg)] text-sm font-medium rounded-xl transition-colors"
+              to="/subjects/kotlin"
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-sm font-semibold rounded-xl hover:bg-[var(--color-accent-hover)] transition-colors shadow-sm"
             >
-              <span>View Progress</span>
+              <Code2 size={16} />
+              <span>Explore Kotlin Track</span>
+              <ArrowRight size={16} />
+            </Link>
+            <Link
+              to="/subjects/jetpack-compose"
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border)] text-[var(--color-fg)] text-sm font-semibold rounded-xl transition-colors"
+            >
+              <Layers size={16} className="text-[var(--color-accent)]" />
+              <span>Explore Jetpack Compose</span>
+            </Link>
+            <Link
+              to="/subjects/coroutines-internals"
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border)] text-[var(--color-fg)] text-sm font-semibold rounded-xl transition-colors"
+            >
+              <Workflow size={16} className="text-[var(--color-accent)]" />
+              <span>Coroutines &amp; Internal</span>
             </Link>
           </div>
 
@@ -125,7 +194,7 @@ export default function HomePage() {
                 <BookOpen size={15} />
               </span>
               <span className="text-xs sm:text-sm font-medium">
-                {totalTopics} topics across {modules.length} modules
+                {ACTIVE_SUBJECTS.length} active tracks · {totalLiveTopics} deep lessons
               </span>
             </div>
             <div className="flex items-center gap-2.5 text-[var(--color-fg-muted)]">
@@ -133,7 +202,7 @@ export default function HomePage() {
                 <Clock size={15} />
               </span>
               <span className="text-xs sm:text-sm font-medium">
-                {totalMinutes} min total reading time
+                {totalLiveMinutes} min curated reading &amp; audio
               </span>
             </div>
             <div className="flex items-center gap-2.5 text-[var(--color-fg-muted)]">
@@ -141,204 +210,235 @@ export default function HomePage() {
                 <CheckCircle2 size={15} />
               </span>
               <span className="text-xs sm:text-sm font-medium">
-                Track progress &amp; bookmark
+                {totalCompleted}/{totalLiveTopics} lessons completed · {COMING_SOON_SUBJECTS.length} upcoming
               </span>
             </div>
           </div>
         </div>
       </header>
 
-      {/* Curriculum Section Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
-        <div>
-          <h2 className="text-xl font-bold text-[var(--color-fg)] tracking-tight">
-            Tutorial Curriculum
-          </h2>
-          <p className="text-xs sm:text-sm text-[var(--color-fg-muted)] mt-0.5">
-            {modules.length} structured modules ordered from beginner fundamentals to senior architecture
-          </p>
+      {/* Active Subjects */}
+      <section className="mb-12" aria-labelledby="active-subjects-heading">
+        <div className="flex flex-wrap items-end justify-between gap-3 mb-5">
+          <div>
+            <h2
+              id="active-subjects-heading"
+              className="text-xl sm:text-2xl font-bold text-[var(--color-fg)] tracking-tight"
+            >
+              Active Learning Tracks
+            </h2>
+            <p className="text-xs sm:text-sm text-[var(--color-fg-muted)] mt-0.5">
+              Complete structured curricula with interactive diagrams, real-world scenarios, and interview Q&amp;As
+            </p>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center p-1 rounded-xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)] text-xs">
-            {(['all', 'beginner', 'intermediate', 'advanced'] as const).map((level) => (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {ACTIVE_SUBJECTS.map((subject) => {
+            const stats = subjectStats.get(subject.slug as ActiveSubjectSlug)
+            const hasStarted = (stats?.completedCount ?? 0) > 0
+
+            return (
+              <ActiveSubjectCard
+                key={subject.slug}
+                subject={subject}
+                modulesCount={stats?.modulesCount ?? 0}
+                topicsCount={stats?.topicsCount ?? 0}
+                totalMinutes={stats?.totalMinutes ?? 0}
+                completedCount={stats?.completedCount ?? 0}
+                percent={stats?.percent ?? 0}
+                nextSlug={stats?.nextSlug ?? subject.startSlug ?? ''}
+                nextTitle={stats?.nextTitle ?? ''}
+                hasStarted={hasStarted}
+              />
+            )
+          })}
+        </div>
+      </section>
+
+      {/* Upcoming Subjects Roadmap */}
+      <section aria-labelledby="roadmap-heading">
+        <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
+          <div>
+            <h2
+              id="roadmap-heading"
+              className="text-xl sm:text-2xl font-bold text-[var(--color-fg)] tracking-tight"
+            >
+              Upcoming Android &amp; Internals Tracks
+            </h2>
+            <p className="text-xs sm:text-sm text-[var(--color-fg-muted)] mt-0.5">
+              {COMING_SOON_SUBJECTS.length} specialized tracks on the roadmap—each following the same step-by-step interview mastery format
+            </p>
+          </div>
+
+          <div className="inline-flex flex-wrap items-center p-1 rounded-xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)] text-xs gap-0.5">
+            {CATEGORY_FILTERS.map((cat) => (
               <button
-                key={level}
+                key={cat.id}
                 type="button"
-                onClick={() => setDifficultyFilter(level)}
-                className={`px-2.5 py-1 rounded-lg font-medium capitalize transition-colors ${
-                  difficultyFilter === level
+                onClick={() => setCategoryFilter(cat.id)}
+                className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                  categoryFilter === cat.id
                     ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]'
                     : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
                 }`}
               >
-                {level}
+                {cat.label}
               </button>
             ))}
           </div>
+        </div>
 
-          <button
-            type="button"
-            onClick={toggleAllModules}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-bg-elevated)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-fg-muted)] hover:text-[var(--color-fg)] transition-colors flex-shrink-0"
-          >
-            <ChevronsUpDown size={14} />
-            <span>{allExpanded ? 'Collapse all' : 'Expand all'}</span>
-          </button>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {filteredUpcoming.map((subject) => (
+            <article
+              key={subject.slug}
+              className="flex flex-col justify-between rounded-2xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)] p-5 shadow-[var(--shadow-sm)] opacity-90 hover:opacity-100 hover:border-[var(--color-border-strong)] transition-all"
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-3.5">
+                  <span className="w-9 h-9 rounded-xl bg-[var(--color-bg-subtle)] border border-[var(--color-border)] text-[var(--color-accent)] flex items-center justify-center flex-shrink-0">
+                    <SubjectIcon slug={subject.slug} />
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border border-[var(--color-border)]">
+                    <Lock size={10} />
+                    <span>Coming Soon</span>
+                  </span>
+                </div>
+
+                <h3 className="text-base font-bold text-[var(--color-fg)] mb-1">
+                  {subject.title}
+                </h3>
+                <p className="text-xs font-medium text-[var(--color-accent)] mb-2">
+                  {subject.subtitle}
+                </p>
+                <p className="text-xs text-[var(--color-fg-muted)] leading-relaxed mb-4">
+                  {subject.description}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 pt-3 border-t border-[var(--color-border)]">
+                {subject.highlights.map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-2 py-0.5 rounded-md text-[11px] font-mono bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border border-[var(--color-border)]"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function ActiveSubjectCard({
+  subject,
+  modulesCount,
+  topicsCount,
+  totalMinutes,
+  completedCount,
+  percent,
+  nextSlug,
+  nextTitle,
+  hasStarted,
+}: {
+  subject: SubjectInfo
+  modulesCount: number
+  topicsCount: number
+  totalMinutes: number
+  completedCount: number
+  percent: number
+  nextSlug: string
+  nextTitle: string
+  hasStarted: boolean
+}) {
+  return (
+    <article className="flex flex-col justify-between rounded-2xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)] hover:border-[var(--color-accent)] p-6 shadow-[var(--shadow-sm)] transition-all">
+      <div>
+        <div className="flex items-start justify-between gap-2.5 mb-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-11 h-11 rounded-xl bg-[var(--color-accent-light)] border border-[var(--color-accent-ring)] text-[var(--color-accent)] flex items-center justify-center flex-shrink-0">
+              <SubjectIcon slug={subject.slug} />
+            </span>
+            <div className="min-w-0">
+              <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-[var(--color-accent)]">
+                {subject.accentLabel}
+              </span>
+              <h3 className="text-lg sm:text-xl font-extrabold text-[var(--color-fg)] tracking-tight leading-snug">
+                {subject.title}
+              </h3>
+            </div>
+          </div>
+
+          <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[var(--color-accent-light)] text-[var(--color-accent)] border border-[var(--color-accent-ring)] flex-shrink-0">
+            Ready
+          </span>
+        </div>
+
+        <p className="text-xs font-semibold text-[var(--color-fg)] mb-1.5">{subject.subtitle}</p>
+        <p className="text-sm text-[var(--color-fg-muted)] leading-relaxed mb-4">
+          {subject.description}
+        </p>
+
+        {/* Key Highlights */}
+        <div className="flex flex-wrap gap-1.5 mb-5">
+          {subject.highlights.map((chip) => (
+            <span
+              key={chip}
+              className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border border-[var(--color-border)]"
+            >
+              {chip}
+            </span>
+          ))}
         </div>
       </div>
 
-      {/* Modules */}
-      <nav className="space-y-3.5" aria-label="Learning modules">
-        {modules.map((module, index) => {
-          const visibleTopics =
-            difficultyFilter === 'all'
-              ? module.topics
-              : module.topics.filter((t) => t.difficulty === difficultyFilter)
-          if (visibleTopics.length === 0) return null
-          const isExpanded = difficultyFilter !== 'all' || expandedModules.includes(module.slug)
-          const moduleMinutes = visibleTopics.reduce((s, t) => s + t.estimatedMinutes, 0)
-          const moduleDone = visibleTopics.filter((t) => completed.has(t.slug)).length
-          const modulePct =
-            visibleTopics.length > 0 ? Math.round((moduleDone / visibleTopics.length) * 100) : 0
+      <div className="space-y-4 pt-4 border-t border-[var(--color-border)]">
+        {/* Stats + Progress Bar */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-xs text-[var(--color-fg-muted)]">
+            <span className="font-mono">
+              {modulesCount} modules · {topicsCount} lessons · {totalMinutes}m
+            </span>
+            <span className="font-mono font-semibold text-[var(--color-accent)]">
+              {completedCount}/{topicsCount} ({percent}%)
+            </span>
+          </div>
+          <div className="h-1.5 bg-[var(--color-bg-subtle)] rounded-full overflow-hidden">
+            <div
+              className="h-full bg-[var(--color-accent)] rounded-full transition-all duration-300"
+              style={{ width: `${percent}%` }}
+            />
+          </div>
+        </div>
 
-          return (
-            <section
-              key={module.slug}
-              className="bg-[var(--color-bg-elevated)] border border-[var(--color-border)] rounded-2xl overflow-hidden shadow-[var(--shadow-sm)] transition-colors hover:border-[var(--color-border-strong)]"
+        {/* Actions */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Link
+            to={subject.route || `/subjects/${subject.slug}`}
+            className="flex-1 min-w-[150px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] text-sm font-semibold transition-colors"
+          >
+            <span>Open Curriculum</span>
+            <ArrowRight size={15} />
+          </Link>
+
+          {nextSlug && (
+            <Link
+              to={`/topics/${nextSlug}`}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border)] text-xs font-semibold text-[var(--color-fg)] transition-colors max-w-full truncate"
+              title={nextTitle}
             >
-              <button
-                type="button"
-                onClick={() => toggleModule(module.slug)}
-                className="w-full px-5 py-4 flex items-center justify-between gap-4 hover:bg-[var(--color-bg-hover)]/60 transition-colors text-left"
-                aria-expanded={isExpanded}
-                aria-controls={`home-module-${module.slug}`}
-              >
-                <div className="flex items-center gap-3.5 flex-1 min-w-0">
-                  <span
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-mono font-bold flex-shrink-0 ${
-                      moduleDone === module.topics.length && module.topics.length > 0
-                        ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]'
-                        : 'bg-[var(--color-accent-light)] text-[var(--color-accent)] border border-[var(--color-accent-ring)]'
-                    }`}
-                  >
-                    {String(index + 1).padStart(2, '0')}
-                  </span>
-
-                  <div className="min-w-0 flex-1">
-                    <h3 className="font-semibold text-[15px] text-[var(--color-fg)] truncate">
-                      {getModuleLabel(module.slug)}
-                    </h3>
-                    <p className="text-xs text-[var(--color-fg-muted)] mt-0.5 truncate">
-                      {visibleTopics.length} {visibleTopics.length === 1 ? 'topic' : 'topics'} •{' '}
-                      {moduleMinutes} min
-                      {moduleDone > 0 && ` • ${moduleDone}/${visibleTopics.length} completed`}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-3 flex-shrink-0">
-                  <div className="hidden sm:flex items-center gap-2 w-24">
-                    <div className="flex-1 h-1.5 bg-[var(--color-bg-subtle)] rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-[var(--color-accent)] rounded-full transition-all duration-300"
-                        style={{ width: `${modulePct}%` }}
-                      />
-                    </div>
-                  </div>
-                  <ChevronDown
-                    size={17}
-                    className={`text-[var(--color-fg-subtle)] transition-transform duration-200 ${
-                      isExpanded ? 'rotate-180' : ''
-                    }`}
-                  />
-                </div>
-              </button>
-
-              {isExpanded && (
-                <div
-                  id={`home-module-${module.slug}`}
-                  role="region"
-                  aria-label={`${getModuleLabel(module.slug)} topics`}
-                  className="border-t border-[var(--color-border)] bg-[var(--color-bg-subtle)]/35 p-2.5 sm:p-3 space-y-1"
-                >
-                  {visibleTopics.map((topic) => {
-                    const done = completed.has(topic.slug)
-                    const saved = isBookmarked(topic.slug)
-
-                    return (
-                      <Link
-                        key={topic.slug}
-                        to={`/topics/${topic.slug}`}
-                        className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition-all duration-150 group hover:bg-[var(--color-bg-elevated)] border border-transparent hover:border-[var(--color-border)]"
-                      >
-                        {done ? (
-                          <CheckCircle2
-                            size={17}
-                            className="text-[var(--color-accent)] flex-shrink-0"
-                          />
-                        ) : (
-                          <span className="w-[17px] h-[17px] rounded-full border-2 border-[var(--color-border-strong)] group-hover:border-[var(--color-accent)] transition-colors flex-shrink-0" />
-                        )}
-
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-sm font-medium text-[var(--color-fg)] group-hover:text-[var(--color-accent)] transition-colors truncate">
-                              {formatTitle(topic.title)}
-                            </span>
-                            <span
-                              className="flex-shrink-0 px-2 py-0.5 text-[11px] font-medium rounded-full"
-                              style={{
-                                backgroundColor: `${getDifficultyColor(topic.difficulty)}1f`,
-                                color: getDifficultyColor(topic.difficulty),
-                              }}
-                            >
-                              {getDifficultyLabel(topic.difficulty)}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2.5 text-xs text-[var(--color-fg-subtle)] flex-shrink-0">
-                          {saved && (
-                            <Bookmark
-                              size={13}
-                              className="text-[var(--color-accent)]"
-                              fill="currentColor"
-                            />
-                          )}
-                          <span className="font-mono">{topic.estimatedMinutes}m</span>
-                          <ArrowRight
-                            size={15}
-                            className="opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 group-hover:text-[var(--color-accent)] transition-all"
-                          />
-                        </div>
-                      </Link>
-                    )
-                  })}
-                </div>
-              )}
-            </section>
-          )
-        })}
-      </nav>
-
-      {/* Footer CTA */}
-      <div className="mt-10 p-7 sm:p-8 rounded-2xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)] text-center shadow-[var(--shadow-sm)]">
-        <h3 className="text-lg sm:text-xl font-bold text-[var(--color-fg)] mb-2">
-          Ready to start learning?
-        </h3>
-        <p className="text-sm text-[var(--color-fg-muted)] mb-6 max-w-xl mx-auto">
-          Pick a module above or jump straight to a topic. Your progress and bookmarks are saved
-          automatically.
-        </p>
-        <Link
-          to="/topics/compose-basics"
-          className="inline-flex items-center gap-2 px-5 py-2.5 bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-sm font-semibold rounded-xl hover:bg-[var(--color-accent-hover)] transition-colors"
-        >
-          Start with Compose Basics
-          <ArrowRight size={16} />
-        </Link>
+              <span className="truncate">
+                {hasStarted ? `Resume: ${nextTitle}` : 'First Lesson'}
+              </span>
+            </Link>
+          )}
+        </div>
       </div>
-    </div>
+    </article>
   )
 }

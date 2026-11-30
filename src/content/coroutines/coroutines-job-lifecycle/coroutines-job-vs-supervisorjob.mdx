@@ -1,0 +1,143 @@
+export const meta = {
+  slug: 'coroutines-job-vs-supervisorjob',
+  title: 'Job vs SupervisorJob: Failure Trees & Hierarchy Traps',
+  module: 'coroutines-job-lifecycle',
+  difficulty: 'intermediate',
+  estimatedMinutes: 9,
+  tags: ['job', 'supervisorjob', 'failure-propagation', 'hierarchy', 'viewModelScope', 'trap'],
+  prerequisites: ['coroutines-job-support-states', 'coroutines-structured-scopes'],
+  related: ['coroutines-exception-propagation', 'coroutines-android-lifecycle-scopes'],
+  interviewCount: 10,
+  order: 2,
+}
+
+# `Job` vs `SupervisorJob`: Failure Trees & Hierarchy Traps
+
+## Concept
+Every coroutine builds a parent-child `Job` tree. A normal **`Job`** enforces bidirectional failure propagation (child fails → cancels parent & all siblings), whereas a **`SupervisorJob`** reverses failure downward only (parent cancelled → cancels children; child fails → parent and siblings survive!). Mastering **where** `SupervisorJob` actually attaches prevents one of Kotlin's top interview traps!
+
+<Callout type="memory" title="Memory Hook: Never Pass Job() or SupervisorJob() into launch(...)!">
+`scope.launch(SupervisorJob()) { ... }` is **almost ALWAYS a bug**!
+Why? Because `launch(arg)` makes `arg` the **direct parent** of that single coroutine:
+1. You just **disconnected** `viewModelScope` / parent cancellation (memory leak!).
+2. Children launched inside `{ }` STILL get a plain `Job` child under that one coroutine, NOT `SupervisorJob`!
+Use **`supervisorScope { }`** inside a coroutine, or **`CoroutineScope(SupervisorJob() + Dispatchers.Main)`** at the scope root!
+</Callout>
+
+## Why
+If an app's long-lived `CoroutineScope` (like `viewModelScope` or an `ApplicationScope`) used a regular `Job()`, then a single uncaught exception in any button-click coroutine would permanently kill `viewModelScope`—making every future click in that screen silently do nothing (`isActive == false`)! `SupervisorJob()` keeps long-lived scopes alive across individual task failures.
+
+## How it works
+1. **Normal `Job` Hierarchy**:
+   - Parent cancelled → cancels all children.
+   - Any child fails with a non-`CancellationException` → cancels parent → cancels all sibling children!
+   - Note: `CancellationException` itself is special—cancelling Child A does NOT cancel Parent or Child B!
+2. **`SupervisorJob` Hierarchy**:
+   - Parent `SupervisorJob` cancelled → cancels all children (top-down still works!).
+   - Child A fails → notifies parent via `childCancelled(cause)` which **`SupervisorJobImpl` overrides to return `false`**! Thus parent & Child B remain **`Active`**!
+3. **Why `withContext(SupervisorJob())` Doesn't Work Either!**:
+   - `withContext(SupervisorJob())` replaces the coroutine's parent `Job` for its block—breaking parent cancellation AND still NOT acting as a supervisor for its children cleanly! Always use **`supervisorScope { }`** instead!
+
+## Code example
+```kotlin
+import kotlinx.coroutines.*
+
+// ❌ Classic Trap #1: Passing SupervisorJob() into launch()!
+fun badSupervisorUsage(viewModelScope: CoroutineScope) {
+    viewModelScope.launch(SupervisorJob()) {
+        // 1. Disconnected from viewModelScope -> leaks past onCleared()!
+        // 2. Child A and Child B have THIS launch's Job as parent (NOT SupervisorJob!)
+        launch { throw RuntimeException("A failed") } // STILL cancels B!
+        launch { delay(500); println("B will NOT run!") }
+    }
+}
+
+// ✅ Correct Pattern #1: Long-lived scope root uses SupervisorJob()
+class AppWorkManager {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    fun syncAnalytics() {
+        appScope.launch { /* failure here won't kill syncCart below! */ }
+    }
+    fun syncCart() {
+        appScope.launch { /* stays independent */ }
+    }
+    fun shutdown() { appScope.cancel() } // Cancels everything cleanly!
+}
+
+// ✅ Correct Pattern #2: Inside an existing coroutine, use `supervisorScope { }`
+suspend fun runIndependentJobs() = supervisorScope {
+    launch {
+        try {
+            error("Task 1 failed")
+        } catch (e: Exception) {
+            println("Handled Task 1 locally")
+        }
+    }
+    launch {
+        delay(200)
+        println("Task 2 survived and completed!")
+    }
+}
+```
+
+## Lenskart-inspired scenario
+Inside `LenskartApplication`, an app-wide `applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)` tracks background analytics flushes and wishlist syncs. Because the root uses `SupervisorJob()`, a temporary crash in an analytics upload coroutine never kills the wishlist sync coroutine—while `viewModelScope` internally uses `SupervisorJob() + Dispatchers.Main.immediate` for the exact same reason!
+
+<Callout type="interview" title="30-Second Interview Answer: The SupervisorJob() Argument Trap">
+"`SupervisorJob` overrides `childCancelled()` to return `false`, isolating child failures so siblings aren't cancelled. However, passing `SupervisorJob()` directly into `launch(SupervisorJob())` or `withContext(SupervisorJob())` is a classic bug: it makes that `SupervisorJob` the **parent** of that single coroutine (detaching it from `viewModelScope` cancellation), while any children launched *inside* the block still use that coroutine's normal `Job` and cancel each other anyway. Use `SupervisorJob()` only when creating a root `CoroutineScope`, and `supervisorScope { }` inside existing coroutines."
+</Callout>
+
+## Common mistakes
+- **Passing `SupervisorJob()` to `launch(...)` or `async(...)` or `withContext(...)`**: Breaks structured concurrency parent linkage and fails to supervise grandchildren.
+- **Passing `SupervisorJob(parentJob)` and forgetting it still needs explicit `.complete()` or `.cancel()` if attached manually**: Creating `SupervisorJob(coroutineContext.job)` inside `launch` leaks a manual `CompletableJob` that never completes! Stick to `supervisorScope { }`.
+- **Cancelling `scope.cancel()` and expecting future `scope.launch` calls to run**: Once a `Job` or `SupervisorJob` reaches `Cancelled`, **it is permanently dead**—any new `launch` on that scope is ignored immediately! Use **`scope.coroutineContext.cancelChildren()`** if you want to cancel current tasks while reusing the scope later!
+
+## Performance & bytecode
+- `SupervisorJobImpl` is a tiny subclass of `JobImpl` whose entire difference in `kotlinx.coroutines` is literally overriding one method: `override fun childCancelled(cause: Throwable): Boolean = false`!
+
+## Interview Q&A
+
+### Basic
+**Q: What happens when you call `scope.cancel()` vs `scope.coroutineContext.cancelChildren()`?**
+A: `scope.cancel()` permanently cancels the scope's root `Job`—any future `scope.launch` calls will do nothing. `cancelChildren()` cancels all running child coroutines while leaving the scope `Active` for future launches.
+
+### Intermediate
+**Q: Why does `viewModelScope` use `SupervisorJob()` internally?**
+A: So that if one background operation launched in `viewModelScope` fails, it doesn't cancel `viewModelScope`'s root job and break unrelated coroutines or future user interactions on that screen.
+
+**Q: If Child A calls `cancel()` (`CancellationException`), does it cancel its parent `Job` or sibling Child B?**
+A: No! `JobSupport` treats `CancellationException` as a normal cancellation signal—only non-cancellation exceptions propagate upward to cancel a regular `Job` parent.
+
+### Advanced
+**Q: Explain the exact bug in `viewModelScope.launch(SupervisorJob()) { launch { fail() }; launch { ok() } }`.**
+A: `launch(SupervisorJob())` creates a coroutine whose parent is a brand-new root `SupervisorJob` (severing the connection to `viewModelScope`!). Worse, the coroutine created by the outer `launch` is itself a regular `StandaloneCoroutine` (`Job`), so when the inner `fail()` coroutine throws, it cancels the outer `launch` AND its sibling `ok()`!
+
+**Q: Under the hood, what is the only behavioral difference between `JobImpl` and `SupervisorJobImpl`?**
+A: `SupervisorJobImpl` overrides `childCancelled(cause: Throwable): Boolean` to return `false` instead of propagating child exceptions upward.
+
+## Quick revision
+- `Job`: child fails → cancels parent & siblings (`CancellationException` doesn't propagate upward)
+- `SupervisorJob`: child fails → `childCancelled()` returns `false` → siblings survive
+- NEVER pass `Job()` or `SupervisorJob()` directly to `launch(...)` / `withContext(...)`!
+- Use `CoroutineScope(SupervisorJob() + ...)` at root; use `supervisorScope { }` inside coroutines
+- `scope.cancel()` kills scope forever; `cancelChildren()` keeps scope reusable!
+
+## Try It Yourself
+Prove in a small test that calling `val scope = CoroutineScope(Job()); scope.cancel(); scope.launch { println("Never runs") }` prints nothing, whereas `scope.coroutineContext.cancelChildren(); scope.launch { println("Runs!") }` executes cleanly!
+
+<QuickCheck
+  question="You want to cancel all currently running searches in a `CoroutineScope` when the user clears the search box, while still launching new searches later on the same scope. What should you call?"
+  options={[
+    "searchScope.cancel()",
+    "searchScope.coroutineContext.cancelChildren()",
+    "searchScope.launch(SupervisorJob()) { }",
+    "searchScope.ensureActive()"
+  ]}
+  correctIndex={1}
+  explanation="Calling `searchScope.cancel()` permanently transitions the scope's root Job to Cancelled so future `launch` calls are ignored. `cancelChildren()` cancels active child tasks while keeping the parent scope `Active`."
+/>
+
+## References
+- [SupervisorJob API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-supervisor-job.html)
+- [Exception handling & supervision](https://kotlinlang.org/docs/exception-handling.html#supervision)

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { RotateCcw } from 'lucide-react'
 
-export type CalloutType = 'lenskart' | 'takeaway' | 'mistake' | 'tip' | 'exercise'
+export type CalloutType = 'lenskart' | 'takeaway' | 'mistake' | 'tip' | 'exercise' | 'memory' | 'interview'
 
 interface CalloutProps {
   type?: CalloutType
@@ -46,6 +46,18 @@ const config: Record<
     label: 'Try It Yourself',
     accentBorder: 'border-l-violet-500',
     labelColor: 'text-violet-600 dark:text-violet-400',
+    surface: 'bg-[var(--color-bg-elevated)]',
+  },
+  memory: {
+    label: 'Memory Hook',
+    accentBorder: 'border-l-emerald-500',
+    labelColor: 'text-emerald-600 dark:text-emerald-400',
+    surface: 'bg-[var(--color-bg-elevated)]',
+  },
+  interview: {
+    label: '30-Second Interview Answer',
+    accentBorder: 'border-l-[var(--color-accent)]',
+    labelColor: 'text-[var(--color-accent)]',
     surface: 'bg-[var(--color-bg-elevated)]',
   },
 }

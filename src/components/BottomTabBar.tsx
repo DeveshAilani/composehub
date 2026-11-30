@@ -16,7 +16,7 @@ export function BottomTabBar({ activeTab }: BottomTabBarProps) {
         : 'home')
 
   const tabs = [
-    { to: '/', label: 'Curriculum', icon: <Home size={19} />, key: 'home' as const },
+    { to: '/', label: 'Subjects', icon: <Home size={19} />, key: 'home' as const },
     { to: '/bookmarks', label: 'Bookmarks', icon: <Bookmark size={19} />, key: 'bookmarks' as const },
     { to: '/progress', label: 'Progress', icon: <BarChart3 size={19} />, key: 'progress' as const },
   ]

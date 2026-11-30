@@ -1,0 +1,149 @@
+export const meta = {
+  slug: 'inline-noinline-crossinline',
+  title: 'inline, noinline & crossinline Under the Hood',
+  module: 'kotlin-inline-bytecode',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['inline', 'noinline', 'crossinline', 'non-local-return', 'bytecode', 'performance'],
+  prerequisites: ['functions-lambdas-hof'],
+  related: ['reified-type-parameters', 'jvm-bytecode-decompilation'],
+  interviewCount: 10,
+  order: 1,
+}
+
+# `inline`, `noinline` & `crossinline` Under the Hood
+
+## Concept
+Higher-order functions normally compile lambdas into anonymous `Function0`/`Function1` objects allocated on the JVM heap. Marking a function **`inline`** tells the Kotlin compiler to **copy-paste the function's bytecode AND its lambda bodies directly into every call site**—eliminating object allocation, enabling `reified` types, and unlocking non-local returns.
+
+<Callout type="memory" title="Memory Hook: Inline = Copy-Paste, No/Cross = Two Opt-Outs">
+- **`inline`**: Paste function + lambda directly at callsite → zero lambda allocation + allows `return` from outer function!
+- **`noinline`**: *"Keep this lambda as a real object"* (so you can store it in a variable or pass it to a non-inline function).
+- **`crossinline`**: *"Still inline this lambda, but FORBID bare `return`"* (because it runs inside a `Runnable` / `Thread` / coroutine object!).
+</Callout>
+
+## Why
+If you run a logging, timing, or Compose/Collection utility (`filter`, `let`, `synchronized`) inside a 60fps `LazyColumn` scroll or tight loop, allocating a new `Function1` object on every iteration triggers unnecessary Garbage Collection. `inline` removes that overhead completely.
+
+## How it works
+1. **Normal Higher-Order Function**: Generates `Function0..N` class + allocates an instance if capturing outer variables + virtual `invoke()` call.
+2. **`inline fun`**:
+   - Stamps the function body and lambda body directly into the caller's JVM method.
+   - Enables **non-local returns**: typing `return` inside the lambda exits the **outer calling function**!
+3. **`noinline`**: In an `inline` function taking 2 lambdas, if you want to store `onError` in a field or pass it to another non-inline function, mark `noinline onError: () -> Unit`—you cannot do that with an inlined lambda because an inlined lambda has no object reference!
+4. **`crossinline`**: If an `inline` function executes a lambda inside a local object or another thread (`Runnable { action() }`, `Handler.post { action() }`), a bare `return` inside `action` cannot jump out of the caller's stack frame! Marking `crossinline action: () -> Unit` keeps the inlining optimization inside the `Runnable` while disallowing non-local `return`.
+
+<KotlinDiagram
+  type="inline-bytecode"
+  caption="Toggle between Normal Higher-Order Function vs inline fun to inspect the generated callsite code."
+/>
+
+## Code example
+```kotlin
+// 1. Standard inline function: zero lambda allocation + allows non-local return
+inline fun measureDuration(tag: String, block: () -> Unit) {
+    val start = System.nanoTime()
+    block()
+    println("$tag took ${(System.nanoTime() - start) / 1_000_000}ms")
+}
+
+fun processCheckout(isValid: Boolean) {
+    measureDuration("Checkout") {
+        if (!isValid) return // ✅ Non-local return: exits `processCheckout()` immediately!
+        println("Charging card...")
+    }
+    println("Done!") // Skipped if !isValid
+}
+
+// 2. noinline: needed when storing/passing a lambda as an object
+inline fun executeWithFallback(
+    primary: () -> Unit,
+    noinline fallback: () -> Unit // Kept as a Function0 object so we can pass/store it!
+) {
+    try {
+        primary()
+    } catch (_: Exception) {
+        scheduleRetry(fallback) // Non-inline function requires a real Function0 object
+    }
+}
+fun scheduleRetry(task: () -> Unit) { task() }
+
+// 3. crossinline: needed when calling lambda from nested object / Runnable / Coroutine
+inline fun runOnBackground(crossinline action: () -> Unit) {
+    Thread {
+        action() // Runs on a DIFFERENT thread/object -> non-local return impossible!
+    }.start()
+}
+
+fun caller() {
+    runOnBackground {
+        println("Running off main thread")
+        // return // ❌ COMPILE ERROR: 'return' is not allowed here due to crossinline!
+        return@runOnBackground // ✅ Labeled local return works fine!
+    }
+}
+```
+
+## Lenskart-inspired scenario
+In Android & Compose, `inline fun <T> traceSection(name: String, block: () -> T): T` wraps performance tracing around rendering code without adding object allocations per frame—while a helper `inline fun postDelayedSafe(ms: Long, crossinline action: () -> Unit)` must use `crossinline` because `Handler.postDelayed(Runnable { action() }, ms)` executes `action` later inside an anonymous `Runnable`.
+
+<Callout type="interview" title="30-Second Interview Answer: inline vs noinline vs crossinline">
+"Marking a higher-order function `inline` copies both the function bytecode and the lambda bytecode directly into each call site, eliminating `Function` object allocations and enabling `reified` generics and non-local `return`s. Use `noinline` on a specific lambda parameter when you must store it in a variable or pass it to a non-inline function (it stays a real object). Use `crossinline` when the lambda is invoked inside a nested execution context like a `Runnable` or another object, forbidding non-local `return`s while still avoiding an outer wrapper allocation."
+</Callout>
+
+## Common mistakes
+- **Inlining functions WITHOUT lambda parameters (and without `reified`)**: Android Studio warns `"Expected performance impact of inlining '...' can be insignificant"`—the JVM JIT/ART already inlines small regular methods automatically! Inlining regular large methods just bloats APK bytecode size.
+- **Inlining huge 80-line functions called in 200 places**: Causes severe **code bloat** (increased `.dex` size and worse CPU instruction-cache locality). Keep `inline` functions tiny!
+- **Forgetting non-local return surprises**: Writing `items.forEach { if (it == target) return }` silently exits your enclosing `loadScreen()` function because `forEach` is `inline`!
+- **Trying to call `private` class properties from a `public inline` function**: Fails to compile because the function's bytecode is pasted into external caller classes that can't access your `private` fields (must use `@PublishedApi internal` if truly needed).
+
+## Performance & bytecode
+- **Best win**: Small higher-order wrappers called inside loops or UI rendering (`let`, `apply`, `filter`, `synchronized`, `use`, `trace`).
+- **Trap**: `noinline` prevents inlining that parameter completely (so it still allocates a `Function` object if capturing variables).
+- **`@PublishedApi`**: Allows `internal` members to be accessed by `public inline` functions (the compiler emits a public synthetic accessor in bytecode while keeping Kotlin source visibility hidden).
+
+## Interview Q&A
+
+### Basic
+**Q: What does `inline` do to a Kotlin function?**
+A: Instead of invoking the function and allocating a lambda object at runtime, the compiler copies the function's bytecode and the passed lambda's bytecode directly into every call site.
+
+**Q: When should you NOT mark a function `inline`?**
+A: When the function has no lambda/reified parameters, or when the function body is large and called in many places (causing bytecode/APK bloat).
+
+### Intermediate
+**Q: What is a non-local return, and why does `inline` enable it?**
+A: A bare `return` inside a lambda that exits the *enclosing* function rather than just the lambda. It works only for inlined lambdas because the lambda's code is pasted directly inside the enclosing function's stack frame.
+
+**Q: Explain the difference between `noinline` and `crossinline`.**
+A: `noinline` completely disables inlining for a specific lambda parameter so it remains a real `Function` object (can be stored in a variable or passed to non-inline functions). `crossinline` still allows inlining into a nested context (like a `Runnable` or coroutine lambda) but forbids non-local `return`s.
+
+### Advanced
+**Q: Why can't a `public inline` function access `private` properties of its class?**
+A: Because the body of an `inline` function is pasted into external classes at compile time. Those external classes don't have JVM visibility to `private` fields—unless the property is marked `@PublishedApi internal`.
+
+## Quick revision
+- `inline` = pastes function + lambda at call site (zero `Function` allocation, allows `reified` + non-local `return`)
+- `noinline` = keep lambda as real `Function` object (to store/pass to non-inline APIs)
+- `crossinline` = still inline, but forbid non-local `return` (needed for nested `Runnable`/thread/object calls)
+- Only inline small HOFs or `reified` helpers; avoid inlining large functions
+- `@PublishedApi internal` exposes internal helpers safely to `public inline` functions
+
+## Try It Yourself
+Write an `inline fun <T> retryOnce(block: () -> T, noinline onFail: (Throwable) -> Unit): T?` and another `inline fun runDelayed(crossinline action: () -> Unit)` using `Thread`, verifying why `return` works inside `retryOnce` vs fails inside `runDelayed`.
+
+<QuickCheck
+  question="You write `inline fun postToUi(action: () -> Unit) { handler.post { action() } }`. Why does the compiler fail unless you add `crossinline`?"
+  options={[
+    "Handler.post only accepts suspend functions",
+    "Because `action()` is called inside a nested Runnable object where a non-local `return` from the outer function cannot work",
+    "Because inline functions cannot accept () -> Unit lambdas",
+    "You must use `noinline` instead; `crossinline` cannot be used with Handler"
+  ]}
+  correctIndex={1}
+  explanation="Because `handler.post { action() }` invokes `action` inside a separate Runnable execution context, a bare `return` inside `action` would fail to exit the caller's stack frame. `crossinline` forbids non-local returns so the compiler can inline safely."
+/>
+
+## References
+- [Inline functions official docs](https://kotlinlang.org/docs/inline-functions.html)
+- [Non-local returns & crossinline](https://kotlinlang.org/docs/inline-functions.html#non-local-returns)

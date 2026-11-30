@@ -1,8 +1,21 @@
 import { useState, useMemo, useEffect } from 'react'
 import { Link, useLocation, NavLink } from 'react-router-dom'
-import { ChevronDown, Search, CheckCircle2, Clock, X, PlayCircle, BookOpen } from 'lucide-react'
+import {
+  ChevronDown,
+  Search,
+  CheckCircle2,
+  Clock,
+  X,
+  PlayCircle,
+  BookOpen,
+  ArrowLeft,
+  Code2,
+  Layers,
+  Workflow,
+} from 'lucide-react'
 import type { Module, TopicMeta } from '../utils/content'
 import { formatTitle, getModuleLabel } from '../utils/content'
+import { ACTIVE_SUBJECTS, type ActiveSubjectSlug } from '../utils/subjects'
 import { useProgress } from '../contexts/ProgressContext'
 import { useLayout } from '../contexts/LayoutContext'
 import { DrawerOverlay } from './DrawerOverlay'
@@ -10,9 +23,27 @@ import { AuthorLink } from './AuthorLink'
 
 interface SidebarProps {
   modules: Module[]
+  activeSubject: ActiveSubjectSlug
+  hideOnDesktop?: boolean
 }
 
-export function Sidebar({ modules }: SidebarProps) {
+function getSidebarStorageKey(subject: ActiveSubjectSlug): string {
+  return subject === 'jetpack-compose'
+    ? 'composehub:sidebar-expanded'
+    : `droidhub:sidebar-expanded:${subject}`
+}
+
+function readSidebarExpanded(subject: ActiveSubjectSlug, modules: Module[]): string[] {
+  const fallback = modules.slice(0, 3).map((m) => m.slug)
+  try {
+    const saved = localStorage.getItem(getSidebarStorageKey(subject))
+    return saved ? JSON.parse(saved) : fallback
+  } catch {
+    return fallback
+  }
+}
+
+export function Sidebar({ modules, activeSubject, hideOnDesktop = false }: SidebarProps) {
   const location = useLocation()
   const currentSlug = location.pathname.startsWith('/topics/')
     ? location.pathname.replace('/topics/', '').replace(/\/$/, '')
@@ -22,14 +53,9 @@ export function Sidebar({ modules }: SidebarProps) {
   const { completed } = useProgress()
   const [filterText, setFilterText] = useState('')
 
-  const [expandedModules, setExpandedModules] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('composehub:sidebar-expanded')
-      return saved ? JSON.parse(saved) : modules.slice(0, 3).map((m) => m.slug)
-    } catch {
-      return modules.slice(0, 3).map((m) => m.slug)
-    }
-  })
+  const [expandedModules, setExpandedModules] = useState<string[]>(() =>
+    readSidebarExpanded(activeSubject, modules)
+  )
 
   // Auto-expand the module containing the active topic
   useEffect(() => {
@@ -43,8 +69,8 @@ export function Sidebar({ modules }: SidebarProps) {
   }, [currentSlug, modules])
 
   useEffect(() => {
-    localStorage.setItem('composehub:sidebar-expanded', JSON.stringify(expandedModules))
-  }, [expandedModules])
+    localStorage.setItem(getSidebarStorageKey(activeSubject), JSON.stringify(expandedModules))
+  }, [activeSubject, expandedModules])
 
   const toggleModule = (slug: string) => {
     setExpandedModules((prev) =>
@@ -62,7 +88,6 @@ export function Sidebar({ modules }: SidebarProps) {
   )
   const overallPercent = totalTopics > 0 ? Math.round((completedCount / totalTopics) * 100) : 0
 
-  // Find first incomplete topic for quick resume
   const nextUpTopic = useMemo<TopicMeta | null>(() => {
     for (const mod of modules) {
       const incomplete = mod.topics.find((t) => !completed.has(t.slug))
@@ -102,7 +127,7 @@ export function Sidebar({ modules }: SidebarProps) {
       <aside
         className={`fixed top-0 lg:top-[var(--header-height)] bottom-0 left-0 z-50 lg:z-30 w-[var(--sidebar-width)] bg-[var(--color-sidebar-bg)] border-r border-[var(--color-border)] flex flex-col transition-transform duration-200 ease-out ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-        }`}
+        } ${hideOnDesktop ? 'lg:hidden' : ''}`}
         role="navigation"
         aria-label="Tutorial curriculum"
       >
@@ -114,7 +139,7 @@ export function Sidebar({ modules }: SidebarProps) {
             className="flex items-center gap-2 font-bold text-base text-[var(--color-fg)]"
           >
             <BookOpen size={18} className="text-[var(--color-accent)]" />
-            <span>Curriculum</span>
+            <span>DroidHub</span>
           </Link>
           <button
             onClick={closeSidebar}
@@ -125,11 +150,55 @@ export function Sidebar({ modules }: SidebarProps) {
           </button>
         </div>
 
+        {/* Subject Switcher */}
+        <div className="p-3 border-b border-[var(--color-border)] space-y-2 bg-[var(--color-bg-subtle)]/35">
+          <div className="flex items-center justify-between">
+            <Link
+              to="/"
+              onClick={closeSidebar}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-fg-muted)] hover:text-[var(--color-accent)] transition-colors"
+            >
+              <ArrowLeft size={12} />
+              <span>All Subjects</span>
+            </Link>
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-fg-subtle)]">
+              Track
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5 p-1.5 rounded-xl bg-[var(--color-bg-subtle)] border border-[var(--color-border)]">
+            {ACTIVE_SUBJECTS.map((subj) => {
+              const isSelected = subj.slug === activeSubject
+              return (
+                <Link
+                  key={subj.slug}
+                  to={subj.route || `/subjects/${subj.slug}`}
+                  onClick={closeSidebar}
+                  className={`flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    isSelected
+                      ? 'bg-[var(--color-bg-elevated)] text-[var(--color-accent)] shadow-sm border border-[var(--color-border)]'
+                      : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)] hover:bg-[var(--color-bg-hover)]/60'
+                  }`}
+                >
+                  {subj.slug === 'kotlin' ? (
+                    <Code2 size={13} className="flex-shrink-0" />
+                  ) : subj.slug === 'coroutines-internals' ? (
+                    <Workflow size={13} className="flex-shrink-0" />
+                  ) : (
+                    <Layers size={13} className="flex-shrink-0" />
+                  )}
+                  <span>{subj.shortTitle}</span>
+                </Link>
+              )
+            })}
+          </div>
+        </div>
+
         {/* Progress Summary + Resume */}
         <div className="p-3.5 border-b border-[var(--color-border)] space-y-3">
           <div>
             <div className="flex items-center justify-between text-xs mb-1.5">
-              <span className="font-semibold text-[var(--color-fg)]">Course Progress</span>
+              <span className="font-semibold text-[var(--color-fg)]">Track Progress</span>
               <span className="font-mono text-[var(--color-accent)] font-medium">
                 {completedCount}/{totalTopics} ({overallPercent}%)
               </span>
@@ -149,9 +218,7 @@ export function Sidebar({ modules }: SidebarProps) {
               className="flex items-center gap-2.5 px-3 py-2 rounded-lg bg-[var(--color-accent-light)] border border-[var(--color-accent-ring)] text-xs font-medium text-[var(--color-accent)] hover:brightness-105 transition-all"
             >
               <PlayCircle size={15} className="flex-shrink-0" />
-              <span className="truncate">
-                Next: {formatTitle(nextUpTopic.title)}
-              </span>
+              <span className="truncate">Next: {formatTitle(nextUpTopic.title)}</span>
             </Link>
           )}
 
@@ -196,7 +263,8 @@ export function Sidebar({ modules }: SidebarProps) {
                   <span className="flex items-center gap-2 min-w-0">
                     <span
                       className={`w-5 h-5 rounded text-[11px] font-mono font-semibold flex items-center justify-center flex-shrink-0 ${
-                        hasActiveTopic || moduleCompleted === module.topics.length
+                        hasActiveTopic ||
+                        (moduleCompleted === module.topics.length && module.topics.length > 0)
                           ? 'bg-[var(--color-accent-light)] text-[var(--color-accent)]'
                           : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-subtle)]'
                       }`}
@@ -237,9 +305,7 @@ export function Sidebar({ modules }: SidebarProps) {
                           className={`group flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[13px] transition-colors ${
                             active
                               ? 'bg-[var(--color-accent-light)] text-[var(--color-accent)] font-medium'
-                              : done
-                                ? 'text-[var(--color-fg-muted)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-fg)]'
-                                : 'text-[var(--color-fg-muted)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-fg)]'
+                              : 'text-[var(--color-fg-muted)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-fg)]'
                           }`}
                           aria-current={active ? 'page' : undefined}
                         >

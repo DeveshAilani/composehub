@@ -1,0 +1,129 @@
+export const meta = {
+  slug: 'reflection-annotations-ksp',
+  title: 'Annotations, Kotlin Reflection (KClass) & KAPT vs KSP',
+  module: 'kotlin-reflection-codegen',
+  difficulty: 'advanced',
+  estimatedMinutes: 9,
+  tags: ['reflection', 'annotations', 'use-site-targets', 'ksp', 'kapt', 'codegen'],
+  prerequisites: ['reified-type-parameters', 'java-interop-annotations'],
+  related: ['jvm-bytecode-decompilation', 'data-enum-sealed'],
+  interviewCount: 8,
+  order: 1,
+}
+
+# Annotations, Kotlin Reflection (`KClass`) & KAPT vs KSP
+
+## Concept
+Metaprogramming in Kotlin happens at two stages: **compile-time code generation** via **KSP (Kotlin Symbol Processing)** and **runtime inspection** via **Kotlin Reflection (`kotlin-reflect`)**. Understanding annotation **use-site targets** (`@field:`, `@get:`, `@param:`) and why KSP replaced KAPT is essential for modern Android engineering.
+
+<Callout type="memory" title="Memory Hook: KAPT = Java Stubs (Slow), KSP = Native Kotlin AST (2x Faster)">
+- **KAPT (Legacy)**: Translates all Kotlin into fake Java stubs → runs Java annotation processor (`javac`) → slow builds + no Kotlin nullability info!
+- **KSP (Modern)**: Reads Kotlin symbols natively (including `suspend`, nullability `?`, and Multiplatform) → **up to 2x faster builds** (used by Room, Moshi, Hilt, Glide)!
+</Callout>
+
+## Why
+A single Kotlin constructor parameter `class User(@Inject val id: String)` actually compiles into THREE JVM elements: a constructor parameter, a backing field, AND a getter method! Without **use-site targets**, frameworks like Dagger/Hilt, Room, and Retrofit don't know which JVM element gets the annotation. And on mobile devices, runtime reflection (`kotlin-reflect`) adds ~2.5 MB APK bloat and startup latency—which is why Android shifted heavily to KSP compile-time codegen.
+
+## How it works
+1. **Annotation Use-Site Targets**:
+   - `@field:Inject` → attaches to backing field
+   - `@get:Rule` → attaches to getter method
+   - `@param:Json(name = "id")` → attaches to constructor parameter
+   - `@property:MyMarker` → Kotlin property metadata
+   - **Kotlin 2.2 `@all:`**: Applies an annotation across parameter, field, AND getter/setter consistently (solving classic Java record / Bean Validation gaps!).
+   - *Default rule* (without target): `param` → `property` → `field` (picks the first valid target!).
+2. **Kotlin Reflection (`KClass`, `KProperty`, `KFunction`)**:
+   - `Product::class` gives a `KClass<Product>`; `.java` gives `Class<Product>`.
+   - `::formatPrice` creates a function reference (`KFunction` / optimized lambda).
+   - Full member reflection (`kClass.memberProperties`) requires adding the `kotlin-reflect` library (~2.5 MB, slow cold-start!).
+3. **KAPT vs KSP**:
+   - **KAPT** compiles Kotlin → generates Java stubs → runs `javac` APT → compiles final bytecode (two passes, misses Kotlin-only metadata like `data class` or nullability without fragile `@Metadata` parsing).
+   - **KSP** plugs directly into the Kotlin compiler's symbol tree (K2 FIR/PSI), running up to **2x faster** and supporting **Kotlin Multiplatform (KMP)**!
+
+## Code example
+```kotlin
+import kotlin.reflect.KClass
+
+// 1. Defining a custom annotation
+@Target(AnnotationTarget.PROPERTY, AnnotationTarget.FIELD, AnnotationTarget.VALUE_PARAMETER)
+@Retention(AnnotationRetention.RUNTIME) // SOURCE (compile only), BINARY (bytecode), RUNTIME (reflection)
+annotation class TrackField(val key: String)
+
+// 2. Use-site targets remove ambiguity between param / field / getter!
+data class CheckoutForm(
+    @field:TrackField("user_email") // Goes on the JVM backing field
+    @param:TrackField("user_email") // Also visible on constructor param for Moshi/Jackson
+    val email: String
+)
+
+// 3. Lightweight built-in reflection (NO kotlin-reflect dependency needed!)
+fun inspectSimpleName(clazz: KClass<*>) {
+    println("Kotlin class: ${clazz.simpleName}, Java class: ${clazz.java.name}")
+}
+
+// 4. Function & property references (compiled efficiently!)
+fun isEven(n: Int) = n % 2 == 0
+val evens = listOf(1, 2, 3, 4).filter(::isEven)
+```
+
+## Lenskart-inspired scenario
+Migrating a multi-module Android app's **Room**, **Moshi**, and **Hilt** processors from `kapt(...)` to `ksp(...)` eliminates the expensive `kaptGenerateStubsKotlin` Gradle task across every module—cutting incremental and clean CI build times significantly while keeping generated DAOs and adapters 100% Kotlin-null-safe.
+
+<Callout type="interview" title="30-Second Interview Answer: KAPT vs KSP">
+"KAPT enabled Java annotation processors to run on Kotlin code by generating intermediate Java stub files first—which slowed down builds significantly and lost Kotlin-specific features like nullability and `suspend` signatures. **KSP (Kotlin Symbol Processing)** is Kotlin's native compiler plugin API: it inspects Kotlin syntax and types directly without Java stubs, runs up to 2x faster, preserves nullability metadata, and works across Kotlin Multiplatform targets like Room KMP."
+</Callout>
+
+## Common mistakes
+- **Forgetting `@Retention` on custom annotations**: Kotlin annotations default to `AnnotationRetention.RUNTIME`, which bloats bytecode if you only need compile-time checks (`AnnotationRetention.SOURCE` / `BINARY`).
+- **Pulling in `kotlin-reflect` just for `::class.simpleName` or `::func`**: Basic `KClass.simpleName`, `.java`, and `::function` references work in `kotlin-stdlib` with **zero `kotlin-reflect` dependency**!
+- **Annotating a constructor `val` expecting Dagger/Jackson to see the field without `@field:`**: By default `@MyAnno val x: Int` targets `param` first, then `property`, then `field`—often missing the JVM field!
+
+## Performance & bytecode
+- Adding `org.jetbrains.kotlin:kotlin-reflect` adds ~2.5 MB (pre-R8) and forces cold-start parsing of `@Metadata` Protobuf blobs on classes inspected at runtime. Avoid it in Android production apps—prefer **KSP** (compile-time generation) or `kotlinx.serialization` (compiler plugin, zero reflection!).
+
+## Interview Q&A
+
+### Basic
+**Q: What is the difference between `Product::class` and `Product::class.java`?**
+A: `Product::class` returns a Kotlin `KClass<Product>` (Kotlin reflection wrapper). `Product::class.java` returns the standard JVM `java.lang.Class<Product>`.
+
+**Q: Name the three `@Retention` levels in Kotlin.**
+A: `SOURCE` (discarded after compilation), `BINARY` (stored in `.class`/bytecode, invisible to runtime reflection), and `RUNTIME` (default—stored in bytecode and readable at runtime via reflection).
+
+### Intermediate
+**Q: Explain annotation use-site targets (`@field:`, `@get:`, `@param:`) and why Kotlin needs them.**
+A: A single Kotlin constructor property generates a constructor parameter, a backing field, and a getter/setter in JVM bytecode. Use-site targets tell the compiler explicitly which JVM element receives the annotation (e.g., `@get:Rule` for JUnit, `@field:SerializedName` for Gson).
+
+**Q: Why is KSP faster than KAPT?**
+A: KAPT must parse Kotlin and emit intermediate Java stub files so `javac`'s Java annotation processor can run (two compilation passes). KSP integrates directly with the Kotlin compiler's AST/symbol table—eliminating Java stub generation and running up to 2x faster.
+
+### Advanced
+**Q: Does calling `::myFunction` or `User::class.simpleName` require the `kotlin-reflect` dependency?**
+A: No! `kotlin-stdlib` supports basic `KClass` identity (`simpleName`, `qualifiedName`, `.java`) and callable function/property references without `kotlin-reflect`. You only need `kotlin-reflect` for full runtime introspection like `memberProperties`, `callBy`, or `primaryConstructor`.
+
+## Quick revision
+- `Product::class` = `KClass`; `.java` = JVM `Class<T>`
+- Use-site targets (`@field:`, `@get:`, `@param:`, Kotlin 2.2 `@all:`) resolve JVM ambiguity
+- Default priority without target: `param` → `property` → `field`
+- KAPT = slow Java stub generation; KSP = native Kotlin symbols, 2x faster, KMP-compatible
+- Avoid `kotlin-reflect` on Android; prefer KSP or `kotlinx.serialization`
+
+## Try It Yourself
+Inspect what happens in decompiled bytecode when you annotate `class Foo(@MyAnno val bar: String)` without a use-site target vs with `@field:MyAnno` vs `@get:MyAnno`.
+
+<QuickCheck
+  question="Why does migrating Room and Hilt from KAPT to KSP noticeably speed up Android builds?"
+  options={[
+    "KSP skips compiling Kotlin files entirely",
+    "KSP eliminates generating intermediate Java stub files and parses Kotlin symbols directly in the compiler",
+    "KSP moves annotation processing to device runtime",
+    "KSP disables ProGuard/R8 shrinking"
+  ]}
+  correctIndex={1}
+  explanation="KAPT has to generate Java stub files for `javac` annotation processors, adding a heavy extra pass. KSP works directly on Kotlin's compiler symbols, removing stub generation and running up to 2x faster."
+/>
+
+## References
+- [Kotlin Annotations & use-site targets](https://kotlinlang.org/docs/annotations.html)
+- [KSP (Kotlin Symbol Processing)](https://kotlinlang.org/docs/ksp-overview.html)
+- [Kotlin Reflection](https://kotlinlang.org/docs/reflection.html)

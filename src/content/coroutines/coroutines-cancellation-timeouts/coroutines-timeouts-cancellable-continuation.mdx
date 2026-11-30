@@ -1,0 +1,146 @@
+export const meta = {
+  slug: 'coroutines-timeouts-cancellable-continuation',
+  title: 'withTimeout & suspendCancellableCoroutine: Bridging Callbacks Safely',
+  module: 'coroutines-cancellation-timeouts',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['withtimeout', 'withtimeoutornull', 'suspendcancellablecoroutine', 'callbacks', 'cancellation'],
+  prerequisites: ['coroutines-cancellation-internals', 'coroutines-suspend-cps-internals'],
+  related: ['coroutines-exception-propagation', 'coroutines-runcatching-cancellation-trap'],
+  interviewCount: 9,
+  order: 2,
+}
+
+# `withTimeout` & `suspendCancellableCoroutine`: Bridging Callbacks Safely
+
+## Concept
+Two critical primitives sit at the edge of coroutines:
+1. **`withTimeout` / `withTimeoutOrNull`**: Enforce time limits by cancelling the block with `TimeoutCancellationException` (which IS a subclass of **`CancellationException`**!).
+2. **`suspendCancellableCoroutine`**: Bridges traditional callback-based Android/Java APIs (OkHttp `Call`, Location listeners, `Animator`) into `suspend` functions while automatically cleaning up listeners on cancellation or timeout!
+
+<Callout type="memory" title="Memory Hook: Timeout Trap & Callback Rule">
+- **`withTimeout`** throws **`TimeoutCancellationException`** (a `CancellationException`!)—so if you forget to handle it or use `withTimeoutOrNull`, it **silently cancels without hitting a parent error handler** unless caught right around `withTimeout`!
+- **NEVER use `suspendCoroutine`** for async callbacks—ALWAYS use **`suspendCancellableCoroutine`** + `invokeOnCancellation { ... }`!
+</Callout>
+
+## Why
+1. Legacy `suspendCoroutine` ignores coroutine cancellation completely—leaking OkHttp sockets, `LocationCallback`s, or `View` animators forever when the user navigates away!
+2. Furthermore, what if a callback fires at the *exact* millisecond `withTimeout` cancels the coroutine? `suspendCancellableCoroutine`'s atomic `CancellableContinuationImpl` prevents double-resumption crashes (`IllegalStateException: Already resumed`) and cleans up acquired resources via `resume(value) { onCancellation -> close() }`.
+
+## How it works
+1. **`withTimeout(ms)` Internals**:
+   - Launches a `TimeoutCoroutine` scheduling a timer on `Delay` (`DefaultExecutor` or `Main` Handler).
+   - If the timer wins, it cancels `TimeoutCoroutine` with `TimeoutCancellationException("Timed out waiting for X ms", this)`.
+   - **Important Trap**: Because `TimeoutCancellationException` extends `CancellationException`, if you invoke `withTimeout` inside a `launch` WITHOUT wrapping `withTimeout` in `try/catch` (or using **`withTimeoutOrNull`**), `launch` treats it as a *normal cancellation* and **does NOT trigger `CoroutineExceptionHandler` or `catch` far upstream**! And worse: if you catch `CancellationException` blindly, you accidentally catch `TimeoutCancellationException` too unless you check carefully!
+2. **`suspendCancellableCoroutine` Internals**:
+   - Creates `CancellableContinuationImpl` wrapping `$completion`.
+   - Registers `cont.invokeOnCancellation { cause -> ... }` (runs **synchronously on cancellation**, even if `resume()` was queued but not yet dispatched!).
+   - **Resource-Safe `resume(value, onCancellation)`**: If a callback delivers an open `Cursor`/`Socket` just as the coroutine is cancelled concurrently, passing `onCancellation = { cursor.close() }` ensures the unconsumed resource is still closed instead of leaking!
+
+<CoroutinesDiagram
+  type="cancellable-continuation"
+  caption="How CancellableContinuationImpl uses atomic state transitions to prevent double-resume and resource leaks."
+/>
+
+## Code example
+```kotlin
+import kotlinx.coroutines.*
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+// ✅ Converting OkHttp Call to a fully cancellable suspend function!
+suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+    // 1. Cancel HTTP call immediately if coroutine cancels or times out!
+    cont.invokeOnCancellation {
+        cancel()
+    }
+
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            // Avoid resuming if already cancelled to avoid redundant work/crashes
+            if (!cont.isCancelled) {
+                cont.resumeWithException(e)
+            }
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            // 2. Atomic resume with `onCancellation` handler: closes Response body if cancelled mid-dispatch!
+            cont.resume(response) {
+                response.close()
+            }
+        }
+    })
+}
+
+// ✅ withTimeoutOrNull vs withTimeout handling
+suspend fun fetchWithBudget(call: Call): Response? {
+    // Cleanest when timeout just means fallback/null:
+    return withTimeoutOrNull(3_000) {
+        call.awaitResponse()
+    }
+}
+```
+
+## Lenskart-inspired scenario
+When animating a 3D Virtual Try-On camera capture or awaiting an OkHttp image upload, wrapping the OkHttp `Call` with `suspendCancellableCoroutine` + `cont.invokeOnCancellation { call.cancel() }` ensures that if the user presses Back or hits `withTimeoutOrNull(10_000)`, the active network socket closes immediately rather than burning mobile data in the background!
+
+<Callout type="interview" title="30-Second Interview Answer: suspendCoroutine vs suspendCancellableCoroutine">
+"Always prefer `suspendCancellableCoroutine` over `suspendCoroutine` when wrapping callback APIs. It provides a `CancellableContinuation` with `invokeOnCancellation { }` so you can cancel the underlying OkHttp call, sensor listener, or animation immediately if the coroutine cancels—plus an atomic single-resumption guard and `resume(value) { onCancellation -> close() }` so resources delivered right during a cancellation race are still closed cleanly without leaking."
+</Callout>
+
+## Common mistakes
+- **Calling `cont.resume()` twice from a noisy multi-callback listener**: Throws `IllegalStateException: Already resumed`! If wrapping multi-shot callbacks (`LocationListener`, `TextWatcher`), use **`callbackFlow`** instead of `suspendCancellableCoroutine` (which is strictly **one-shot**!).
+- **Writing `try { withTimeout(500) { ... } } catch (e: TimeoutCancellationException)` inside a coroutine expecting `isActive` to check out, OR catching `CancellationException` instead**: Remember `TimeoutCancellationException` extends `CancellationException`! Catching `CancellationException` catches timeouts too; catching `TimeoutCancellationException` specifically (or using `withTimeoutOrNull`) only handles timeouts while letting genuine parent cancellations propagate!
+- **Closing a resource inside `try/finally` around `withTimeout` after the timeout already hit**: Inside `withTimeout`, if a resource was acquired right on the last line (`val res = acquire(); res`), `withTimeout` can cancel *before* returning `res` to the outer scope! Close resources via `resume(res) { res.close() }` or inside a `finally` right where acquired!
+
+## Performance & bytecode
+- `CancellableContinuationImpl` uses a fast-path atomic state machine (`_state` + `_decision` integer CAS) to coordinate suspension, cancellation, and resumption across threads without locking.
+
+## Interview Q&A
+
+### Basic
+**Q: Why should you prefer `suspendCancellableCoroutine` over `suspendCoroutine`?**
+A: `suspendCoroutine` has no cancellation hook (`invokeOnCancellation`) and cannot abort underlying callback work when the coroutine is cancelled. `suspendCancellableCoroutine` cancels cleanly and guards against double-resumption races.
+
+**Q: When should you use `callbackFlow` instead of `suspendCancellableCoroutine`?**
+A: Use `suspendCancellableCoroutine` for **one-shot** callbacks (fires once: HTTP response, single Task result). Use `callbackFlow` for **multi-shot streams** (location updates, WebSocket messages, button clicks).
+
+### Intermediate
+**Q: What happens if you call `withTimeout(1000) { delay(2000) }` inside `viewModelScope.launch` without `try/catch`?**
+A: `withTimeout` throws `TimeoutCancellationException`, which subclasses `CancellationException`. `viewModelScope.launch` treats it as normal cancellation—so the coroutine stops silently without triggering `CoroutineExceptionHandler` or crashing the app!
+
+**Q: What is `withTimeoutOrNull` and why is it often cleaner?**
+A: `withTimeoutOrNull(ms)` returns `null` when the time limit expires instead of throwing `TimeoutCancellationException`, eliminating boilerplate `try/catch` blocks when timeout means "fallback to null/cache".
+
+### Advanced
+**Q: Suppose an OkHttp callback calls `cont.resume(response)` at the exact instant another thread calls `job.cancel()`. What happens to `response`?**
+A: Because `CancellableContinuationImpl` won't deliver `response` to the cancelled caller, passing the `onCancellation` lambda—`cont.resume(response) { response.close() }`—ensures `response.close()` runs immediately instead of leaking the unclosed network body!
+
+## Quick revision
+- `suspendCancellableCoroutine` (1-shot) + `invokeOnCancellation { cancelWork() }`; use `callbackFlow` for multi-shot streams
+- Never call `cont.resume()` twice (`IllegalStateException`)
+- Use `cont.resume(res) { res.close() }` to avoid resource leaks during cancel/resume races
+- `TimeoutCancellationException` subclasses `CancellationException`; prefer `withTimeoutOrNull` when possible
+
+## Try It Yourself
+Wrap Android's `Animator` (`AnimatorListenerAdapter` with `onAnimationEnd` and `onAnimationCancel`) into a `suspend fun Animator.awaitEnd()` using `suspendCancellableCoroutine` so cancelling the coroutine cancels the `Animator` immediately!
+
+<QuickCheck
+  question="You convert a continuous `LocationCallback` (which fires every 2 seconds) using `suspendCancellableCoroutine` and call `cont.resume(location)` on each update. What happens on the second update?"
+  options={[
+    "It updates the returned location smoothly",
+    "It throws IllegalStateException because a Continuation can only be resumed once (use callbackFlow instead)",
+    "It ignores the second update silently",
+    "It automatically suspends the LocationManager"
+  ]}
+  correctIndex={1}
+  explanation="`suspendCancellableCoroutine` is strictly for one-shot callbacks—resuming a `Continuation` more than once throws `IllegalStateException`. Multi-event streams must use `callbackFlow`."
+/>
+
+## References
+- [Timeouts in coroutines](https://kotlinlang.org/docs/cancellation-and-timeouts.html#timeout)
+- [suspendCancellableCoroutine API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/suspend-cancellable-coroutine.html)

@@ -40,7 +40,7 @@ export function CodeBlock({
     await copyToClipboard(cleanCode)
   }, [cleanCode, copyToClipboard])
 
-  const prismTheme = theme === 'dark' ? themes.oneDark : themes.github
+  const prismTheme = theme === 'dark' || theme === 'syntax' ? themes.oneDark : themes.github
   const normalizedLang = language.toLowerCase()
 
   return (

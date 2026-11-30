@@ -263,3 +263,41 @@ Use this file to persist context across tasks. Always read this before making up
 ## 2026-11-28 — Commit & Push Memory Update
 - **Goal**: Commit updated `.agents/memory/MEMORY.md` and push to `origin/main`.
 - **Pending**: None.
+
+## 2026-11-30 — Multi-Subject DroidHub Home Page & Complete Kotlin Curriculum
+- **Goal**: Build a multi-subject home hub (**DroidHub**) featuring Kotlin, Jetpack Compose (100% untouched), and 13 upcoming Android/internals roadmap tracks, and create a complete, interview-focused Kotlin curriculum reusing the Jetpack Compose format and UX pattern.
+- **Key Decisions**:
+  - **Jetpack Compose Preserved**: Zero modifications to `src/content/modules/**/*.mdx` (18 modules, 36 lessons) or existing `/topics/:slug` URLs and `composehub:progress` / `composehub:bookmarks` `localStorage` keys.
+  - **Multi-Subject Routing & Home Hub**:
+    - `/` renders the new DroidHub Home Hub with active subject cards (`Kotlin`, `Jetpack Compose`) and 13 categorized `"Coming Soon"` roadmap cards (`Coroutines Internals`, `Flow API`, `ThreadPool & Concurrency`, `Dagger 2`, `Hilt`, `MVVM Architecture`, `MVVM Clean Architecture`, `Android Jetpack Components`, `How Does ViewModel Work Internally?`, `Build Your Own LiveData`, `Room & SQLite Internals`, `Networking: Multipart & OAuth 2.0`, `Retrofit & OkHttp Internals`).
+    - `/subjects/:subjectSlug` (`SubjectCurriculumPage.tsx`, plus `/kotlin` and `/compose` redirects) reuses the original curriculum page layout (hero, difficulty filter, expand/collapse all, module accordions).
+    - Desktop sidebar hides on `/` for a clean catalog layout and scopes to the active subject (`Kotlin` or `Compose`) with a top Subject Switcher on `/subjects/*`, `/topics/*`, `/bookmarks`, and `/progress`.
+  - **Branding & Search**: Renamed branding from `ComposeHub` to `DroidHub`, upgraded search index (`droidhub:search-index:v3`) with subject filtering, added subject filters/badges to `BookmarksPage` and `ProgressPage`, and fixed `CodeBlock.tsx` dark syntax theme (`syntax` using `themes.oneDark`).
+  - **Kotlin Content & Interactive Diagrams**: Added `<KotlinDiagram />` with 12 interactive visual diagrams, added `memory` & `interview` callout variants to `Callout.tsx`, added Kotlin abbreviations to `ttsTextProcessor.ts`, and authored **27 in-depth Kotlin lessons across 14 modules** under `src/content/kotlin/` covering fundamentals, null safety, scope functions, OOP/sealed/value classes, variance, sequences, extensions/delegation/DSLs, inline/reified/K2 bytecode, `Result`/cancellation traps, Java interop, Coroutines/Flow essentials, KSP/reflection, MockK/Turbine/KMP, and a Senior Interview Cheat Sheet.
+- **Files Created / Modified**:
+  - Created `src/utils/subjects.ts`, `src/pages/SubjectCurriculumPage.tsx`, `src/components/tutorial/KotlinDiagram.tsx`, and 27 MDX files under `src/content/kotlin/**`.
+  - Updated `src/App.tsx`, `src/pages/HomePage.tsx`, `src/pages/TopicPage.tsx`, `src/pages/BookmarksPage.tsx`, `src/pages/ProgressPage.tsx`, `src/layouts/RootLayout.tsx`, `src/components/Sidebar.tsx`, `src/components/SearchModal.tsx`, `src/components/MobileHeader.tsx`, `src/components/BottomTabBar.tsx`, `src/components/CodeBlock.tsx`, `src/components/tutorial/Callout.tsx`, `src/utils/content.ts`, `src/utils/modules.ts`, `src/utils/search.ts`, `src/hooks/useSearch.ts`, `src/utils/ttsTextProcessor.ts`, `index.html`.
+- **Verification**: `npm run lint` (0 errors, 11 pre-existing warnings), `npm run build` succeeded (2,261 modules transformed in 1.03s), 63 unique topic slugs verified (36 Compose + 27 Kotlin), dev server running via `npm run dev`.
+- **Pending**: None.
+
+## 2026-11-30 — Create Workspace Skill `create-droidhub-topic`
+- **Goal**: Add a reusable project skill enabling creation of any new DroidHub subject/topic track matching Jetpack Compose and Kotlin in design, structure, research rigor, verification, memory updates, and commit+push workflow.
+- **Files Created**:
+  - `.agents/skills/create-droidhub-topic/SKILL.md` — Main 6-step skill runbook enforcing memory read/write, preserving existing topics (`src/content/modules/`, `src/content/kotlin/`), deep web research, A-to-Z interview-focused authoring, verification checks, and commit + push after adding a topic.
+  - `.agents/skills/create-droidhub-topic/references/lesson-template.md` — Standardized MDX lesson template, Callout/QuickCheck patterns, and MDX v3 syntax rules (`question={'...'}` vs escaped `\"`).
+  - `.agents/skills/create-droidhub-topic/references/wiring-checklist.md` — Exact integration guide across `subjects.ts`, `content.ts`, `modules.ts`, `SubjectCurriculumPage.tsx`, `Sidebar.tsx`, `HomePage.tsx`, `TopicPage.tsx`, `ttsTextProcessor.ts`, `App.tsx`, and `search.ts`.
+  - `.agents/skills/create-droidhub-topic/scripts/verify_topics.mjs` — Automated MDX verification script validating globally unique slugs, folder-to-module parity, cross-references, and JSX attribute quote syntax.
+- **Verification**: `verify_topics.mjs` passed across all 63 lessons (`14` Kotlin modules / `27` lessons, `18` Compose modules / `36` lessons); `npm run build` succeeded cleanly.
+- **Pending**: None (uncommitted workspace changes await explicit commit/push request).
+
+## 2026-11-30 — Add "Coroutines & Internal" Curriculum Track
+- **Goal**: Promote `coroutines-internals` to an active DroidHub track titled **"Coroutines & Internal"** following `create-droidhub-topic`, without modifying existing Jetpack Compose or Kotlin lessons.
+- **Key Decisions**:
+  - **Existing Topics Preserved**: Zero modifications to `src/content/modules/**` (36 Compose lessons) or `src/content/kotlin/**` (27 Kotlin lessons).
+  - **Promoted & Wired Subject**: Promoted `coroutines-internals` (`Coroutines & Internal`) in `src/utils/subjects.ts` (12 roadmap subjects remain `coming-soon`), wired glob + module ordering in `src/utils/modules.ts` & `src/utils/content.ts`, added `/coroutines` & `/coroutines-internals` routes in `src/App.tsx` & `src/layouts/RootLayout.tsx`, updated `SubjectCurriculumPage.tsx`, `HomePage.tsx` (3-column active grid + non-truncating card titles), `Sidebar.tsx` (wrap-friendly 3-track Subject Switcher without pill text truncation), `SearchModal.tsx`, `BookmarksPage.tsx`, `ProgressPage.tsx`, and `ttsTextProcessor.ts`.
+  - **Interactive Diagrams & A-to-Z Lessons**: Created `src/components/tutorial/CoroutinesDiagram.tsx` with 10 interactive visuals (`threads-vs-coroutines`, `cps-state-machine`, `coroutine-context-chain`, `coroutine-start-modes`, `dispatchers-scheduler`, `job-state-machine`, `structured-concurrency-tree`, `cancellable-continuation`, `channel-buffer-modes`, `runtest-scheduler`), registered in `TopicPage.tsx`, and authored **22 lessons across 12 modules** under `src/content/coroutines/` covering CPS bytecode, `CombinedContext`, `CoroutineStart`, `DefaultScheduler`/`IO`/`Main.immediate`/`limitedParallelism`, `JobSupport` states, `Job` vs `SupervisorJob`, cooperative cancellation/`NonCancellable`/`runInterruptible`, `withTimeout` & `suspendCancellableCoroutine`, `CoroutineExceptionHandler` & `runCatching` traps, `Mutex`/`Semaphore`, `BufferedChannel` & `select`, Android scopes/`repeatOnLifecycle`, `runTest`/`TestCoroutineScheduler`/`backgroundScope`, and Senior Interview Cheat Sheet.
+- **Files Created / Modified**:
+  - Created `src/components/tutorial/CoroutinesDiagram.tsx` and 22 MDX files under `src/content/coroutines/**`.
+  - Updated `src/utils/subjects.ts`, `src/utils/content.ts`, `src/utils/modules.ts`, `src/pages/SubjectCurriculumPage.tsx`, `src/pages/HomePage.tsx`, `src/components/Sidebar.tsx`, `src/pages/TopicPage.tsx`, `src/layouts/RootLayout.tsx`, `src/App.tsx`, `src/utils/ttsTextProcessor.ts`, `src/components/SearchModal.tsx`, `src/pages/BookmarksPage.tsx`, `src/pages/ProgressPage.tsx`, `.agents/memory/MEMORY.md`.
+- **Verification**: `verify_topics.mjs` passed across 85 unique slugs (22 Coroutines + 27 Kotlin + 36 Compose); `npm run lint` (0 errors) and `npm run build` passed; live browser verified at `http://localhost:5173/`; committed and pushed to `origin/main`.
+- **Pending**: None.

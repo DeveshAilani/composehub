@@ -1,0 +1,138 @@
+export const meta = {
+  slug: 'kotlin-control-flow',
+  title: 'Control Flow, Expressions & Guard Conditions (if, when, Ranges)',
+  module: 'kotlin-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 8,
+  tags: ['control-flow', 'when', 'expressions', 'ranges', 'guard-conditions', 'kotlin-2'],
+  prerequisites: ['kotlin-basics-variables'],
+  related: ['data-enum-sealed', 'kotlin-type-hierarchy'],
+  interviewCount: 6,
+  order: 2,
+}
+
+# Control Flow, Expressions & Guard Conditions (`if`, `when`, Ranges)
+
+## Concept
+In Kotlin, `if` and `when` are **expressions**—they evaluate to a value instead of just branching statements. Combined with smart casts, ranges (`..`, `..<`), and **guard conditions** (Kotlin 2.1/2.2+), control flow becomes concise, exhaustive, and safe.
+
+<Callout type="memory" title="Memory Hook: Exhaustive Compiler Safety">
+When `when` is used **as an expression** (assigned to a variable or returned) over an `enum` or `sealed` type, the compiler enforces **100% branch coverage**. If a teammate adds a new `UiState` subtype tomorrow, the build immediately catches every unhandled `when`!
+</Callout>
+
+## Why
+Java's traditional `switch` only handled limited types, suffered from accidental fall-through bugs (`break`), and couldn't return values cleanly. Kotlin's `when` replaces `switch` with arbitrary predicates, type checks, range checks, and destructured subjects.
+
+## How it works
+1. **`if` as an Expression**: The last expression of each branch is its return value (`val fee = if (total > 999) 0 else 49`).
+2. **`when` Subject Scoping**: You can bind the subject directly inside the header (`when (val res = fetch())`) to limit its scope cleanly.
+3. **Guard Conditions (Kotlin 2.2 Stable)**: Attach `if <condition>` right inside a `when` branch (`is UiState.Success if state.items.isEmpty() -> ...`), eliminating nested `if` pyramids inside `when`.
+4. **Ranges & Progressions**:
+   - `1..5` (closed: `1, 2, 3, 4, 5`)
+   - `1..<5` (open-ended, preferred over `until` in modern Kotlin: `1, 2, 3, 4`)
+   - `5 downTo 1 step 2` (`5, 3, 1`)
+5. **Non-local `break` and `continue` (Kotlin 2.2)**: Now allowed inside lambdas passed to `inline` functions inside loops!
+
+## Code example
+```kotlin
+sealed interface CheckoutState {
+    data object Loading : CheckoutState
+    data class Ready(val items: List<String>, val isExpress: Boolean) : CheckoutState
+    data class Failed(val code: Int, val message: String) : CheckoutState
+}
+
+fun renderMessage(state: CheckoutState): String = when (state) {
+    CheckoutState.Loading -> "Loading your eyewear bag..."
+
+    // Kotlin 2.2 Guard Conditions: clean flat branches!
+    is CheckoutState.Ready if state.items.isEmpty() -> "Your cart is empty"
+    is CheckoutState.Ready if state.isExpress -> "Express delivery ready (${state.items.size} items)"
+    is CheckoutState.Ready -> "Standard delivery (${state.items.size} items)"
+
+    is CheckoutState.Failed if state.code in 500..599 -> "Server unavailable, retry shortly"
+    is CheckoutState.Failed -> state.message
+}
+
+fun rangeExamples() {
+    // Open-ended range (safe for indices, replaces 0 until list.size)
+    val frames = listOf("Aviator", "Wayfarer", "Cat-Eye")
+    for (i in 0..<frames.size) {
+        println("#$i -> ${frames[i]}")
+    }
+
+    // Check membership in O(1) for IntRange
+    val discountTier = when (1500) {
+        in 0..<500 -> "No discount"
+        in 500..1999 -> "10% off"
+        else -> "20% off"
+    }
+    println(discountTier)
+}
+```
+
+## Lenskart-inspired scenario
+When handling prescription lens power validation (`-12.00` to `+8.00`), range checks with `when` let the UI layer map `when (power)` cleanly against `in -12.0..0.0` (myopia), `in 0.25..8.0` (hyperopia), or invalid values—while `CheckoutState` uses an exhaustive `when` expression so adding a `CheckoutState.PaymentPending` state forces every screen to handle it at compile time.
+
+<Callout type="interview" title="30-Second Interview Answer: Exhaustive when">
+"In Kotlin, `when` is both a pattern-matcher and an expression. When you assign or return its result on a `sealed` hierarchy or `enum`, the compiler verifies exhaustiveness at compile time—no `else` branch needed—so adding a new state safely triggers compile errors wherever it isn't handled. With Kotlin 2.2 guard conditions (`is Success if data.isEmpty()`), we can also combine type matching and boolean conditions in flat branches."
+</Callout>
+
+## Common mistakes
+- **Adding a catch-all `else` branch to a sealed `when`**: Defeats compile-time safety! When someone adds a new sealed subtype, `else` silently swallows it instead of failing the build.
+- **Using `when` as a statement without checking exhaustiveness**: Prior to Kotlin 1.7, `when` statements on sealed types weren't required to be exhaustive; modern Kotlin enforces exhaustiveness for sealed/enum/Boolean subjects, or return it as an expression to make intent explicit.
+- **Reversing a `for` loop with `5..1`**: `5..1` is an **empty range** (`5 <= 1` is false) and executes 0 times! Always use `5 downTo 1`.
+- **Confusing `until` vs `..`**: `0..list.size` throws `IndexOutOfBoundsException`; use `0..<list.size` or `list.indices`.
+
+## Performance & bytecode
+- `IntRange` checks (`x in 1..100`) compile to simple primitive comparisons (`1 <= x && x <= 100`) with **zero `IntRange` object allocation**!
+- `when` on dense `Int` or `Enum` constants compiles down to fast JVM `tableswitch` / `lookupswitch` bytecode instructions (`O(1)` or `O(log n)`), whereas complex predicate `when` without a subject compiles to an `if-else` chain.
+
+## Interview Q&A
+
+### Basic
+**Q: Why does Kotlin not have a ternary operator (`cond ? a : b`)?**
+A: Because `if (cond) a else b` is already an expression returning a value, making an extra operator unnecessary.
+
+**Q: What is the difference between `1..5` and `1..<5`?**
+A: `1..5` is a closed inclusive range (`1, 2, 3, 4, 5`). `1..<5` (introduced in Kotlin 1.9 replacing `until`) is an open-ended range excluding the end (`1, 2, 3, 4`).
+
+### Intermediate
+**Q: Why should you avoid `else` in a `when` over a `sealed class`?**
+A: Because `else` suppresses compiler exhaustiveness checks. If a new subclass is added later, the `else` branch handles it silently—often causing subtle UI bugs—instead of alerting you at compile time.
+
+**Q: What are guard conditions in `when`?**
+A: Stabilized in Kotlin 2.2, guard conditions let you append `if <boolean>` to a `when` branch with a subject (e.g., `is Status.Error if status.isRetryable -> ...`), keeping branch logic flat and readable.
+
+### Advanced
+**Q: Does `if (x in 1..1000)` allocate an `IntRange` object on the heap?**
+A: No. The Kotlin compiler optimizes `in` checks on integer/char ranges into direct primitive bounds checks (`1 <= x && x <= 1000`), creating zero objects.
+
+**Q: What happens if you write `for (i in 10..1)`?**
+A: The loop body never runs because `10..1` creates an empty `IntRange` (`start > endInclusive`). You must write `for (i in 10 downTo 1)`.
+
+## Quick revision
+- `if` and `when` are expressions (return values)
+- Avoid `else` on `sealed`/`enum` `when` to preserve compile-time exhaustiveness
+- Kotlin 2.2 guard conditions: `is Success if list.isEmpty() -> ...`
+- `0..<size` is preferred over `0 until size`; `downTo` for descending loops
+- `x in 1..100` compiles to primitive checks with zero allocation
+
+## Try It Yourself
+Write an exhaustive `when` expression using a `sealed interface ApiResponse<out T>` (`Success`, `HttpError(val code: Int)`, `NetworkError`) that uses a guard condition to distinguish `401 Unauthorized` from other HTTP error codes.
+
+<QuickCheck
+  question="What does `for (i in 5..1) print(i)` output in Kotlin?"
+  options={[
+    "54321",
+    "12345",
+    "Nothing (the loop runs 0 times)",
+    "Compilation error"
+  ]}
+  correctIndex={2}
+  explanation="5..1 produces an empty IntRange because start (5) is greater than endInclusive (1). To count backwards, use `5 downTo 1`."
+/>
+
+## References
+- [Control flow: if, when, loops](https://kotlinlang.org/docs/control-flow.html)
+- [Guard conditions in when](https://kotlinlang.org/docs/control-flow.html#guard-conditions-in-when-expressions)
+- [Ranges and progressions](https://kotlinlang.org/docs/ranges.html)
