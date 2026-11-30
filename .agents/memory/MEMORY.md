@@ -374,3 +374,15 @@ Use this file to persist context across tasks. Always read this before making up
 - **Goal**: Inspect all uncommitted changes (including `docs/` roadmap docs), create a new commit on `main`, and push to `origin/main`.
 - **Verification**: `verify_topics.mjs` passed across `105` unique slugs (`37` Kotlin, `36` Jetpack Compose, `32` Coroutines & Flow); `npm run build` passed (`2,305` modules in `1.23s`).
 - **Pending**: None.
+
+## 2026-11-30 — Create Workspace Skill `droidhub-roadmap-curriculum`
+- **Goal**: Build a reusable skill from `docs/topics.txt` (18 Groups) and `docs/doc-1.docx`, `docs/doc-2.docx`, `docs/doc-3.docx` (`Q1–Q127` + Machine Coding + DSA practice lists) targeting 5–10 YOE Senior/Lead Android Developer interviews with 100% question mapping, missing-topic creation, foundations-before-questions pedagogy, plain-English simplification + online research, content preservation without repetition, and minimal-bold formatting.
+- **Files Created**:
+  - `.agents/skills/droidhub-roadmap-curriculum/SKILL.md` — Master runbook enforcing all 4 curriculum mandates, online research, DroidHub wiring integration, audit/build verification, memory updates, and git rules.
+  - `.agents/skills/droidhub-roadmap-curriculum/references/question-to-topic-map.md` — Complete 1-to-1 audit ledger mapping every `Q1..Q127` plus Machine Coding (`MC-1..MC-5` + Product Listing practice) and DSA extra items (`DSA-C1..11`) to `docs/topics.txt` sections and DroidHub slugs, explicitly flagging missing topics/subtopics (`AI for Android Developers` `Q71–Q84`, `5.2 Design Patterns` missing `Factory Method`/`State`/`Chain of Responsibility`, and payment idempotency `Q51`).
+  - `.agents/skills/droidhub-roadmap-curriculum/references/roadmap-index.md` — Index of all 18 Groups in `docs/topics.txt`, DroidHub subject coverage status, and missing subtopic expansion rules.
+  - `.agents/skills/droidhub-roadmap-curriculum/references/formatting-and-pedagogy.md` — Foundations-first lesson structure, Senior 5–10 YOE depth criteria, MDX v3 safety rules, and strict bold-restraint formatting guide.
+  - `.agents/skills/droidhub-roadmap-curriculum/scripts/extract_docx_questions.py` — Python 3 stdlib CLI extracting Groups/Q ranges from `doc-1/2/3.docx` and section outlines from `docs/topics.txt`.
+  - `.agents/skills/droidhub-roadmap-curriculum/scripts/audit_question_mapping.mjs` — Automated auditor checking `127/127` unique question mapping integrity, pedagogy section ordering, MDX v3 JSX syntax, and dense-bold watchlist metrics.
+- **Verification**: `audit_question_mapping.mjs` passed (`127/127` mapped, `0` duplicates, `0` pedagogy order warnings across `105` MDX files; `182` dense-bold baseline lines noted); `extract_docx_questions.py` verified across `--list`, `--questions Q1..Q127`, and `--topics`; `verify_topics.mjs` and `npm run build` passed (`2,305` modules in `1.17s`). Changes left uncommitted per project rules.
+- **Pending**: Commit/push or execute curriculum rollout against specific Groups when requested by user.
