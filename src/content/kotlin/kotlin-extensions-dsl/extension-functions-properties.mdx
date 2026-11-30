@@ -1,0 +1,137 @@
+export const meta = {
+  slug: 'extension-functions-properties',
+  title: 'Extension Functions & Properties: Static Dispatch Internals',
+  module: 'kotlin-extensions-dsl',
+  difficulty: 'intermediate',
+  estimatedMinutes: 8,
+  tags: ['extensions', 'static-dispatch', 'receiver', 'nullable-receiver', 'properties'],
+  prerequisites: ['functions-lambdas-hof'],
+  related: ['delegation-by', 'dsl-operators-infix'],
+  interviewCount: 10,
+  order: 1,
+}
+
+# Extension Functions & Properties: Static Dispatch Internals
+
+## Concept
+Extension functions let you add new behaviors to existing classes (even `final` Android SDK classes like `String`, `View`, or `Context`) without inheriting from them. Under the hood, Kotlin **does NOT modify the original class**—it generates a plain static utility method taking the receiver as its first parameter!
+
+<Callout type="memory" title="Memory Hook: Static Dispatch = Declared Type Wins">
+- **Member function override** = **Dynamic dispatch** (resolved by **runtime** object).
+- **Extension function** = **Static dispatch** (resolved by **compile-time variable type**!).
+If `val shape: Shape = Circle()`, `shape.ext()` ALWAYS calls `Shape.ext()`, NEVER `Circle.ext()`!
+</Callout>
+
+## Why
+Java projects overflow with `*Utils` classes (`StringUtils.isBlank(str)`, `DateUtils.format(date)`). Extension functions keep code modular like utility classes while restoring fluent, discoverable `.autocomplete()` syntax right on the receiver type.
+
+## How it works
+1. **Bytecode Compilation**: `fun String.lastChar(): Char = this[length - 1]` inside `StringExt.kt` compiles to `public static final char lastChar(String $this$lastChar)`.
+2. **Static Dispatch Trap**: Because the compiler resolves which static method to invoke at compile time based on the variable's **declared type**, extensions are NOT polymorphic!
+3. **Member Always Wins**: If a class already has a member function with the **same name and signature**, the member function ALWAYS wins (extension is shadowed), unless overloaded with different parameter types!
+4. **Nullable Receivers (`String?.orEmpty()`)**: An extension on `T?` can be safely called on `null` without `?.` (`if (this == null) ...`)!
+5. **Extension Properties**: Can have `get()` (or `set()` on `var`), **NEVER a backing field (`field`)** because extensions cannot insert new memory fields into an existing compiled JVM class!
+
+<KotlinDiagram
+  type="static-vs-dynamic-dispatch"
+  caption="Compare how virtual member functions resolve at runtime vs extension functions resolving statically."
+/>
+
+## Code example
+```kotlin
+open class Frame
+class Aviator : Frame()
+
+fun Frame.badge() = "Standard Frame"
+fun Aviator.badge() = "Aviator Gold"
+
+fun testStaticDispatch() {
+    val frame: Frame = Aviator() // Declared as Frame, runtime object is Aviator
+    println(frame.badge())       // Prints "Standard Frame"! (Static dispatch!)
+}
+
+// Nullable receiver extension: works safely even when string is null!
+fun String?.toSafePrice(): String = this?.trim()?.takeIf { it.isNotEmpty() } ?: "₹0"
+
+// Extension property (computed only — NO backing field allowed!)
+val String.wordCount: Int
+    get() = trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+
+// Member vs Extension precedence trap
+class Cart {
+    fun clear() = println("Member clear")
+}
+fun Cart.clear() = println("Extension clear") // Warning: shadowed by member!
+fun Cart.clear(reason: String) = println("Overloaded ext: $reason") // Valid!
+
+fun demo() {
+    val cart = Cart()
+    cart.clear()               // Prints "Member clear" (member always wins!)
+    cart.clear("User logout")  // Prints "Overloaded ext: User logout"
+}
+```
+
+## Lenskart-inspired scenario
+Android KTX (`Context.toast(...)`, `View.isVisible`, `Flow.flowWithLifecycle(...)`) and Compose (`Modifier.padding(...)`) are built almost entirely on extension functions and extension properties—allowing libraries to feel cleanly integrated without subclassing `Context`, `View`, or `Modifier`.
+
+<Callout type="interview" title="30-Second Interview Answer: How Extension Functions Work">
+"Kotlin extension functions don't actually modify the target class or add methods to its vtable. The compiler transforms `fun Foo.bar(x: Int)` into a regular `static final` utility method `bar(Foo receiver, int x)` in the file's `*Kt` class. Because of this, extensions are **statically dispatched** by the declared variable type at compile time (not overridden dynamically at runtime), cannot access `private` members of `Foo`, lose to member functions with matching signatures, and extension properties cannot store backing fields."
+</Callout>
+
+## Common mistakes
+- **Assuming an extension overrides subclass behavior**: `fun View.render()` vs `fun Button.render()` called through a `View` variable ALWAYS executes `View.render()`.
+- **Writing an extension expecting access to `private` fields**: Because extensions compile to external static methods, they can only access `public` / `internal` members (unless declared inside that class itself!).
+- **Trying to initialize an extension property (`val String.tag = "x"`)**: Fails to compile—only custom `get()` (no `field`) is valid because you can't add fields to an existing class.
+- **Over-polluting global namespace with `Any.log()`**: Top-level extensions on `Any` or `String` appear in IDE autocomplete everywhere across your app; scope helpers tightly or mark them `private` / `internal`!
+
+## Performance & bytecode
+- Zero extra allocation or reflection! Calling `str.wordCount` compiles to the exact same `INVOKESTATIC` JVM instruction as `StringExtKt.getWordCount(str)`.
+
+## Interview Q&A
+
+### Basic
+**Q: Can an extension function access `private` members of the class it extends?**
+A: No (unless declared inside the class itself), because in bytecode it is an external static method outside that class.
+
+**Q: Why can't extension properties have initializers or backing fields (`field`)?**
+A: Extensions don't modify the target class's bytecode or memory layout, so there is nowhere to store a new field on instances of that class.
+
+### Intermediate
+**Q: What happens when a class has a member function and an extension function with the exact same signature?**
+A: The **member function always wins**. However, an extension with a different parameter list cleanly **overloads** the member function.
+
+**Q: Give a real example of a nullable receiver extension.**
+A: `String?.isNullOrEmpty()` or `String?.orEmpty()` in the Kotlin standard library—allowing `nullableText.orEmpty()` to return `""` without needing `?.`.
+
+### Advanced
+**Q: Given `open class A; class B : A(); fun A.say() = "A"; fun B.say() = "B"`, what does `fun printSay(a: A) = println(a.say())` print when called with `printSay(B())`?**
+A: It prints **`"A"`**! Extensions are resolved statically using the parameter's declared compile-time type (`A`), because the bytecode literally calls `FileKt.say(a)` targeting the `say(A)` overload.
+
+**Q: How do you invoke an extension function declared inside another class (member extension)?**
+A: Inside `class Helper { fun String.shout() = uppercase() }`, `String` is the **extension receiver** and `Helper` is the **dispatch receiver** (`this@Helper` vs `this`). Such extensions are only callable within `Helper` (or via `with(helper) { "hi".shout() }`).
+
+## Quick revision
+- Compiles to `public static final method(Receiver $this, ...)` in `*Kt` class
+- **Statically dispatched** by declared compile-time type (NOT runtime type!)
+- Member functions always shadow matching extensions
+- Extension properties cannot have backing fields (`field`) or initializers
+- Nullable receivers (`T?.orEmpty()`) safely handle `null`
+
+## Try It Yourself
+Write a `String?.maskEmail(): String` extension function that returns `"***"` if null/blank or masks everything before `@`, and trace what `val s: CharSequence = "hi"; s.ext()` calls when both `CharSequence.ext()` and `String.ext()` exist.
+
+<QuickCheck
+  question={'Given `open class Parent; class Child : Parent()`, `fun Parent.who() = "P"`, and `fun Child.who() = "C"`, what does `val obj: Parent = Child(); println(obj.who())` print?'}
+  options={[
+    "C, because the runtime instance is Child",
+    "P, because extension functions are resolved statically by declared type (Parent)",
+    "Compile error: ambiguous extension",
+    "Runtime ClassCastException"
+  ]}
+  correctIndex={1}
+  explanation="Extensions compile to static methods chosen at compile time from the variable's declared type (`Parent`), not via dynamic runtime vtable dispatch."
+/>
+
+## References
+- [Extension functions & properties](https://kotlinlang.org/docs/extensions.html)
+- [Scope & dispatch receivers](https://kotlinlang.org/docs/extensions.html#declaring-extensions-as-members)

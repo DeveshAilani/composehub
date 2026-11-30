@@ -1,0 +1,143 @@
+export const meta = {
+  slug: 'java-interop-annotations',
+  title: 'Java Interop: @JvmOverloads, @JvmStatic, @JvmField, @JvmName & @Throws',
+  module: 'kotlin-java-interop',
+  difficulty: 'intermediate',
+  estimatedMinutes: 8,
+  tags: ['java-interop', 'jvmoverloads', 'jvmstatic', 'jvmfield', 'jvmname', 'jvmsuppresswildcards', 'throws'],
+  prerequisites: ['objects-companion-interfaces', 'null-safety-operators'],
+  related: ['reflection-annotations-ksp', 'jvm-bytecode-decompilation'],
+  interviewCount: 9,
+  order: 1,
+}
+
+# Java Interop: `@JvmOverloads`, `@JvmStatic`, `@JvmField`, `@JvmName` & `@Throws`
+
+## Concept
+Kotlin is 100% interoperable with Java because both compile to JVM bytecode—but Kotlin concepts like default arguments, top-level files, `companion object`s, properties, and unchecked exceptions don't map 1-to-1 to clean Java APIs without **`@Jvm*` compiler annotations**.
+
+<Callout type="memory" title="Memory Hook: The 6 @Jvm* Interop Cards">
+- **`@JvmOverloads`**: Generates Java method overloads for Kotlin default parameters.
+- **`@JvmStatic`**: Exposes a `companion`/`object` function as a true Java `static` method.
+- **`@JvmField`**: Exposes a property as a raw public field (skips `get`/`set` generation).
+- **`@JvmName`**: Renames a `*Kt` file or fixes JVM signature clashes (generic erasure / `value class`).
+- **`@JvmSuppressWildcards`**: Removes `? extends` on `List<T>` so Dagger/Retrofit don't break!
+- **`@Throws`**: Declares checked exceptions in bytecode so Java `try/catch` compiles.
+</Callout>
+
+## Why
+Almost every large Android codebase mixes Kotlin with Java SDKs, Dagger/Hilt generated Java code, JUnit `@Rule` fields, or legacy Java modules. Knowing exact `@Jvm*` annotations resolves 99% of interop compilation errors immediately.
+
+## How it works
+1. **`@JvmOverloads`**: For `fun track(event: String, urgent: Boolean = false, retry: Int = 1)`, emits 3 Java methods (`(String)`, `(String, boolean)`, `(String, boolean, int)`).
+2. **`@JvmStatic`**: Without it, Java calls `Analytics.Companion.init()`; with it, Java calls `Analytics.init()` directly.
+3. **`@JvmField`**: Required by JUnit4 `@Rule` (`@Rule @JvmField val rule = ...`) because JUnit expects a public non-private field, NOT a `getRule()` method!
+4. **`@JvmName`**: Fixes type-erasure collisions (`fun List<String>.sortBy(): ...` vs `fun List<Int>.sortBy(): ...` both erase to `sortBy(List)` on JVM—add `@JvmName("sortStrings")`!) and renames `UtilsKt` (`@file:JvmName("PriceUtils")`).
+5. **`@JvmSuppressWildcards`**: Kotlin's `List<out T>` compiles to `List<? extends T>` in Java parameters, which can break Dagger `@Inject` matching (`Set<ViewModel>` vs `Set<? extends ViewModel>`). `@JvmSuppressWildcards` removes `? extends`!
+6. **`@Throws(IOException::class)`**: Allows Java callers to catch checked `IOException` inside `try { ... } catch (IOException e)` without Java complaining `"exception IOException is never thrown"`.
+
+## Code example
+```kotlin
+@file:JvmName("LenskartCurrencyUtils")
+package com.lenskart.util
+
+import java.io.IOException
+
+class PriceFormatter @JvmOverloads constructor(
+    private val currency: String = "INR",
+    private val includeSymbol: Boolean = true
+) {
+    companion object {
+        // JUnit @Rule or Java static constants without getters:
+        @JvmField
+        val DEFAULT_TAG = "PriceFormatter"
+
+        // Java can call PriceFormatter.fromRupees(500) directly!
+        @JvmStatic
+        fun fromRupees(amount: Int): String = "₹$amount"
+    }
+
+    @Throws(IOException::class)
+    fun loadExchangeRates(path: String): Map<String, Double> {
+        if (path.isEmpty()) throw IOException("Empty path")
+        return emptyMap()
+    }
+}
+
+// Resolving JVM erasure collision with @JvmName:
+@JvmName("sumInts")
+fun List<Int>.total(): Int = sum()
+
+@JvmName("sumDoubles")
+fun List<Double>.total(): Double = sum()
+
+// Fixing Dagger / Retrofit wildcard issues:
+interface CartModuleBridge {
+    fun provideValidators(): Set<@JvmSuppressWildcards Validator>
+}
+interface Validator
+```
+
+## Lenskart-inspired scenario
+In Android Compose UI tests (`ComposeTestRule`), you write `@get:Rule val composeRule = createComposeRule()` (or `@Rule @JvmField val composeRule = ...`). Meanwhile, Dagger 2 multi-bindings in Kotlin fail to compile with `"Set<? extends Interceptor> cannot be provided"` until you annotate `Set<@JvmSuppressWildcards Interceptor>`!
+
+<Callout type="interview" title="30-Second Interview Answer: Kotlin-to-Java Interop Annotations">
+"To make Kotlin APIs clean for Java callers or annotation processors: `@JvmOverloads` generates overloaded constructors/methods for default parameters; `@JvmStatic` promotes `companion object` members to true JVM static methods; `@JvmField` removes getters/setters to expose raw fields (needed for JUnit `@Rule`); `@JvmName` solves type-erasure signature clashes like `List<Int>` vs `List<String>`; `@Throws` surfaces checked exceptions to Java; and `@JvmSuppressWildcards` disables `? extends` wildcards for Dagger/Retrofit."
+</Callout>
+
+## Common mistakes
+- **Using `@JvmOverloads` blindly on Android custom `View` subclasses**:
+  `class LenskartInput @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0) : AppCompatEditText(ctx, attrs, defStyleAttr)` passes `0` instead of `R.attr.editTextStyle`, stripping cursor, underline, and keyboard focus styles! Use secondary constructors instead for `EditText`/`Button` subclasses.
+- **Putting `@Rule` without `@JvmField` or `@get:Rule` in JUnit4**: JUnit throws `ValidationError: The @Rule must be public`.
+- **Forgetting `@file:JvmName` goes BEFORE `package`**: File-level annotations must appear at the very top of the `.kt` file above `package ...`.
+
+## Performance & bytecode
+- `@JvmField` eliminates synthetic `getX()`/`setX()` method generation in `.dex` bytecode—useful for hot constants or public immutable fields in interop layers.
+- `@JvmStatic` inside a `companion object` creates a static bridge method on the outer class delegating to `Companion`, so calling from Java skips an extra `Companion` field lookup.
+
+## Interview Q&A
+
+### Basic
+**Q: Why is `@JvmOverloads` needed when Java calls Kotlin functions with default arguments?**
+A: Java has no default parameter syntax, so without `@JvmOverloads`, Java callers are forced to pass every single argument manually.
+
+**Q: Why do we write `@Rule @JvmField` (or `@get:Rule`) in Android JUnit tests?**
+A: Kotlin properties compile to `private` fields with `public` getters, and annotations on Kotlin properties default to the backing field (or parameter), not the getter. JUnit4 requires either a public field (`@JvmField`) or a public getter (`@get:Rule`).
+
+### Intermediate
+**Q: How do you define both `fun List<String>.print()` and `fun List<Int>.print()` in the same Kotlin file?**
+A: Due to JVM type erasure, both compile to `print(List)`. Annotate at least one with `@JvmName("printInts")` so they get distinct names in JVM bytecode while keeping `list.print()` identical in Kotlin!
+
+**Q: Why do Dagger/Hilt multibindings in Kotlin sometimes require `@JvmSuppressWildcards`?**
+A: Kotlin's `Set<out T>` / `Map<K, out V>` emits Java wildcards (`Set<? extends Interceptor>`), which Dagger treats as a distinct incompatible key from `Set<Interceptor>`. `@JvmSuppressWildcards` drops `? extends`.
+
+### Advanced
+**Q: Why is `@JvmOverloads` dangerous on custom subclasses of `EditText` or `MaterialButton`?**
+A: Defaulting `defStyleAttr: Int = 0` passes `0` into the 3-arg `super(...)` constructor for the 2-arg XML inflation overload `(Context, AttributeSet?)`, overriding the widget's built-in theme style (`R.attr.editTextStyle`) and breaking visual attributes!
+
+## Quick revision
+- `@JvmOverloads` → generates Java overloads for default args (careful on `EditText` views!)
+- `@JvmStatic` → real `static` method in `object`/`companion`
+- `@JvmField` → exposes raw field without `get`/`set` (JUnit `@Rule`)
+- `@JvmName` → fixes erasure collisions & `*Kt` file names
+- `@JvmSuppressWildcards` → fixes Dagger/Retrofit `? extends` mismatches
+- `@Throws(...)` → checked exceptions for Java
+
+## Try It Yourself
+Take two colliding extensions `fun List<String>.averageLength()` and `fun List<Int>.averageLength()`—no, `fun List<String>.merge()` and `fun List<Int>.merge()`—and annotate them with `@JvmName` so both compile cleanly in the same file.
+
+<QuickCheck
+  question="Which annotation fixes a compilation error when two functions `fun List<String>.format()` and `fun List<Int>.format()` collide due to JVM type erasure?"
+  options={[
+    "@JvmOverloads",
+    "@JvmField",
+    "@JvmName",
+    "@JvmSuppressWildcards"
+  ]}
+  correctIndex={2}
+  explanation={'Because JVM erases both `List<String>` and `List<Int>` to raw `List`, `@JvmName("formatInts")` gives one function a distinct method name in bytecode while keeping Kotlin call syntax clean.'}
+/>
+
+## References
+- [Calling Kotlin from Java](https://kotlinlang.org/docs/java-to-kotlin-interop.html)
+- [Calling Java from Kotlin](https://kotlinlang.org/docs/java-interop.html)

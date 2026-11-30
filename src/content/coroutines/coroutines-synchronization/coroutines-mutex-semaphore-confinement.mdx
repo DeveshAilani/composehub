@@ -1,0 +1,160 @@
+export const meta = {
+  slug: 'coroutines-mutex-semaphore-confinement',
+  title: 'Mutex, Semaphore, Atomics & Thread Confinement vs synchronized',
+  module: 'coroutines-synchronization',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['mutex', 'semaphore', 'synchronized', 'atomics', 'confinement', 'deadlock'],
+  prerequisites: ['coroutines-limited-parallelism', 'coroutines-cancellation-internals'],
+  related: ['coroutines-channel-buffered-internals', 'coroutines-android-anr-leak-prevention'],
+  interviewCount: 10,
+  order: 1,
+}
+
+# `Mutex`, `Semaphore`, Atomics & Thread Confinement vs `synchronized`
+
+## Concept
+Standard Java `synchronized(lock)` **blocks the OS thread** AND **forbids calling `suspend` functions inside the lock**! Kotlin Coroutines provides non-blocking, suspension-based primitives: **`Mutex`** (binary mutual exclusion lock), **`Semaphore`** (cap concurrency to `N` permits), **Atomics (`AtomicInteger`)**, and **single-threaded confinement (`limitedParallelism(1)`)**.
+
+<Callout type="memory" title="Memory Hook: Suspend Lock, Not OS Thread">
+- **`synchronized(lock)`**: Freezes the OS thread; compiler **forbids `suspend`** inside it (and using it across threads risks starvation!).
+- **`mutex.withLock { ... }`**: **Suspends** waiting coroutines in a lock-free `LockWaiter` queue—thread stays 100% free, AND `suspend` calls work inside!
+- **Trap**: `Mutex` is **NOT re-entrant**! Calling `mutex.lock()` twice in the same coroutine **DEADLOCKS forever**!
+</Callout>
+
+## Why
+When refreshing an OAuth 2.0 token (`suspend fun refreshToken()`) from 5 simultaneous failed API requests, `synchronized(this)` won't even compile if `refreshToken()` is `suspend`—and blocking threads on `synchronized` freezes worker pools! `Mutex.withLock` lets coroutine #1 suspend while refreshing the token while coroutines #2–#5 suspend cleanly until #1 unlocks.
+
+## How it works
+1. **`Mutex` (`MutexImpl`) Internals**:
+   - Uses an atomic CAS state + lock-free FIFO queue (`LockFreeLinkedListHead`) of `LockWaiter` nodes wrapping suspended `CancellableContinuation`s.
+   - Fast path (`uncontended`): Single atomic CAS acquires lock with **zero suspension**!
+   - Contended path: Enqueues waiter continuation and suspends; `unlock()` directly resumes the next queued waiter!
+2. **`Mutex` is NOT Re-entrant!**
+   - Unlike Java's `synchronized` (which tracks re-entry count per thread), a `Mutex` has no single owning `Thread` (coroutines can jump threads across suspension!). Calling `outer()` holding `mutex.withLock` that calls `inner()` acquiring the **same `mutex`** **deadlocks permanently**!
+3. **`Semaphore(permits)` Internals**:
+   - Same lock-free waiter queue generalized to `N` permits (`availablePermits` atomic counter)—ideal for capping parallel network uploads or DB connections (`semaphore.withPermit { ... }`).
+4. **Choosing the Right Tool**:
+   - Simple `Int`/`Boolean` flag or counter? → **`AtomicInteger` / `AtomicBoolean`** (fastest, lock-free!).
+   - Critical section contains **`suspend`** calls (like OAuth token refresh)? → **`Mutex.withLock`**!
+   - Protecting non-thread-safe `MutableMap` across multiple methods with zero re-entrancy deadlock risk? → **`Dispatchers.Default.limitedParallelism(1)`** (or an Actor/Channel)!
+
+## Code example
+```kotlin
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.atomic.AtomicInteger
+
+// 1. ❌ DEADLOCK TRAP: Mutex is NOT re-entrant!
+class DeadlockTrap {
+    private val mutex = Mutex()
+    suspend fun outer() = mutex.withLock {
+        // inner() // 💀 DEADLOCKS FOREVER waiting for the same mutex!
+    }
+    suspend fun inner() = mutex.withLock { /* ... */ }
+}
+
+// 2. ✅ Real-World OAuth Token Refresh Guard using Mutex.withLock
+class TokenManager(private val authApi: AuthApi) {
+    private val refreshMutex = Mutex()
+    @Volatile private var cachedToken: String? = null
+
+    suspend fun getValidToken(expiredToken: String): String {
+        // Fast check without locking
+        cachedToken?.takeIf { it != expiredToken }?.let { return it }
+
+        return refreshMutex.withLock {
+            // Double-check inside lock! Another coroutine may have refreshed while we waited!
+            val latest = cachedToken
+            if (latest != null && latest != expiredToken) {
+                return@withLock latest
+            }
+            val fresh = authApi.refresh() // ✅ `suspend` works inside Mutex.withLock!
+            cachedToken = fresh
+            fresh
+        }
+    }
+}
+
+// 3. ✅ Semaphore caps max 3 concurrent downloads; AtomicInteger tracks count lock-free
+suspend fun downloadBatch(urls: List<String>) = coroutineScope {
+    val semaphore = Semaphore(permits = 3)
+    val completedCount = AtomicInteger(0)
+
+    urls.map { url ->
+        async(Dispatchers.IO) {
+            semaphore.withPermit {
+                delay(100) // Max 3 concurrent downloads at a time!
+                completedCount.incrementAndGet()
+            }
+        }
+    }.awaitAll()
+}
+
+interface AuthApi { suspend fun refresh(): String }
+```
+
+## Lenskart-inspired scenario
+When 4 home-screen API calls fail simultaneously with `401 Unauthorized`, OkHttp's `Authenticator` / repository calls `tokenManager.getValidToken(expired)`. Thanks to **`Mutex.withLock` + double-checked token comparison**, only **1** coroutine performs the `suspend` `/oauth/refresh` call while the other 3 suspend non-blockingly and immediately receive the newly refreshed JWT!
+
+<Callout type="interview" title="30-Second Interview Answer: Mutex vs synchronized vs limitedParallelism(1)">
+"Java's `synchronized` blocks the OS thread and doesn't allow calling `suspend` functions inside the critical section. Kotlin's `Mutex.withLock` suspends waiting coroutines cleanly in a lock-free queue without blocking threads and supports `suspend` work like refreshing an OAuth token—though `Mutex` is **not re-entrant**, so nested locks on the same `Mutex` deadlock! For counters use `AtomicInteger`; for complex multi-method mutable state without deadlock risk, prefer thread confinement via `limitedParallelism(1)`."
+</Callout>
+
+## Common mistakes
+- **Nested `mutex.withLock` calls (self-deadlock)**: Split private helper methods (`private suspend fun doLockedWork()`) that assume the lock is already held instead of re-acquiring `mutex`!
+- **Calling `mutex.lock()` without `try { ... } finally { mutex.unlock() }`**: If an exception or `CancellationException` throws inside the block, `mutex` stays locked forever! **Always use `mutex.withLock { }`**!
+- **Checking `if (!mutex.isLocked)` before `mutex.lock()`**: Classic TOCTOU race condition—another coroutine can grab the lock between your `if` and `lock()`.
+- **Using `Mutex` around a tiny `counter++`**: `AtomicInteger` (or `kotlinx-atomicfu`) is orders of magnitude faster and lock-free for single primitives!
+
+## Performance & bytecode
+- Both `Mutex` (`MutexImpl`) and `Semaphore` (`SemaphoreImpl`) use lock-free segment queues derived from `kotlinx.coroutines`' `BufferedChannel`/segment design (since Coroutines 1.7+)—meaning zero extra waiter node allocations in low contention and high throughput under heavy concurrency!
+
+## Interview Q&A
+
+### Basic
+**Q: Why can't you call `delay()` or another `suspend` function inside `synchronized(lock) { ... }`?**
+A: `synchronized` pins the OS thread lock to the current thread (`monitorenter`/`monitorexit`), whereas a `suspend` function may pause, release the thread, and resume on a completely different thread—breaking monitor unlock invariants. Kotlin forbids it at compile time.
+
+**Q: Why should you always use `mutex.withLock { }` instead of manual `lock()` / `unlock()`?**
+A: `withLock` wraps the body in `try/finally`, guaranteeing `unlock()` executes even if an exception or `CancellationException` occurs.
+
+### Intermediate
+**Q: Is Kotlin's `Mutex` re-entrant like Java's `synchronized`?**
+A: **No!** `Mutex` has no owning thread, so calling `mutex.withLock` inside another `mutex.withLock` on the same `Mutex` deadlocks forever.
+
+**Q: When would you pick `Semaphore` over `Mutex`?**
+A: `Mutex` allows only **1** coroutine (`Semaphore(1)` without ownership/unlock checks—though `Mutex` adds owner assertions). `Semaphore(n)` allows up to **`n`** coroutines concurrently (e.g. max 3 uploads or 5 DB connections).
+
+### Advanced
+**Q: Explain how `Mutex` handles cancellation while a coroutine is suspended waiting inside `mutex.lock()`.**
+A: `Mutex.lock()` uses `suspendCancellableCoroutine` under the hood. If the waiting coroutine is cancelled before acquiring the lock, its waiter cell is marked cancelled and it wakes up with `CancellationException` without ever owning or leaking the lock! (And if `unlock()` races simultaneously with cancellation, ownership passes cleanly to the next active waiter.)
+
+## Quick revision
+- Never call `suspend` inside `synchronized` (blocks thread + disallowed)
+- `Mutex.withLock` suspends cleanly (NOT re-entrant -> watch for self-deadlock!)
+- `Semaphore(n).withPermit` limits concurrency to `n`
+- `AtomicInteger` for single counters; `limitedParallelism(1)` for multi-method state confinement
+- Double-check inside `Mutex` for idempotent tasks like OAuth token refresh!
+
+## Try It Yourself
+Write a `suspend fun safeIncrement()` demo launching 100 coroutines x 1,000 increments comparing (a) unsynchronized `var count` (race!), (b) `Mutex.withLock`, (c) `AtomicInteger`, and (d) `Dispatchers.Default.limitedParallelism(1)`!
+
+<QuickCheck
+  question="What happens if coroutine A acquires `mutex.withLock { helper() }` where `helper()` ALSO calls `mutex.withLock { ... }` on the same Mutex?"
+  options={[
+    "Kotlin increments the re-entry counter and proceeds normally",
+    "It throws IllegalMonitorStateException immediately",
+    "It DEADLOCKS forever because Kotlin's Mutex is not re-entrant",
+    "It automatically spins up a new thread to acquire the second lock"
+  ]}
+  correctIndex={2}
+  explanation="Unlike Java's `synchronized`, Kotlin's `Mutex` is NOT re-entrant (coroutines are not tied to one thread). Acquiring the same `Mutex` recursively suspends waiting for itself forever."
+/>
+
+## References
+- [Shared mutable state & Mutex](https://kotlinlang.org/docs/shared-mutable-state-and-concurrency.html#mutual-exclusion)
+- [Mutex & Semaphore API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.sync/)

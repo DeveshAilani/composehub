@@ -1,0 +1,137 @@
+export const meta = {
+  slug: 'functions-lambdas-hof',
+  title: 'Functions, Default Args, Lambdas, SAM & Closures',
+  module: 'kotlin-functions-lambdas',
+  difficulty: 'beginner',
+  estimatedMinutes: 9,
+  tags: ['functions', 'lambdas', 'higher-order', 'sam', 'fun-interface', 'closures', 'infix'],
+  prerequisites: ['kotlin-basics-variables'],
+  related: ['scope-functions', 'inline-noinline-crossinline'],
+  interviewCount: 8,
+  order: 1,
+}
+
+# Functions, Default Args, Lambdas, SAM & Closures
+
+## Concept
+Kotlin treats functions as **first-class citizens**: you can assign them to variables, pass them as arguments, return them, and omit trailing parentheses when a lambda is the last parameter. Default & named arguments eliminate Java's builder/overloading clutter.
+
+<Callout type="memory" title="Memory Hook: SAM vs Function Type">
+- **`(Product) -> Unit`**: Pure Kotlin function type (best for lambdas and Compose callbacks).
+- **`fun interface OnSelectListener`**: Kotlin **SAM** (Single Abstract Method) interface—gives you lambda syntax in Kotlin *plus* a named interface for Java callers!
+</Callout>
+
+## Why
+In Java, configuring an object with 5 optional parameters required telescoping constructors or verbose Builder boilerplate, and callbacks required anonymous inner classes (`new View.OnClickListener() { ... }`). Kotlin solves both with default arguments and clean lambda syntax.
+
+## How it works
+1. **Default & Named Arguments**: Define `fun load(page: Int = 1, limit: Int = 20)` and call `load(limit = 50)`. Note: Java callers don't see defaults unless you add `@JvmOverloads`.
+2. **Trailing Lambda & Implicit `it`**: When the last parameter is a function type, move `{ ... }` outside `(...)`. Single-parameter lambdas expose `it` automatically.
+3. **Returns inside Lambdas**: An unqualified `return` inside a **normal (non-inline)** lambda is forbidden! Use labeled return (`return@forEach`) or convert the function to `inline`.
+4. **SAM Conversions (`fun interface`)**: Marking a 1-method interface `fun interface` lets callers pass `{ ... }` cleanly instead of `object : Listener { ... }`.
+5. **Closures & Variable Capture**: Unlike Java (which forces captured locals to be `effectively final`), Kotlin lets a lambda capture and **mutate** a local `var`! Under the hood, Kotlin wraps that `var` in a `Ref.IntRef` / `Ref.ObjectRef` heap wrapper!
+6. **`infix` & `tailrec`**: `infix` enables readable DSL syntax (`"id" to 42`); `tailrec` compiles tail-recursive functions into a fast `while` loop with zero stack overflow risk.
+
+## Code example
+```kotlin
+// 1. Default + Named arguments + Single-expression body
+fun formatPrice(
+    amount: Int,
+    currency: String = "₹",
+    showDecimal: Boolean = false
+): String = if (showDecimal) "$currency$amount.00" else "$currency$amount"
+
+// 2. SAM interface (`fun interface`)
+fun interface PriceFormatter {
+    fun format(amount: Int): String
+}
+
+// 3. Higher-order function with trailing lambda
+fun renderProducts(
+    prices: List<Int>,
+    formatter: PriceFormatter = PriceFormatter { "₹$it" },
+    onEachFormatted: (String) -> Unit
+) {
+    prices.forEach { price ->
+        if (price <= 0) return@forEach // Labeled return skips this item only!
+        onEachFormatted(formatter.format(price))
+    }
+}
+
+// 4. Closure capturing mutable `var` (compiles to Ref.IntRef!)
+fun countAffordable(prices: List<Int>, budget: Int): Int {
+    var count = 0
+    prices.forEach { if (it <= budget) count++ }
+    return count
+}
+
+// 5. Tail-recursive function compiled into an iterative loop
+tailrec fun findRootCategory(cat: Category): Category =
+    if (cat.parent == null) cat else findRootCategory(cat.parent)
+```
+
+## Lenskart-inspired scenario
+In Compose UI and repository layers, `ProductCard(product, onClick = { ... }, onWishlistToggle = { ... })` passes lambdas cleanly with trailing-lambda syntax, while `fun interface FilterRule { fun matches(frame: Frame): Boolean }` allows product filtering rules to be written cleanly as concise lambdas `{ it.price < 2000 }` or reusable named rule classes.
+
+<Callout type="interview" title="30-Second Interview Answer: How Kotlin Closures Mutate Local Vars">
+"Java lambdas can only read effectively-final local variables, whereas Kotlin lambdas can read and mutate local `var`s. Under the hood, the Kotlin compiler boxes any mutated local `var` captured by a non-inline lambda inside a small wrapper object like `kotlin.jvm.internal.Ref$IntRef` (holding a mutable `.element` field) so both the outer function and the lambda object share the same mutable reference on the heap."
+</Callout>
+
+## Common mistakes
+- **Using bare `return` inside `forEach`**: Since `forEach` IS `inline`, `return` inside `list.forEach { return }` exits the **entire outer function**, NOT just the loop iteration! Use `return@forEach` to act like `continue`—or use a standard `for` loop when you need `break`/`continue`.
+- **Adding `@JvmOverloads` carelessly on Android `View` constructors**: `class CustomView @JvmOverloads constructor(ctx, attrs = null, defStyleAttr = 0)` can break `EditText`/`MaterialButton` subclasses that expect a different default `defStyleAttr` (`R.attr.editTextStyle`) instead of `0`!
+- **Forgetting `tailrec` requirement**: The recursive call MUST be the very last operation (`1 + sum(n - 1)` is NOT tail-recursive; use an accumulator parameter!).
+
+## Performance & bytecode
+- Non-inline lambdas compile to `Function0..Function22` (or `FunctionN`) instances. Non-capturing lambdas (that don't touch outer variables) are compiled as **reused static singletons**, whereas capturing lambdas allocate a new object on every call!
+- Calling `inline` functions (`let`, `apply`, `forEach`, `filter` on `Iterable`) avoids creating `Function` objects and `Ref.*Ref` wrappers entirely.
+
+## Interview Q&A
+
+### Basic
+**Q: What is the difference between `return` and `return@label` inside a lambda?**
+A: `return` (only valid in `inline` lambdas) returns from the nearest enclosing `fun` (non-local return). `return@label` returns only from the lambda itself.
+
+**Q: What is a `fun interface` (SAM interface)?**
+A: An interface with exactly one abstract method. Callers can instantiate it directly using a concise lambda `{ ... }` instead of `object : InterfaceName { ... }`.
+
+### Intermediate
+**Q: How can Kotlin lambdas mutate local `var` variables when Java lambdas cannot?**
+A: The Kotlin compiler wraps the captured local `var` inside a `Ref.IntRef` / `Ref.ObjectRef` heap container (`final IntRef count = new IntRef()`). The reference to the container is `final` for the JVM, while `count.element` mutates freely!
+
+**Q: When does a lambda NOT allocate a new object on the JVM?**
+A: (1) When passed to an `inline` function (bytecode is pasted directly), or (2) when the lambda captures no outer variables—Kotlin/JVM compiles stateless lambdas into a cached singleton instance (`INSTANCE`).
+
+### Advanced
+**Q: What happens if you call `return` inside `list.forEach { if (it == 0) return }`?**
+A: Because `forEach` is an `inline` function, `return` executes a **non-local return**, immediately exiting the enclosing function! To skip one item (like `continue`), you must write `return@forEach`.
+
+**Q: What are the constraints on an `infix` function?**
+A: It must be a member function or an extension function, must have **exactly one** parameter, and that parameter cannot accept `vararg` or have a default value.
+
+## Quick revision
+- Default + named args replace telescoping overloads (add `@JvmOverloads` for Java callers)
+- Non-capturing lambdas = singleton; capturing non-inline lambdas = new allocation
+- Mutating a local `var` in a non-inline lambda wraps it in `Ref.*Ref`
+- `fun interface` enables SAM lambda syntax for custom interfaces
+- Beware `return` inside `forEach`—it exits the outer function!
+
+## Try It Yourself
+Write an `infix fun Int.discountPercent(percent: Int): Int` extension and a `fun interface Validator { fun isValid(input: String): Boolean }` and invoke both using clean trailing/infix syntax.
+
+<QuickCheck
+  question="What does Kotlin generate in JVM bytecode when a non-inline lambda increments an outer local `var count = 0`?"
+  options={[
+    "It refuses to compile unless count is val",
+    "It automatically makes count atomic using AtomicInteger",
+    "It wraps count inside a Ref.IntRef heap object so the wrapper reference stays final while .element mutates",
+    "It copies count by value and discards changes after the lambda finishes"
+  ]}
+  correctIndex={2}
+  explanation="The JVM only allows final variables to be captured by inner/lambda classes, so Kotlin wraps mutated local vars in a final Ref.IntRef container whose `.element` field can be mutated."
+/>
+
+## References
+- [Functions & parameters](https://kotlinlang.org/docs/functions.html)
+- [Higher-order functions and lambdas](https://kotlinlang.org/docs/lambdas.html)
+- [Functional (SAM) interfaces](https://kotlinlang.org/docs/fun-interfaces.html)

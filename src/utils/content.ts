@@ -1,7 +1,10 @@
+import type { ActiveSubjectSlug } from './subjects'
+
 export interface TopicMeta {
   slug: string;
   title: string;
   module: string;
+  subject?: ActiveSubjectSlug;
   difficulty: 'beginner' | 'intermediate' | 'advanced';
   estimatedMinutes: number;
   tags: string[];
@@ -14,6 +17,7 @@ export interface TopicMeta {
 export interface Module {
   slug: string;
   title: string;
+  subject?: ActiveSubjectSlug;
   topics: TopicMeta[];
 }
 
@@ -25,11 +29,12 @@ export interface SearchResult {
   slug: string;
   title: string;
   module: string;
+  subject?: ActiveSubjectSlug;
   excerpt: string;
   tags: string[];
 }
 
-const moduleOrder = [
+const composeModuleOrder = [
   'fundamentals',
   'ui-components',
   'layout-system',
@@ -50,7 +55,40 @@ const moduleOrder = [
   'advanced-interview',
 ];
 
+const kotlinModuleOrder = [
+  'kotlin-fundamentals',
+  'kotlin-null-safety',
+  'kotlin-functions-lambdas',
+  'kotlin-oop-classes',
+  'kotlin-generics-variance',
+  'kotlin-collections-sequences',
+  'kotlin-extensions-dsl',
+  'kotlin-inline-bytecode',
+  'kotlin-error-handling',
+  'kotlin-java-interop',
+  'kotlin-coroutines-essentials',
+  'kotlin-reflection-codegen',
+  'kotlin-testing-kmp',
+  'kotlin-interview-mastery',
+];
+
+const coroutinesInternalsModuleOrder = [
+  'coroutines-foundations',
+  'coroutines-context-start',
+  'coroutines-dispatchers',
+  'coroutines-builders-scopes',
+  'coroutines-job-lifecycle',
+  'coroutines-cancellation-timeouts',
+  'coroutines-exception-handling',
+  'coroutines-synchronization',
+  'coroutines-channels-select',
+  'coroutines-android-lifecycle',
+  'coroutines-testing-internals',
+  'coroutines-interview-mastery',
+];
+
 const moduleLabels: Record<string, string> = {
+  // Jetpack Compose modules (unchanged)
   'fundamentals': 'Compose Fundamentals',
   'ui-components': 'UI Elements & Forms',
   'layout-system': 'Layouts & Scaffold',
@@ -69,10 +107,46 @@ const moduleLabels: Record<string, string> = {
   'performance': 'Performance Optimization',
   'testing-accessibility': 'Testing & Accessibility',
   'advanced-interview': 'Real-World Projects & Interview Prep',
+
+  // Kotlin modules
+  'kotlin-fundamentals': 'Kotlin Fundamentals & Type System',
+  'kotlin-null-safety': 'Null Safety & Initialization',
+  'kotlin-functions-lambdas': 'Functions, Lambdas & Scope Functions',
+  'kotlin-oop-classes': 'Classes, Data, Sealed & Value Types',
+  'kotlin-generics-variance': 'Generics, Variance & Projections',
+  'kotlin-collections-sequences': 'Collections & Lazy Sequences',
+  'kotlin-extensions-dsl': 'Extensions, Delegation & DSLs',
+  'kotlin-inline-bytecode': 'Inline, Reified & Bytecode Internals',
+  'kotlin-error-handling': 'Exceptions, Result & Error Contracts',
+  'kotlin-java-interop': 'Java Interoperability & JVM Annotations',
+  'kotlin-coroutines-essentials': 'Coroutines & Flow Essentials',
+  'kotlin-reflection-codegen': 'Annotations, Reflection & KSP',
+  'kotlin-testing-kmp': 'Kotlin Testing & Multiplatform (KMP)',
+  'kotlin-interview-mastery': 'Memory Hooks & Senior Interview Prep',
+
+  // Coroutines & Internal modules
+  'coroutines-foundations': 'Coroutines Foundations & CPS State Machine',
+  'coroutines-context-start': 'CoroutineContext & CoroutineStart Modes',
+  'coroutines-dispatchers': 'Dispatchers & DefaultScheduler Internals',
+  'coroutines-builders-scopes': 'Builders & Structured Concurrency Scopes',
+  'coroutines-job-lifecycle': 'Job Lifecycle & JobSupport State Machine',
+  'coroutines-cancellation-timeouts': 'Cancellation, Timeouts & Callback Bridges',
+  'coroutines-exception-handling': 'Exception Propagation & Safety Traps',
+  'coroutines-synchronization': 'Mutex, Semaphore & Thread Confinement',
+  'coroutines-channels-select': 'Channel Internals & Select Expressions',
+  'coroutines-android-lifecycle': 'Android Scopes, Lifecycle & ANR Safety',
+  'coroutines-testing-internals': 'Testing Coroutines & TestCoroutineScheduler',
+  'coroutines-interview-mastery': 'Senior Coroutines Internals Cheat Sheet',
 };
 
-export function getModuleOrder(): string[] {
-  return moduleOrder;
+export function getModuleOrder(subject: ActiveSubjectSlug = 'jetpack-compose'): string[] {
+  if (subject === 'kotlin') return kotlinModuleOrder;
+  if (subject === 'coroutines-internals') return coroutinesInternalsModuleOrder;
+  return composeModuleOrder;
+}
+
+export function getAllModuleOrder(): string[] {
+  return [...kotlinModuleOrder, ...coroutinesInternalsModuleOrder, ...composeModuleOrder];
 }
 
 export function getModuleLabel(slug: string): string {
@@ -121,11 +195,11 @@ export function searchTopics(modules: Module[], query: string): SearchResult[] {
       
       if (titleMatch || tagMatch || slugMatch) {
         let excerpt = '';
-        // We'll extract excerpt from content if available
         results.push({
           slug: topic.slug,
           title: topic.title,
           module: module.slug,
+          subject: topic.subject,
           excerpt,
           tags: topic.tags,
         });
@@ -151,6 +225,10 @@ export function getDifficultyColor(difficulty: string): string {
     case 'advanced': return '#ef4444';
     default: return 'var(--color-fg-muted)';
   }
+}
+
+export function getDifficultyBg(difficulty: string): string {
+  return `color-mix(in srgb, ${getDifficultyColor(difficulty)} 14%, transparent)`;
 }
 
 export function getDifficultyLabel(difficulty: string): string {

@@ -1,0 +1,150 @@
+export const meta = {
+  slug: 'kotlin-memory-hooks-cheatsheet',
+  title: 'Kotlin Interview Cheat Sheet: 30-Second Answers & Tricky Snippets',
+  module: 'kotlin-interview-mastery',
+  difficulty: 'advanced',
+  estimatedMinutes: 12,
+  tags: ['interview', 'cheatsheet', 'memory-hooks', 'tricky-questions', 'kotlin-summary'],
+  prerequisites: ['inline-noinline-crossinline', 'generics-variance-projections', 'coroutines-exceptions-channels-flow'],
+  related: ['kotlin-basics-variables', 'scope-functions', 'reified-type-parameters'],
+  interviewCount: 12,
+  order: 1,
+}
+
+# Kotlin Interview Cheat Sheet: 30-Second Answers & Tricky Snippets
+
+## Concept
+This capstone lesson distills **every high-frequency Kotlin interview topic** into:
+1. A **Rapid-Fire Comparison Matrix** (easy to remember at a glance)
+2. **Tricky "What Is the Output?" Snippets** interviewers love testing
+3. **30-Second Verbal Interview Scripts** so you explain internals clearly and confidently!
+
+## 1. Master Comparison Matrix (60-Second Memory Refresh)
+
+| Pair | Key Difference & Easy Rule |
+|------|----------------------------|
+| **`val` vs `const val`** | `val` = runtime read-only ref (`get()`); `const val` = compile-time primitive/String inlined into callers (`public static final`). |
+| **`==` vs `===`** | `==` = structural equality (`equals()`, null-safe); `===` = referential equality (exact same heap address). |
+| **`Any` vs `Unit` vs `Nothing`** | `Any` = root (`Object`); `Unit` = 1 instance (`void`); `Nothing` = 0 instances, bottom type (never returns: `throw`/`return`). |
+| **`lateinit` vs `by lazy`** | `lateinit var` = pushed externally later, no primitives/nullables (`::p.isInitialized`); `by lazy` = `val` pulled once on first read, thread-safe. |
+| **`apply` vs `also` vs `let` vs `run` vs `with`** | **AA = returns Object** (`apply`=`this`, `also`=`it`); **LRW = returns Lambda Result** (`let`=`it`, `run`=`this`, `with(x)`=`this`). |
+| **`enum` vs `sealed interface`** | `enum` = fixed singleton constants (`Enum.entries`); `sealed interface` = distinct per-state data + multiple inheritance + exhaustive `when`. |
+| **`typealias` vs `@JvmInline value class`** | `typealias` = zero safety nickname; `value class` = distinct compile-time wrapper unboxed to raw primitive at runtime. |
+| **`Iterable` vs `Sequence`** | `Iterable` = eager vertical (temp lists, `inline` ops); `Sequence` = lazy horizontal (0 temp lists, short-circuits on `first`/`take`). |
+| **`out` vs `in` (PECS)** | `out T` = covariant Producer (`? extends T`, read-only); `in T` = contravariant Consumer (`? super T`, write-only). |
+| **`inline` vs `noinline` vs `crossinline`** | `inline` = paste bytecode (0 alloc + `reified` + non-local `return`); `noinline` = keep real object; `crossinline` = inline inside `Runnable`/thread, forbid non-local `return`. |
+| **`Job` vs `SupervisorJob`** | `Job` = 1 child fails → cancels parent & siblings; `SupervisorJob` = child failure isolated, siblings keep running. |
+| **`StateFlow` vs `SharedFlow` vs `Channel`** | `StateFlow` = hot UI state (initial value + replay 1 + distinct); `SharedFlow` = broadcast events; `Channel` = 1-to-1 queue. |
+
+## 2. Tricky "What Is the Output?" Interview Traps
+
+### Trap 1: Static Dispatch of Extension Functions
+```kotlin
+open class Shape
+class Circle : Shape()
+
+fun Shape.label() = "Shape"
+fun Circle.label() = "Circle"
+
+fun main() {
+    val s: Shape = Circle()
+    println(s.label())
+}
+```
+- **Output**: **`Shape`** (NOT `Circle`!)
+- **Why**: Extension functions compile to static methods (`ShapeKt.label(Shape)`) resolved at **compile time** using the declared variable type (`Shape`), not runtime polymorphism!
+
+### Trap 2: `data class` Body Property Exclusion
+```kotlin
+data class User(val id: Int) {
+    var score: Int = 0
+}
+fun main() {
+    val u1 = User(1).apply { score = 10 }
+    val u2 = User(1).apply { score = 99 }
+    println(u1 == u2)
+}
+```
+- **Output**: **`true`**
+- **Why**: `data class` generates `equals()`, `hashCode()`, `toString()`, `copy()`, and `componentN()` ONLY from **primary constructor** properties (`id`). Body property `score` is ignored!
+
+### Trap 3: `init` & Constructor Execution Order
+```kotlin
+class Box(x: Int) {
+    val a = println("1. a=$x")
+    init { println("2. init1") }
+    val b = println("3. b")
+    constructor() : this(5) { println("4. secondary") }
+}
+fun main() { Box() }
+```
+- **Output**: `1. a=5` → `2. init1` → `3. b` → `4. secondary`
+- **Why**: `: this(5)` runs primary path first (top-to-bottom properties + `init` blocks), then secondary constructor body runs very last!
+
+### Trap 4: Non-Local Return Inside `forEach`
+```kotlin
+fun findThree() {
+    listOf(1, 2, 3, 4).forEach {
+        if (it == 3) return
+        print("$it ")
+    }
+    print("Done")
+}
+```
+- **Output**: **`1 2 `** (NO `"Done"`!)
+- **Why**: `forEach` is an `inline` function, so bare `return` exits **`findThree()`** itself! Use `return@forEach` to act like `continue`.
+
+### Trap 5: `?.let { } ?: fallback` When Lambda Returns `null`
+```kotlin
+val input: String? = "Lenskart"
+val out = input?.let { null } ?: "Empty"
+println(out)
+```
+- **Output**: **`Empty`**
+- **Why**: `let` returns the result of its lambda (`null`), which triggers `?: "Empty"` even though `input` was non-null!
+
+### Trap 6: Coroutine `runCatching` Swallowing Cancellation
+```kotlin
+suspend fun load() = runCatching {
+    delay(5000)
+    "Data"
+}
+```
+- **Bug**: If the caller cancels the coroutine at 100ms, `runCatching` catches `CancellationException` and returns `Result.failure(CancellationException)` instead of letting structured concurrency propagate cancellation! Always rethrow `CancellationException`.
+
+## 3. Lenskart-Style Verbal Interview Scripts
+
+<Callout type="interview" title="Script 1: Explain Inline + Reified in 20 Seconds">
+"Normally, passing a lambda allocates an anonymous `Function` object on the heap, and JVM type erasure wipes out generic type `<T>` at runtime. Marking a small function `inline` tells the compiler to paste both the function body and lambda bytecode directly into every call site—eliminating heap allocations. Because the concrete type is known at each call site, adding `reified` lets the compiler substitute `T::class.java` directly into the pasted code."
+</Callout>
+
+<Callout type="interview" title="Script 2: Explain Collections vs Sequences in 20 Seconds">
+"Standard `List` operators like `.filter` and `.map` execute eagerly: step 1 creates a brand-new intermediate `ArrayList` across every element before step 2 runs. `asSequence()` switches to lazy per-element execution: each item passes horizontally through the entire pipeline only when a terminal operator like `.first()` or `.toList()` pulls it—eliminating intermediate allocations and short-circuiting immediately on large datasets."
+</Callout>
+
+<Callout type="interview" title="Script 3: Explain Coroutines + Main-Safety in 20 Seconds">
+"`suspend` doesn't automatically switch threads—it turns a function into a non-blocking state machine via a `Continuation`. To make a `suspend` function main-safe, we switch internally with `withContext(Dispatchers.IO)` for I/O or `Dispatchers.Default` for CPU work. And for parallel work inside a scope, `supervisorScope` prevents one failing API call from cancelling sibling calls."
+</Callout>
+
+## 4. Final Pre-Interview Checklist
+- Can you draw `Any?` → `Any` → `Nothing?` → `Nothing` and explain why `?: return` compiles?
+- Can you pick the right scope function (`AA = Object`, `LRW = Result`) without guessing?
+- Can you write `out` vs `in` variance from memory (`out = read/producer`, `in = write/consumer`)?
+- Can you spot all 6 traps above (`extension static dispatch`, `data class body`, `init order`, `forEach return`, `?.let ?: null`, `runCatching + CancellationException`)?
+
+<QuickCheck
+  question="In a senior interview, you're asked: `val a: List<Int> = listOf(1, 2); val b: Any = a; println(b is List<String>)`. Wait — does `b is List<String>` even compile, and why?"
+  options={[
+    "Prints false at runtime",
+    "Prints true at runtime",
+    "Compile error: Cannot check for instance of erased type: List<String> (must use List<*>)",
+    "Throws ClassCastException"
+  ]}
+  correctIndex={2}
+  explanation="Due to JVM type erasure, parameterized generic type checks (`is List<String>`) are rejected at compile time! Only star projections (`is List<*>`) are allowed at runtime."
+/>
+
+## References
+- [Official Kotlin Documentation](https://kotlinlang.org/docs/home.html)
+- [Kotlin Coding Conventions & Idioms](https://kotlinlang.org/docs/idioms.html)
+- [Android Developers: Kotlin for Android](https://developer.android.com/kotlin)

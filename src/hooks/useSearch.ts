@@ -2,11 +2,13 @@ import { useState, useCallback, useMemo, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { Module, SearchResult } from '../utils/content'
 import { formatTitle, getModuleLabel } from '../utils/content'
+import type { ActiveSubjectSlug } from '../utils/subjects'
 import { getSearchIndex, searchIndex } from '../utils/search'
 
 export function useSearch(modules: Module[], onNavigate?: () => void) {
   const navigate = useNavigate()
   const [query, setQuery] = useState('')
+  const [subjectFilter, setSubjectFilter] = useState<'all' | ActiveSubjectSlug>('all')
   const [results, setResults] = useState<SearchResult[]>([])
   const [open, setOpen] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(0)
@@ -29,21 +31,35 @@ export function useSearch(modules: Module[], onNavigate?: () => void) {
     setIndexReady(true)
   }, [])
 
-  const performSearch = useCallback(
-    (q: string) => {
-      setQuery(q)
+  const runSearch = useCallback(
+    (q: string, filter: 'all' | ActiveSubjectSlug) => {
       if (!q.trim()) {
         setResults([])
         setSelectedIndex(0)
         return
       }
-
-      const searchResults = searchIndex(searchIndexData, q, 10)
+      const searchResults = searchIndex(searchIndexData, q, 12, filter)
       setResults(searchResults)
       setSelectedIndex(0)
       setOpen(true)
     },
     [searchIndexData]
+  )
+
+  const performSearch = useCallback(
+    (q: string) => {
+      setQuery(q)
+      runSearch(q, subjectFilter)
+    },
+    [runSearch, subjectFilter]
+  )
+
+  const changeSubjectFilter = useCallback(
+    (filter: 'all' | ActiveSubjectSlug) => {
+      setSubjectFilter(filter)
+      runSearch(query, filter)
+    },
+    [query, runSearch]
   )
 
   const selectResult = useCallback(
@@ -90,6 +106,8 @@ export function useSearch(modules: Module[], onNavigate?: () => void) {
   return {
     query,
     setQuery: performSearch,
+    subjectFilter,
+    setSubjectFilter: changeSubjectFilter,
     results,
     open,
     setOpen,

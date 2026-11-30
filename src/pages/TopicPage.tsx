@@ -26,15 +26,19 @@ import { MdxPre } from '../components/CodeBlock'
 import { Callout, QuickCheck } from '../components/tutorial/Callout'
 import { PhoneMockup } from '../components/tutorial/PhoneMockup'
 import { ComposeDiagram } from '../components/tutorial/ComposeDiagram'
+import { KotlinDiagram } from '../components/tutorial/KotlinDiagram'
+import { CoroutinesDiagram } from '../components/tutorial/CoroutinesDiagram'
 import {
   getAdjacentTopics,
   formatTitle,
   getModuleLabel,
+  getDifficultyBg,
   getDifficultyColor,
   getDifficultyLabel,
   type TopicMeta,
 } from '../utils/content'
-import { getOrderedModules, getTopicMdxModule } from '../utils/modules'
+import { getModulesBySubject, getTopicEntry } from '../utils/modules'
+import { getSubjectBySlug, saveActiveSubject } from '../utils/subjects'
 
 const mdxComponents = {
   pre: MdxPre,
@@ -42,6 +46,8 @@ const mdxComponents = {
   QuickCheck,
   PhoneMockup,
   ComposeDiagram,
+  KotlinDiagram,
+  CoroutinesDiagram,
 }
 
 export default function TopicPage() {
@@ -75,42 +81,48 @@ export default function TopicPage() {
   } = useTTS()
   const { progress: readingProgress, showBackToTop, scrollToTop } = useReadingProgress()
 
-  const allModules = useMemo(() => getOrderedModules(), [])
-  const mdxMod = slug ? getTopicMdxModule(slug) : undefined
-  const Comp = mdxMod?.default || null
+  const topicEntry = useMemo(() => (slug ? getTopicEntry(slug) : undefined), [slug])
+  const subjectSlug = topicEntry?.subject ?? 'jetpack-compose'
+  const subjectInfo = useMemo(() => getSubjectBySlug(subjectSlug), [subjectSlug])
+  const subjectModules = useMemo(() => getModulesBySubject(subjectSlug), [subjectSlug])
+
+  const Comp = topicEntry?.mdx.default || null
   const meta: TopicMeta | null = useMemo(() => {
     if (!slug) return null
-    if (mdxMod?.meta) return mdxMod.meta
-    for (const mod of allModules) {
+    if (topicEntry?.topic) return topicEntry.topic
+    for (const mod of subjectModules) {
       const found = mod.topics.find((t) => t.slug === slug)
       if (found) return found
     }
     return null
-  }, [slug, mdxMod, allModules])
+  }, [slug, topicEntry, subjectModules])
 
   const { prev, next } = useMemo(
-    () => getAdjacentTopics(allModules, slug || ''),
-    [allModules, slug]
+    () => getAdjacentTopics(subjectModules, slug || ''),
+    [subjectModules, slug]
   )
 
   const moduleIndex = useMemo(() => {
     if (!meta) return 0
-    return allModules.findIndex((m) => m.slug === meta.module) + 1
-  }, [allModules, meta])
+    return subjectModules.findIndex((m) => m.slug === meta.module) + 1
+  }, [subjectModules, meta])
 
-  // Scroll to top, update page title & stop TTS when changing topic
+  // Persist active subject, scroll to top, update page title & stop TTS when changing topic
   useEffect(() => {
+    if (topicEntry) {
+      saveActiveSubject(topicEntry.subject)
+    }
     window.scrollTo({ top: 0, behavior: 'instant' })
     stop()
     if (meta?.title) {
-      document.title = `${formatTitle(meta.title)} — ComposeHub`
+      document.title = `${formatTitle(meta.title)} — DroidHub`
     } else if (slug) {
-      document.title = `${formatTitle(slug)} — ComposeHub`
+      document.title = `${formatTitle(slug)} — DroidHub`
     }
     return () => {
-      document.title = 'ComposeHub — Android Jetpack Compose Tutorial'
+      document.title = 'DroidHub — Android & Kotlin Mastery'
     }
-  }, [slug, meta, stop])
+  }, [slug, meta, topicEntry, stop])
 
   // Extract headings for Table of Contents
   useEffect(() => {
@@ -223,7 +235,14 @@ export default function TopicPage() {
                 className="inline-flex items-center gap-1 hover:text-[var(--color-accent)] transition-colors"
               >
                 <Home size={12} />
-                <span>Curriculum</span>
+                <span>Subjects</span>
+              </Link>
+              <ChevronRight size={12} className="text-[var(--color-fg-subtle)]" />
+              <Link
+                to={`/subjects/${subjectSlug}`}
+                className="hover:text-[var(--color-accent)] transition-colors"
+              >
+                {subjectInfo?.title || subjectSlug}
               </Link>
               <ChevronRight size={12} className="text-[var(--color-fg-subtle)]" />
               {meta && (
@@ -248,7 +267,7 @@ export default function TopicPage() {
                     <span
                       className="px-2.5 py-1 rounded-full text-xs font-medium"
                       style={{
-                        backgroundColor: `${getDifficultyColor(meta.difficulty)}1f`,
+                        backgroundColor: getDifficultyBg(meta.difficulty),
                         color: getDifficultyColor(meta.difficulty),
                       }}
                     >
@@ -267,7 +286,7 @@ export default function TopicPage() {
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 {ttsSupported && (
                   <button
                     type="button"

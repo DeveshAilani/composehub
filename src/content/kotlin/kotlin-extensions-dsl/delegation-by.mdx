@@ -1,0 +1,151 @@
+export const meta = {
+  slug: 'delegation-by',
+  title: 'Delegation (by): Class Delegation & Property Delegates',
+  module: 'kotlin-extensions-dsl',
+  difficulty: 'intermediate',
+  estimatedMinutes: 9,
+  tags: ['delegation', 'by', 'class-delegation', 'property-delegation', 'observable', 'viewmodels'],
+  prerequisites: ['objects-companion-interfaces', 'lateinit-vs-lazy'],
+  related: ['extension-functions-properties', 'dsl-operators-infix'],
+  interviewCount: 9,
+  order: 2,
+}
+
+# Delegation (`by`): Class Delegation & Property Delegates
+
+## Concept
+Kotlin supports the **Delegation pattern natively via the `by` keyword** in two forms:
+1. **Class Delegation** (`class MyRepo(cache: Cache) : Cache by cache`): Implements composition over inheritance with **zero forwarding boilerplate**.
+2. **Property Delegation** (`var name: String by Delegate()`): Routes a property's `get()` and `set()` to a reusable helper object (`getValue` / `setValue`).
+
+<Callout type="memory" title="Memory Hook: by = Forward the Work">
+- **Class `by`**: "I implement interface `X` by forwarding every method automatically to field `x`."
+- **Property `by`**: "Whenever someone reads/writes this property, call `delegate.getValue()` / `delegate.setValue()`!"
+</Callout>
+
+## Why
+Inheritance is fragile (`final` by default in Kotlin), yet manual composition in Java forces writing 20 repetitive one-line forwarding methods (`override fun size() = inner.size()`). Similarly, common property behaviors (`lazy`, `SharedPreferences` backing, `remember { mutableStateOf(...) }`, `by viewModels()`) would be duplicated across hundreds of classes without property delegates.
+
+## How it works
+1. **Class Delegation Internals**:
+   - The compiler generates all interface forwarding methods in bytecode routing to the passed delegate object—and you can still `override` specific methods you want to customize!
+   - **Interview Trap**: If the delegate itself calls one of its own methods internally (`this.foo()`), it calls **its own** method, NOT your wrapper's overridden `foo()`!
+2. **Property Delegation Internals**:
+   - Writing `var query: String by PrefDelegate()` generates a hidden field `query$delegate = PrefDelegate()`.
+   - Every read calls `query$delegate.getValue(this, ::query)`.
+   - Every write calls `query$delegate.setValue(this, ::query, newValue)`.
+   - Implement `ReadOnlyProperty<ThisRef, T>` / `ReadWriteProperty<ThisRef, T>` or `operator fun getValue` / `setValue` (even as extension functions, which is how Compose's `var x by remember { mutableStateOf(0) }` works!).
+3. **Built-in Standard Delegates**:
+   - `Delegates.observable(initial) { prop, old, new -> ... }` (callback after every change)
+   - `Delegates.vetoable(initial) { prop, old, new -> new >= 0 }` (reject invalid assignments!)
+   - `val name: String by map` (Map-backed dynamic JSON/config objects!)
+   - `provideDelegate` (validates or configures delegate at declaration time!)
+
+## Code example
+```kotlin
+import kotlin.properties.Delegates
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
+
+// 1. Class Delegation: Decorator pattern with ZERO boilerplate!
+interface ProductStore {
+    fun getFrame(id: Long): String
+    fun clearCache()
+}
+
+class LoggingProductStore(private val delegate: ProductStore) : ProductStore by delegate {
+    // Only override what we want to intercept — `clearCache()` is auto-forwarded!
+    override fun getFrame(id: Long): String {
+        println("Fetching frame $id")
+        return delegate.getFrame(id)
+    }
+}
+
+// 2. Custom Property Delegate (e.g., SharedPreferences / State wrapper)
+class ClampedIntDelegate(private var value: Int, private val range: IntRange) :
+    ReadWriteProperty<Any?, Int> {
+    override fun getValue(thisRef: Any?, property: KProperty<*>): Int = value
+    override fun setValue(thisRef: Any?, property: KProperty<*>, value: Int) {
+        this.value = value.coerceIn(range)
+    }
+}
+
+class LensFilterViewModel {
+    // Custom delegate
+    var minRating: Int by ClampedIntDelegate(4, 1..5)
+
+    // Standard observable & vetoable delegates
+    var selectedCategory: String by Delegates.observable("All") { _, old, new ->
+        println("Category changed: $old -> $new")
+    }
+
+    var maxBudget: Int by Delegates.vetoable(5000) { _, _, new ->
+        new >= 500 // Rejects values below 500!
+    }
+}
+```
+
+## Lenskart-inspired scenario
+Android & Compose rely on `by` everywhere:
+- `private val viewModel: CatalogViewModel by viewModels()` (lazy lifecycle-aware ViewModel lookup via `Lazy<VM>`).
+- `var searchQuery by remember { mutableStateOf("") }` (`MutableState<T>` provides `operator fun getValue` & `setValue` extensions!).
+- `class AnalyticsRepository(private val remote: Api, private val logger: Logger) : Api by remote` cleanly decorates network calls without duplicating 30 Retrofit methods.
+
+<Callout type="interview" title="30-Second Interview Answer: How Property Delegation Works">
+"When you write `var prop: String by MyDelegate()`, Kotlin creates a hidden `prop$delegate` field holding `MyDelegate()`, and delegates every read and write of `prop` to `getValue(thisRef, KProperty)` and `setValue(thisRef, KProperty, value)` operator functions. That's how `by lazy`, `by viewModels()`, `by remember { mutableStateOf(...) }`, and `Delegates.observable` share reusable property logic with clean field-like syntax."
+</Callout>
+
+## Common mistakes
+- **Assuming class delegation gives true virtual `this` polymorphism**: If `delegate.methodA()` calls `this.methodB()`, it invokes `delegate`'s `methodB()`, NOT the outer decorator's `override fun methodB()`.
+- **Creating a new delegate object inside a tight loop or wrong Compose scope**: Remember `by mutableStateOf(0)` without `remember { }` recreates the `MutableState` delegate on every recomposition!
+- **Reflection penalty fear with `KProperty<*>`**: `KProperty<*>` passed to `getValue` is generated as a static array `$$delegatedProperties` once per class—**zero per-call allocation**, though note the static `KProperty` metadata adds minor bytecode size if overused on trivial fields.
+
+## Performance & bytecode
+- Class delegation generates direct method forwarding (`this.$$delegate_0.clearCache()`), which JIT/ART inlines easily at runtime.
+- Property delegates store `static final KProperty[] $$delegatedProperties` once on class load and route property accesses via `getValue`/`setValue`. Notice how `by remember { mutableStateOf("") }` uses **inline `getValue`/`setValue` extensions** on `State<T>` / `MutableState<T>` so reading `searchQuery` compiles straight to `state.getValue()` with zero delegate wrapper overhead!
+
+## Interview Q&A
+
+### Basic
+**Q: What is the difference between class delegation and property delegation?**
+A: Class delegation (`class A(b: B) : B by b`) automatically forwards interface methods of `A` to `b` (composition over inheritance). Property delegation (`val x by Delegate()`) forwards property getter/setter calls to `getValue`/`setValue` on a delegate object.
+
+**Q: Name three built-in delegates in Kotlin's standard library.**
+A: `lazy`, `Delegates.observable`, and `Delegates.vetoable` (plus Map-backed `by map`).
+
+### Intermediate
+**Q: How does `var count by remember { mutableStateOf(0) }` work without implementing `ReadWriteProperty`?**
+A: `getValue` and `setValue` only need to be **`operator` functions** (member or extension!). Compose defines `inline operator fun <T> State<T>.getValue(thisObj: Any?, property: KProperty<*>): T` and `MutableState<T>.setValue(...)`.
+
+**Q: What is the difference between `Delegates.observable` and `Delegates.vetoable`?**
+A: `observable` triggers a callback *after* the property changes. `vetoable` runs *before* assignment and returns a `Boolean`—returning `false` rejects the change and keeps the old value!
+
+### Advanced
+**Q: In `class Wrapper(val inner: Greeter) : Greeter by inner`, if `Wrapper` overrides `fun name()` and `inner.greet()` calls `this.name()`, which `name()` executes?**
+A: `inner`'s `name()` executes—NOT `Wrapper`'s override! Class delegation is pure forwarding/composition; `inner` holds no reference to `Wrapper`.
+
+## Quick revision
+- Class delegation (`: Interface by impl`) = zero-boilerplate Decorator/Composition
+- Inner delegate `this` calls do NOT route back to outer overrides
+- Property delegation (`by Delegate()`) generates `$delegate` + calls `getValue`/`setValue` operators
+- Standard delegates: `lazy`, `observable`, `vetoable`, `map`
+- `by viewModels()` & `by remember { mutableStateOf(...) }` both run on `getValue`/`setValue`
+
+## Try It Yourself
+Build a `NonBlankStringDelegate` implementing `ReadWriteProperty<Any?, String>` that ignores blank assignments (or throws `IllegalArgumentException`) and apply it to a `UserProfile` class's `var displayName: String`.
+
+<QuickCheck
+  question="What happens in `class Wrapper(private val base: Printer) : Printer by base` if `Wrapper` overrides `header()` and `base.printAll()` calls `header()` internally?"
+  options={[
+    "Wrapper.header() is called via dynamic dispatch",
+    "base.header() is called because `base` has no knowledge of `Wrapper`",
+    "Compilation fails unless `header()` is marked open in Wrapper",
+    "Throws StackOverflowError"
+  ]}
+  correctIndex={1}
+  explanation="Class delegation generates simple forwarding methods on `Wrapper`. Inside `base`, `this` is still the `base` instance, so internal calls bypass `Wrapper` overrides."
+/>
+
+## References
+- [Delegation (class by)](https://kotlinlang.org/docs/delegation.html)
+- [Delegated properties](https://kotlinlang.org/docs/delegated-properties.html)
