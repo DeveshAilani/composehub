@@ -4,11 +4,11 @@ export const meta = {
   module: 'kotlin-interview-mastery',
   difficulty: 'advanced',
   estimatedMinutes: 12,
-  tags: ['interview', 'cheatsheet', 'memory-hooks', 'tricky-questions', 'kotlin-summary'],
-  prerequisites: ['inline-noinline-crossinline', 'generics-variance-projections', 'coroutines-exceptions-channels-flow'],
-  related: ['kotlin-basics-variables', 'scope-functions', 'reified-type-parameters'],
-  interviewCount: 12,
-  order: 1,
+  tags: ['interview', 'cheatsheet', 'memory-hooks', 'tricky-questions', 'kotlin-summary', 'qa-bank'],
+  prerequisites: ['inline-noinline-crossinline', 'generics-variance-projections', 'kotlin-suspend-compilation-internals'],
+  related: ['kotlin-coding-problems-senior', 'kotlin-output-tricky-questions', 'kotlin-basics-variables'],
+  interviewCount: 18,
+  order: 3,
 }
 
 # Kotlin Interview Cheat Sheet: 30-Second Answers & Tricky Snippets
@@ -126,11 +126,43 @@ suspend fun load() = runCatching {
 "`suspend` doesn't automatically switch threads—it turns a function into a non-blocking state machine via a `Continuation`. To make a `suspend` function main-safe, we switch internally with `withContext(Dispatchers.IO)` for I/O or `Dispatchers.Default` for CPU work. And for parallel work inside a scope, `supervisorScope` prevents one failing API call from cancelling sibling calls."
 </Callout>
 
-## 4. Final Pre-Interview Checklist
+## 4. Senior & Lead Tiered Interview Question Bank (5–10 YOE)
+
+### Tier 1: Basic Kotlin Interview Questions
+1. **Q: Why does Kotlin have both `val` and `const val`, and what is the difference in bytecode?**
+   A: `val` compiles to a `private final` field + runtime `get()` getter; `const val` (top-level / `object` / `companion` primitive or `String`) compiles to `public static final` and is inlined directly into every caller's bytecode.
+2. **Q: How does `==` differ from `===`, and what trap happens with `Int?` and `===`?**
+   A: `==` checks null-safe structural equality (`equals()`); `===` checks pointer identity. Nullable `Int?` uses JVM `Integer.valueOf()`, which caches `-128..127` (`100 === 100` is `true` while `1000 === 1000` is `false`).
+3. **Q: Compare `apply`, `also`, `let`, `run`, and `with`.**
+   A: **AA = Object** (`apply` uses `this`, `also` uses `it`, both return the receiver). **LRW = Result** (`let` uses `it`, `run` and `with(x)` use `this`, all return the last line).
+4. **Q: Why can a `val list = mutableListOf(1)` still mutate, and how do you communicate immutability?**
+   A: `val` locks only the reference, not internal state. Expose `List<T>` (read-only interface) backed by defensive copies or `kotlinx.collections.immutable.ImmutableList<T>` (crucial for Jetpack Compose skipping!).
+
+### Tier 2: Intermediate Practical Android Questions
+5. **Q: When do you pick `sealed interface` vs `enum class` vs `data class`?**
+   A: `enum` when every constant is a single static instance with identical schema (`Enum.entries`); `data class` for uniform value objects; `sealed interface` for a closed state tree where each variant carries distinct payloads (`Loading`, `Success(items)`, `Error(cause)`) with multi-interface inheritance support.
+6. **Q: How does `lateinit var` differ internally from `by lazy`?**
+   A: `lateinit var` maps to a plain non-final field checked for `null` on read (hence no primitives or nullables allowed) injected later via Hilt/Android lifecycle (`::prop.isInitialized`). `by lazy` uses `LazyThreadSafetyMode.SYNCHRONIZED` double-checked locking to evaluate an immutable `val` once lazily on first read.
+7. **Q: Explain `inline`, `noinline`, `crossinline`, and `reified`.**
+   A: `inline` copies function + lambda bytecode into call sites (zero `FunctionN` allocation + non-local `return`); `noinline` exempts one lambda so it can be stored/returned; `crossinline` preserves inlining inside nested objects/threads while forbidding non-local `return`; `reified` replaces erased `<T>` using the concrete callsite type (`T::class.java`).
+8. **Q: Why does a Kotlin `object` singleton work cleanly across threads without double-checked locking?**
+   A: It compiles to a `private` constructor initialized inside `<clinit>` (`public static final Foo INSTANCE`), protected by the JVM's classloader initialization lock lazily on first access.
+
+### Tier 3: Advanced Internals & Lead Architecture Questions (5–10 YOE)
+9. **Q: How do `suspend` functions suspend without blocking threads, and when does a `suspend` function allocate zero `ContinuationImpl`?**
+   A: `kotlinc` rewrites `suspend` functions via CPS (`Object fn(args, Continuation<T>)`), turning multi-step suspensions into a `switch(label)` state machine storing live locals in `L$0`/`I$0` spill fields and returning `COROUTINE_SUSPENDED` to unwind the stack. When a `suspend` call is the very last tail instruction (`return api.fetch()`), tail-call optimization reuses the caller's `$completion` with zero state machine allocation!
+10. **Q: Explain two hidden bugs in `data class` (`IntArray` equality + `private constructor` copy leak).**
+    A: First, JVM arrays don't override `Object.equals()`, so `data class` compares `IntArray` fields by reference unless you override `equals`/`hashCode` with `contentEquals`/`contentHashCode`. Second, `private constructor` still leaks a public `copy()` unless `@ConsistentCopyVisibility` / `-Xconsistent-data-class-copy-visibility` is enabled!
+11. **Q: What does **K2 compiler (`FIR → IR`)** change compared to K1, and why did Android migrate from KAPT to KSP?**
+    A: K2 replaces K1's `BindingContext` with a unified FIR frontend + shared IR backend (up to 2x faster builds, smarter dataflow smart casts, bundled Compose plugin). KSP replaces KAPT by reading Kotlin AST/FIR symbols natively instead of generating slow intermediate Java stubs (`javac`), cutting codegen time in half and preserving nullability/Multiplatform support.
+12. **Q: How do you prevent hidden heap churn in Kotlin on 60fps/120fps Android screens?**
+    A: Replace `Array<Int>` / `Int?` boxing with `IntArray`, replace `Enum.values()` array cloning with `Enum.entries`, switch large multi-step eager `List` transforms to `asSequence()`, avoid capturing lambdas inside `LazyColumn` scroll paths, keep nested classes non-`inner` (no `this$0` leak), and measure startup/scroll paths with Baseline Profiles + R8 release builds.
+
+## 5. Final Pre-Interview Checklist
 - Can you draw `Any?` → `Any` → `Nothing?` → `Nothing` and explain why `?: return` compiles?
 - Can you pick the right scope function (`AA = Object`, `LRW = Result`) without guessing?
 - Can you write `out` vs `in` variance from memory (`out = read/producer`, `in = write/consumer`)?
-- Can you spot all 6 traps above (`extension static dispatch`, `data class body`, `init order`, `forEach return`, `?.let ?: null`, `runCatching + CancellationException`)?
+- Can you trace `suspend` CPS state machines, `data class` `copy$default` bitmasks, and all 12 Output Traps cleanly?
 
 <QuickCheck
   question="In a senior interview, you're asked: `val a: List<Int> = listOf(1, 2); val b: Any = a; println(b is List<String>)`. Wait — does `b is List<String>` even compile, and why?"

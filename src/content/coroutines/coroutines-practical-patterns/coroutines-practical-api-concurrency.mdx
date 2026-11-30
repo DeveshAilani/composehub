@@ -1,0 +1,179 @@
+export const meta = {
+  slug: 'coroutines-practical-api-concurrency',
+  title: 'Practical Android API Calls: Sequential, Parallel async, Screen Exit & Retry',
+  module: 'coroutines-practical-patterns',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['android', 'api-calls', 'parallel', 'sequential', 'async', 'cancellation', 'retry', 'retrofit'],
+  prerequisites: ['coroutines-structured-scopes', 'coroutines-runcatching-cancellation-trap', 'coroutines-android-lifecycle-scopes'],
+  related: ['coroutines-practical-search-pagination-mvi', 'coroutines-flow-coding-problems'],
+  interviewCount: 11,
+  order: 1,
+}
+
+# Practical Android API Calls: Sequential, Parallel `async`, Screen Exit & Retry
+
+## Concept
+Real production Android ViewModels and Repositories constantly orchestrate **sequential dependencies** (token → checkout), **parallel fan-out `async` calls** (Home Screen fetching Profile + Banner + Cart simultaneously), **partial-degradation `supervisorScope` calls**, **automatic cancellation on screen exit**, and **network retry with jitter + `CancellationException` safety**.
+
+<Callout type="memory" title="Memory Hook: Pick Your API Orchestration Pattern">
+- **A needs result of B?** → **Sequential `suspend`** calls (NO `async` wrapper needed!).
+- **All N APIs mandatory together?** → **`coroutineScope { awaitAll(async { ... }, async { ... }) }`** (cancels peers fast if 1 fails!).
+- **Optional sections degrade gracefully?** → **`supervisorScope` + `runCatchingCancellable`** per `async`!
+- **Auto-cancel on screen back-press?** → Launch in **`viewModelScope`** (`onCleared()` cancels automatically!).
+</Callout>
+
+## Why
+Using `async { a() }.await(); async { b() }.await()` sequentially wastes allocations, forgetting `supervisorScope` crashes the entire Home feed just because a promo banner timed out, and swapping retry wrappers carelessly swallows `CancellationException` so closed screens keep hammering backend servers!
+
+## How it works
+1. **Sequential vs Parallel API Calls**:
+   - **Sequential**: `val auth = api.login(); val profile = api.fetchProfile(auth.id)` — plain `suspend` lines resume sequentially cleanly! Do NOT wrap sequential steps in `async { ... }.await()`.
+   - **Parallel (`coroutineScope` + `async`)**: Call BOTH `val p = async { api.profile() }` and `val c = async { api.cart() }`, THEN call `p.await()` and `c.await()`! Never write `async { api.profile() }.await()` synchronously before launching `cart`!
+2. **All-or-Nothing (`coroutineScope`) vs Graceful Degradation (`supervisorScope`)**:
+   - **`coroutineScope`**: If `cart` throws HTTP 500, **`coroutineScope` cancels `profile` immediately** and rethrows cleanly (fail-fast checkout!).
+   - **`supervisorScope` + individual `runCatchingCancellable` / `try-catch`**: On Home screens, if `recommendationsDeferred.await()` fails, catch the failure safely inside the `async` (or on `.await()`) so `heroBanner` and `categories` still render!
+3. **Cancellation on Screen Exit**:
+   - Every Retrofit/OkHttp coroutine call (using `suspend fun` directly in Retrofit 2.6+) registers an `invokeOnCancellation { call.cancel() }` hook inside `suspendCancellableCoroutine`—meaning leaving a screen immediately closes the **actual HTTP socket** cleanly via `viewModelScope.onCleared()`!
+   - *Config change vs Back navigation*: `viewModelScope` survives screen rotation (no canceled upload or double purchase!) while cancelling automatically when the Fragment/Screen/Activity finishes (`onCleared()`). Use `lifecycleScope` + `repeatOnLifecycle(STARTED)` for UI-visibility-bound streams!
+4. **Production Retry Mechanism (HTTP + Exponential Backoff + Jitter)**:
+   - Retry **transient** errors (`IOException`, HTTP `429`/`503`), NEVER retry `400 Bad Request` / `401 Unauthorized` / `CancellationException`!
+   - Always include **jitter** so thousands of clients recovering from an outage don't DDoS the API in synchronized waves.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.*
+import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.random.Random
+
+// ✅ Safe helper that NEVER swallows CancellationException
+inline fun <T> runCatchingCancellable(block: () -> T): Result<T> = try {
+    Result.success(block())
+} catch (c: CancellationException) {
+    throw c
+} catch (t: Throwable) {
+    Result.failure(t)
+}
+
+class HomeRepository(private val api: LenskartApi) {
+
+    // 1. Sequential dependency (clean plain suspend — NO async needed!)
+    suspend fun placeVerifiedOrder(sku: String): OrderReceipt {
+        val token = api.fetchCheckoutToken()
+        return api.submitOrder(token, sku)
+    }
+
+    // 2. Parallel Mandatory Calls (`coroutineScope` fails fast if either fails!)
+    suspend fun loadCheckoutSummary(userId: String): CheckoutSummary = coroutineScope {
+        val pricing = async { api.fetchPricing(userId) }
+        val address = async { api.fetchDefaultAddress(userId) }
+        CheckoutSummary(pricing.await(), address.await())
+    }
+
+    // 3. Parallel With Graceful Degradation (`supervisorScope` keeps essential data alive!)
+    suspend fun loadHomeFeed(userId: String): HomeFeed = supervisorScope {
+        val bannersDef = async { api.fetchHeroBanners() } // Mandatory
+        val recsDef = async {
+            runCatchingCancellable {
+                retryNetwork(maxRetries = 2) { api.fetchRecommendations(userId) }
+            }
+        }
+        HomeFeed(
+            banners = bannersDef.await(),
+            recommendations = recsDef.await().getOrDefault(emptyList()) // Degrades gracefully!
+        )
+    }
+}
+
+suspend fun <T> retryNetwork(
+    maxRetries: Int = 3,
+    baseDelayMs: Long = 400L,
+    block: suspend () -> T
+): T {
+    var delayMs = baseDelayMs
+    for (attempt in 0..maxRetries) {
+        try {
+            return block()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t // Propagate cancellation immediately!
+            if (attempt == maxRetries || t !is IOException) throw t
+            val jitter = (delayMs * Random.nextDouble(0.8, 1.2)).toLong()
+            delay(jitter)
+            delayMs *= 2
+        }
+    }
+    error("Unreachable")
+}
+
+interface LenskartApi {
+    suspend fun fetchCheckoutToken(): String
+    suspend fun submitOrder(token: String, sku: String): OrderReceipt
+    suspend fun fetchPricing(userId: String): Int
+    suspend fun fetchDefaultAddress(userId: String): String
+    suspend fun fetchHeroBanners(): List<String>
+    suspend fun fetchRecommendations(userId: String): List<String>
+}
+data class OrderReceipt(val id: String)
+data class CheckoutSummary(val total: Int, val address: String)
+data class HomeFeed(val banners: List<String>, val recommendations: List<String>)
+```
+
+## Lenskart-inspired scenario
+When a shopper opens Product Detail (`PDP`), Lenskart loads mandatory **Frame Specs + Price** alongside optional **AR 3D Model + Recently Viewed** concurrently inside `supervisorScope`. If the heavy AR 3D CDN returns 503 after two jittered retries, `PDP` renders product details and "Add to Cart" instantaneously without blocking purchase conversion—and hitting Back immediately cancels the in-flight OkHttp request via `viewModelScope`.
+
+<Callout type="interview" title="30-Second Interview Answer: Parallel API Calls & Graceful Failure">
+"In a repository `suspend` function, use `coroutineScope { async {}; async {} }` when all parallel calls are mandatory so one failure fast-cancels sibling calls. When optional sections (like recommendations or analytics widgets) shouldn't crash the primary screen, wrap parallel calls in `supervisorScope` and handle errors around individual `.await()` / `async` blocks cleanly—always rethrowing `CancellationException` so exiting the screen via `viewModelScope` cancels OkHttp/Retrofit calls cleanly."
+</Callout>
+
+## Common mistakes
+- **Calling `async { a() }.await()` then `async { b() }.await()`**: Runs **100% sequentially** while allocating extra `Deferred` objects! Launch ALL `async` builders first, then `await()` them afterward.
+- **Wrapping `submitOrder()` inside `viewModelScope` instead of `NonCancellable` / WorkManager when persistence matters**: If a user hits "Pay Now" and closes the screen mid-call, `viewModelScope` cancels the coroutine! Critical write mutations (payment sync, offline order queue) belong in an `Application`-scoped repo or **`WorkManager`**.
+- **Using Kotlin stdlib `runCatching` inside `retry` or `supervisorScope`**: Swallows `CancellationException`, leaking exited screens' coroutines silently!
+
+## Performance & internals
+- **Why Retrofit `suspend fun` cancels underlying TCP sockets**: Under the hood, Retrofit wraps `Call.enqueue` inside **`suspendCancellableCoroutine`**, installing `continuation.invokeOnCancellation { call.cancel() }`—aborting ongoing HTTP sockets instead of letting dead downloads consume mobile battery!
+- **Main-safety**: Retrofit's `suspend` adapter executes network serialization/I/O on OkHttp's own dispatcher pool cleanly, resuming on the caller dispatcher without needing redundant `withContext(Dispatchers.IO)` wrappers unless doing heavy Room/JSON parsing manually afterward!
+
+## Interview Q&A
+
+### Basic
+**Q: Why use `suspend fun` directly instead of wrapping every single API call in `async { }.await()`?**
+A: `suspend` functions already run sequentially asynchronously without extra `Deferred` state/job overhead. Only use `async` when launching **multiple concurrent** operations you intend to await together!
+
+**Q: When does `viewModelScope` cancel its active coroutines?**
+A: Inside `ViewModel.clear()` (`onCleared()`), called ONLY when the owner (`Activity`/`Fragment`/`NavBackStackEntry`) finishes permanently—**surviving screen rotation configuration changes**!
+
+### Intermediate
+**Q: If `p1 = async { failFast() }` and `p2 = async { longWork() }` run inside `supervisorScope`, what happens if `p1.await()` is called WITHOUT `try/catch`?**
+A: `supervisorScope` keeps `p2` alive while `p1` runs—*until* `p1.await()` throws directly into `supervisorScope`'s body! Uncaught exceptions inside `supervisorScope`'s direct body **still cancel the entire `supervisorScope` (and `p2`)**. Always wrap `try { p1.await() } catch ...` (or catch inside `async`).
+
+### Advanced
+**Q: Suppose 5 screens simultaneously trigger failed `401` responses calling `refreshToken()`. How do you avoid firing 5 redundant refresh HTTP calls?**
+A: Use **Single-Flight deduplication** via `Mutex` + shared in-flight `Deferred<Token>` (or checking updated token inside `Mutex.withLock` after acquiring the lock), ensuring only the first coroutine calls `authApi.refresh()` while all 5 suspend cleanly waiting for that single result!
+
+## Quick revision
+- Sequential = plain `suspend` calls; Parallel = launch all `async` first → `await()` / `awaitAll()`
+- All-must-succeed = `coroutineScope`; Optional partial fallback = `supervisorScope` + `runCatchingCancellable`
+- Critical writes after exit → App-scoped repo / `WorkManager`; read UI calls → `viewModelScope`
+- Network retry = `IOException`/5xx predicate + exponential backoff + random jitter + rethrow `CancellationException`
+
+## Try It Yourself
+Simulate two parallel `async` calls inside `supervisorScope`: make `recsDef` fail with `IOException`, catch it safely inside `runCatchingCancellable`, and confirm `bannersDef` still finishes!
+
+<QuickCheck
+  question={'In a `ViewModel`, you launch `coroutineScope { val a = async { api1() }; val b = async { api2() }; combine(a.await(), b.await()) }`. What happens if `api1()` throws `IOException` after 100ms while `api2()` takes 2 seconds?'}
+  options={[
+    "coroutineScope waits 2 seconds for api2() before throwing IOException",
+    "coroutineScope immediately cancels api2() cleanly, waits briefly for cancellation cleanup, and propagates IOException",
+    "api2() continues running silently detached in the background",
+    "The exception is silently ignored because async holds exceptions inside Deferred"
+  ]}
+  correctIndex={1}
+  explanation="Inside `coroutineScope`, an uncaught failure inside any child immediately cancels sibling children (`api2`) cleanly and rethrows the exception once structured children finish cancelling."
+/>
+
+## References
+- [Best Practices for Coroutines in Android](https://developer.android.com/kotlin/coroutines/coroutines-best-practices)
+- [Structured Concurrency & Exception Patterns (Manuel Vivo)](https://medium.com/androiddevelopers/exceptions-in-coroutines-ce8da1ec060c)
+- [Cancel Network Requests Cleanly](https://kotlinlang.org/docs/cancellation-and-timeouts.html)

@@ -1,0 +1,145 @@
+export const meta = {
+  slug: 'kotlin-operators-strings-arrays',
+  title: 'Operators, Bitwise Ops, Strings Internals & Arrays vs Lists',
+  module: 'kotlin-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 10,
+  tags: ['operators', 'bitwise', 'strings', 'string-templates', 'arrays', 'intarray'],
+  prerequisites: ['kotlin-basics-variables'],
+  related: ['dsl-operators-infix', 'collections-functional-api', 'jvm-art-memory-allocation'],
+  interviewCount: 8,
+  order: 2,
+}
+
+# Operators, Bitwise Ops, Strings Internals & Arrays vs Lists
+
+## Concept
+Everyday Kotlin code relies heavily on **operators, strings, and arrays**—and senior engineers know how they translate into JVM/ART memory. Understanding Kotlin's infix bitwise operators (`and`, `or`, `shl`), how String templates compile (`StringConcatFactory` vs `StringBuilder`), Kotlin 2.1+ **multi-dollar strings (`$$`)**, and why `IntArray` outperforms `Array<Int>` prevents subtle memory churn bugs in Android lists and graphics code.
+
+<Callout type="memory" title="Memory Hook: Strings Pool, Arrays Unboxed">
+- **`"abc" === "abc"`**: Often `true` for compile-time literals (**String Intern Pool**), `false` for runtime-built strings! Always use `==`.
+- **Bitwise ops have NO `&` / `|`**: Use infix words: `shl`, `shr`, `ushr`, `and`, `or`, `xor`, `.inv()`.
+- **`IntArray` = `int[]` (4 bytes/item)** vs **`Array<Int>` = `Integer[]` (16+ bytes boxed object + pointer/item)**!
+</Callout>
+
+## Why
+In Android SDKs, flags (`Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP`), multi-line JSON/SQL strings, and tight pixel/audio/analytics buffers (`ByteArray`, `IntArray`) show up daily. Knowing what happens beneath syntactic sugar keeps code fast, leak-free, and bug-proof.
+
+## How it works
+1. **Operators & Precedence Traps**:
+   - Standard arithmetic (`+`, `-`, `*`, `/`, `%`), compound (`+=`), prefix/postfix (`++a`, `a++`), range (`..`, `..<`), membership (`in`, `!in`), type check (`is`, `!is`), Elvis (`?:`), equality (`==` null-safe `.equals()`, `===` reference).
+   - **Integer division trap**: `5 / 2 == 2` (truncates toward zero); multiply/convert via `.toDouble()` before dividing!
+   - **No Ternary `?:`**: `if (cond) a else b` is an expression; `?:` is strictly the **Elvis** null-coalescing operator!
+2. **Bitwise Operators (No `<<`, `>>`, `&`, `|`, `^`, `~`)**:
+   - Available on `Int` and `Long`: `shl` (signed shift left), `shr` (signed shift right), `ushr` (unsigned shift right), `and`, `or`, `xor`, `.inv()` (bitwise NOT).
+   - Crucial subtlety: infix calls bind **tighter than `==`** but share precedence carefully—parenthesize bitmasks (`(flags and FLAG_MASK) != 0`)!
+3. **Strings & String Templates Internals**:
+   - Strings are **immutable** (`java.lang.String`). Every concatenation outside a single template allocates a new String unless coalesced by the compiler.
+   - **Single expression `"Hi $user (${user.age})"`**: On JVM bytecode targets 9+ / modern ART, compiles via `invokedynamic` (`StringConcatFactory.makeConcatWithConstants`) or pre-sized `StringBuilder`—much cleaner than `+` chains!
+   - **String concatenation inside a `for` loop (`s += item`)**: Creates a brand-new `StringBuilder` and `String` on **every iteration (`O(n²)`)**! Always use `buildString { ... }` or `joinToString()`.
+   - **`trimIndent()` vs `trimMargin("|")`**: Strip common leading indentation cleanly for SQL/JSON raw literals `"""..."""`.
+   - **Kotlin 2.1+ Multi-Dollar Strings (`$$"""..."""`)**: Prefix with two (or N) `$` signs so `$price` in JSON schema or regex stays literal while `$$price` interpolates!
+4. **Arrays (`Array<T>` vs Primitive Arrays vs `List<T>`)**:
+   - `Array<Int>` = invariant, fixed size, stores **boxed `java.lang.Integer`** heap objects.
+   - `IntArray`, `LongArray`, `ByteArray`, `BooleanArray` = **unboxed JVM primitive arrays** (`int[]`, `long[]`, `byte[]`)—do NOT inherit from `Array<T>`!
+   - Arrays are **invariant** (`Array<String>` is NOT a subtype of `Array<Any>`, preventing Java's `ArrayStoreException` at compile time!), whereas read-only `List<out T>` is covariant!
+   - **Important Trap**: `arrayOf(1, 2) == arrayOf(1, 2)` compares **references (`false`)**, NOT contents! Always use `contentEquals()` (or `contentDeepEquals()` for 2D arrays).
+
+## Code example
+```kotlin
+// 1. Android Bitmask Flags with Kotlin bitwise infix operators
+const val FLAG_EXPRESS = 1 shl 0      // 1 (0b001)
+const val FLAG_GIFT = 1 shl 1         // 2 (0b010)
+const val FLAG_INSURED = 1 shl 2      // 4 (0b100)
+
+fun inspectFlags(flags: Int) {
+    val hasExpress = (flags and FLAG_EXPRESS) != 0
+    val toggledGift = flags xor FLAG_GIFT
+    val clearedInsured = flags and FLAG_INSURED.inv()
+    println("express=$hasExpress, toggled=$toggledGift, cleared=$clearedInsured")
+}
+
+// 2. Efficient String Building & Raw Multi-Dollar Templates (Kotlin 2.1+)
+fun buildOrderJson(sku: String, price: Int): String = $$"""
+    {
+      "$schema": "https://lenskart.com/order.schema.json",
+      "sku": "$$sku",
+      "price": $$price
+    }
+""".trimIndent()
+
+// ❌ O(n²) allocations in loop vs ✅ O(n) single buffer via buildString
+fun joinSkusFast(skus: List<String>): String = buildString(capacity = skus.size * 12) {
+    for (i in skus.indices) {
+        if (i > 0) append(',')
+        append(skus[i])
+    }
+}
+
+// 3. Primitive IntArray vs Boxed Array<Int> vs Array Content Equality
+fun arrayPitfalls() {
+    val unboxed: IntArray = intArrayOf(10, 20, 30)   // JVM int[] (zero boxing!)
+    val copy = intArrayOf(10, 20, 30)
+
+    println(unboxed == copy)             // false! Arrays check reference equality!
+    println(unboxed.contentEquals(copy)) // true! Checks element-by-element!
+}
+```
+
+## Lenskart-inspired scenario
+When generating an analytics batch JSON payload of 2,000 catalog impressions or processing a 1080p AR Try-On camera buffer (`ByteArray` / `IntArray` pixels), using `s += jsonChunk` inside a loop or `Array<Int>` instead of `IntArray` creates tens of megabytes of short-lived Young-Gen garbage per frame—triggering STW GC pauses and dropped frames. Switching to `buildString` and primitive `IntArray` cuts allocation churn to nearly zero.
+
+<Callout type="interview" title="30-Second Interview Answer: Arrays vs Lists & String Internals">
+"On the JVM, `IntArray` compiles to a contiguous primitive `int[]` with zero boxing, while `Array<Int>` compiles to `Integer[]` (boxing every element), and both are fixed-size and **invariant** (unlike Java arrays). Notably, arrays don't override `equals()`, so `intArrayOf(1) == intArrayOf(1)` returns `false` unless you call `.contentEquals()`. For strings, single templates optimize to `StringConcatFactory`/`StringBuilder`, whereas loop concatenation (`s += x`) allocates a new `StringBuilder` every iteration—so loops should always use `buildString`."
+</Callout>
+
+## Common mistakes
+- **Using `==` to compare two `Array`s or `IntArray`s**: Prints `false` even when contents match! Always use `a.contentEquals(b)` (and remember `List` DOES use structural equality: `listOf(1) == listOf(1)` is `true`).
+- **Passing `*intArray` directly to varargs without noticing spread copy cost**: Spread operator `*array` compiles to `Arrays.copyOf(...)`—avoid copying large primitive arrays inside tight loops!
+- **Ignoring integer overflow in expressions**: `Int.MAX_VALUE + 1` silently wraps negative (`-2147483648`); convert to `Long` (`amount.toLong() * qty`) before multiplying currency/timestamp values.
+
+## Performance & bytecode
+- `Array<Int>(1000) { it }` allocates 1,001 heap objects (1 array + up to 1,000 boxed `Integer` objects outside the `-128..127` cache). `IntArray(1000) { it }` allocates **1 heap object** (`4 KB`).
+- `buildString { ... }` uses a single reusable JVM `StringBuilder` and lets you hint `capacity`, preventing array resizing mid-loop.
+
+## Interview Q&A
+
+### Basic
+**Q: How are Kotlin arrays different from Java arrays regarding variance?**
+A: Java arrays are covariant (`String[]` can be passed as `Object[]`, risking runtime `ArrayStoreException`). Kotlin `Array<T>` is **invariant**—`Array<String>` is NOT a subtype of `Array<Any>`, catching array type bugs at compile time!
+
+**Q: Why does Kotlin use `trimIndent()` vs `trimMargin()`?**
+A: `trimIndent()` calculates the minimum shared leading whitespace across non-blank lines and strips it automatically. `trimMargin("|")` strips everything up to and including a chosen prefix marker (`|`), useful when you want explicit leading spaces preserved after the pipe.
+
+### Intermediate
+**Q: What is the output of `val a = intArrayOf(1, 2); val b = intArrayOf(1, 2); println(a == b)` vs `println(a.contentEquals(b))`?**
+A: `false` then `true`. Kotlin translates `==` into `a.equals(b)`, and JVM array classes inherit `Object.equals()` (reference identity). Only `.contentEquals()` (or wrapping in `List` via `.asList()`) compares contents.
+
+### Advanced
+**Q: What compiles for `"Total: ${items.size} items"` vs concatenating strings in a loop?**
+A: On modern JVM/Android targets, a single string template lowers to an efficient `StringConcatFactory.makeConcatWithConstants` (`invokedynamic`) or a single `StringBuilder` with exact segments. Inside a `while`/`for` loop, `res += next` allocates a temporary `StringBuilder` + `toString()` on *each iteration*—giving `O(n²)` work—so always hoist `buildString { ... }` outside the loop.
+
+## Quick revision
+- Bitwise: `shl`, `shr`, `ushr`, `and`, `or`, `xor`, `.inv()` (watch operator precedence with `!=`)
+- Strings: loop concat = `buildString {}`; raw escaped `$` in Kotlin 2.1+ = multi-dollar `$$"""..."""`
+- Arrays: `IntArray` = `int[]` (unboxed); `Array<Int>` = `Integer[]` (boxed); invariance enforced; always compare with `.contentEquals()`
+
+## Try It Yourself
+Write a helper function using `buildString` that formats a flag bitmask (`Int`) using `and` checks and compares two `IntArray` results using `contentEquals()`.
+
+<QuickCheck
+  question={'What does `println(intArrayOf(1, 2) == intArrayOf(1, 2))` print, and why?'}
+  options={[
+    "true, because Kotlin overrides equals() on all collections and arrays",
+    "false, because JVM arrays inherit reference-equality equals() from java.lang.Object",
+    "Compile error: == cannot be applied to primitive arrays",
+    "true only for small arrays cached like Integer(-128..127)"
+  ]}
+  correctIndex={1}
+  explanation="JVM arrays do not override Object.equals(). Both `data class` equals() and direct `==` compare array references unless you call `contentEquals()`."
+/>
+
+## References
+- [Strings & String Templates](https://kotlinlang.org/docs/strings.html)
+- [Arrays & Primitive Type Arrays](https://kotlinlang.org/docs/arrays.html)
+- [Bitwise Operations on Numbers](https://kotlinlang.org/docs/numbers.html#bitwise-operations)

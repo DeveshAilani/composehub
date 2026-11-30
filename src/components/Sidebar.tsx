@@ -9,12 +9,10 @@ import {
   PlayCircle,
   BookOpen,
   ArrowLeft,
-  Code2,
-  Layers,
-  Workflow,
 } from 'lucide-react'
+import { SubjectIcon } from './SubjectIcon'
 import type { Module, TopicMeta } from '../utils/content'
-import { formatTitle, getModuleLabel } from '../utils/content'
+import { formatDurationHHMM, formatTitle, getModuleLabel } from '../utils/content'
 import { ACTIVE_SUBJECTS, type ActiveSubjectSlug } from '../utils/subjects'
 import { useProgress } from '../contexts/ProgressContext'
 import { useLayout } from '../contexts/LayoutContext'
@@ -180,13 +178,7 @@ export function Sidebar({ modules, activeSubject, hideOnDesktop = false }: Sideb
                       : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)] hover:bg-[var(--color-bg-hover)]/60'
                   }`}
                 >
-                  {subj.slug === 'kotlin' ? (
-                    <Code2 size={13} className="flex-shrink-0" />
-                  ) : subj.slug === 'coroutines-internals' ? (
-                    <Workflow size={13} className="flex-shrink-0" />
-                  ) : (
-                    <Layers size={13} className="flex-shrink-0" />
-                  )}
+                  <SubjectIcon slug={subj.slug} size={13} />
                   <span>{subj.shortTitle}</span>
                 </Link>
               )
@@ -347,9 +339,9 @@ export function Sidebar({ modules, activeSubject, hideOnDesktop = false }: Sideb
               <BookOpen size={13} />
               {totalTopics} lessons
             </span>
-            <span className="flex items-center gap-1.5">
+            <span className="flex items-center gap-1.5 tabular-nums">
               <Clock size={13} />
-              {totalMinutes} min
+              {formatDurationHHMM(totalMinutes)} hrs
             </span>
           </div>
           <AuthorLink variant="compact" />

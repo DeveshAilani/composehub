@@ -301,3 +301,76 @@ Use this file to persist context across tasks. Always read this before making up
   - Updated `src/utils/subjects.ts`, `src/utils/content.ts`, `src/utils/modules.ts`, `src/pages/SubjectCurriculumPage.tsx`, `src/pages/HomePage.tsx`, `src/components/Sidebar.tsx`, `src/pages/TopicPage.tsx`, `src/layouts/RootLayout.tsx`, `src/App.tsx`, `src/utils/ttsTextProcessor.ts`, `src/components/SearchModal.tsx`, `src/pages/BookmarksPage.tsx`, `src/pages/ProgressPage.tsx`, `.agents/memory/MEMORY.md`.
 - **Verification**: `verify_topics.mjs` passed across 85 unique slugs (22 Coroutines + 27 Kotlin + 36 Compose); `npm run lint` (0 errors) and `npm run build` passed; live browser verified at `http://localhost:5173/`; committed and pushed to `origin/main`.
 - **Pending**: None.
+
+## 2026-11-30 — Senior/Lead A–Z Enhancement of Kotlin Curriculum (5–10 YOE)
+- **Goal**: Audit and expand the **Kotlin** curriculum exclusively (`1.1` Fundamentals through `1.6` Interview Prep) into a complete Senior/Lead Android (5–10 YOE) A–Z learning path without altering Jetpack Compose (`src/content/modules/**`) or Coroutines & Internal (`src/content/coroutines/**`).
+- **Key Decisions**:
+  - **Existing Track Integrity Preserved**: Kept all 27 existing Kotlin slugs unchanged (so `composehub:progress` / `composehub:bookmarks` `localStorage` state remains intact) and touched zero Compose or Coroutines lessons.
+  - **Expanded from 27 to 37 Lessons across 14 Modules**: Added **10 new Senior/Lead MDX lessons** covering every gap in sections `1.1`–`1.6`:
+    - `kotlin-fundamentals/kotlin-introduction-vs-java.mdx` (Introduction to Kotlin, Kotlin vs Java architecture/trade-offs, interop migration rules; promoted as Kotlin `startSlug`)
+    - `kotlin-fundamentals/kotlin-operators-strings-arrays.mdx` (Operators, bitwise infix flags, `StringConcatFactory` vs `buildString`, Kotlin 2.1+ `$$` multi-dollar templates, `IntArray` vs `Array<Int>`, `.contentEquals()`)
+    - `kotlin-oop-classes/oop-pillars-abstract-vs-interface.mdx` (OOP pillars, Explicit API mode, Abstract Classes vs Interfaces + diamond `super<T>`, nested `class` vs `inner class` `this$0` Activity leak)
+    - `kotlin-functions-lambdas/local-anonymous-references-closures.mdx` (Local functions, anonymous `fun()` local returns vs lambda non-local returns, callable `::` references, `Ref.*Ref` closures)
+    - `kotlin-extensions-dsl/destructuring-typealias-contracts.mdx` (Positional `componentN` destructuring refactor hazards, `typealias` vs `@JvmInline value class`, `kotlin.contracts`)
+    - `kotlin-inline-bytecode/jvm-art-memory-allocation.mdx` (HotSpot JVM vs Android ART `.dex`/`dex2oat`/Baseline Profiles/Zygote COW, Stack vs Heap vs Native, hidden boxing/allocation hotspots)
+    - `kotlin-inline-bytecode/data-class-equals-hashcode-internals.mdx` (`copy$default` bitmask bytecode, `equals()`/`hashCode()` contract, `IntArray` reference-equality trap, `HashMap` mutable key corruption, `@ConsistentCopyVisibility`)
+    - `kotlin-inline-bytecode/kotlin-suspend-compilation-internals.mdx` (K2 FIR → IR pipeline, `@Metadata` Protobuf blobs, `suspend` CPS `ContinuationImpl` `label` state machine & spill fields, tail-call zero-alloc optimization)
+    - `kotlin-interview-mastery/kotlin-coding-problems-senior.mdx` (Thread-safe LRU Cache, Coroutine/Flow Debouncer, Iterative `deepFlatten`, Exponential Backoff + `CancellationException` safety, Monotonic `nanoTime()` Token Bucket Rate Limiter, Idiomatic refactor)
+    - `kotlin-interview-mastery/kotlin-output-tricky-questions.mdx` (12 multi-concept Senior output-based puzzles & compiler explanations)
+  - **Enhanced Existing Core Lessons**: Deepened `kotlin-basics-variables.mdx` (numeric types, `UInt`/`ULong`, no implicit widening, Type Inference & Explicit API Mode traps), updated `kotlin-memory-hooks-cheatsheet.mdx` with a 12-question **Basic / Intermediate / Advanced (5–10 YOE) Oral Interview Bank**, and updated module sort orders across reordered modules.
+  - **Interactive Diagrams & Config**: Added 4 new diagrams (`anonymous-vs-lambda-return`, `jvm-art-memory`, `data-class-equals-internals`, `kotlin-compiler-pipeline`) to `src/components/tutorial/KotlinDiagram.tsx` (16 Kotlin diagrams total), updated `src/utils/subjects.ts` (`startSlug: 'kotlin-introduction-vs-java'`), updated module labels in `src/utils/content.ts`, and added JVM/ART abbreviations (`ART`, `AOT`, `JIT`, `DEX`, `COW`, `HPROF`, `FIR`, `STW`, `NPE`, `TLAB`) to `src/utils/ttsTextProcessor.ts`.
+- **Verification**: `verify_topics.mjs` passed across 95 unique slugs (`37` Kotlin + `36` Compose + `22` Coroutines), `npm run lint` passed (0 errors), `npm run build` succeeded (`2,294` modules transformed in `1.14s`), `http://localhost:5173/` verified visually via browser across `/#/subjects/kotlin`, `/#/topics/jvm-art-memory-allocation`, `/#/topics/kotlin-output-tricky-questions`, and `/#/topics/local-anonymous-references-closures` with 0 console/page errors; changes left uncommitted as user did not request push.
+- **Pending**: Commit/push when explicitly requested by user.
+
+## 2026-11-30 — Senior/Lead A–Z Enhancement of Multithreading, Coroutines & Flow Curriculum (5–10 YOE)
+- **Goal**: Audit and expand the **Coroutines & Internal** curriculum exclusively (`2.1` Threading Fundamentals through `2.6` Coroutines & Flow Interview Prep) into an A–Z Senior/Lead Android learning path without touching Jetpack Compose (`src/content/modules/**`) or Kotlin lessons (`src/content/kotlin/**`).
+- **Key Decisions**:
+  - **Existing Track Integrity Preserved**: Kept all 22 existing Coroutines slugs unbroken (`localStorage` compatibility) and modified zero Compose or Kotlin lessons.
+  - **Expanded from 22 to 32 Lessons across 15 Modules** by adding **3 new structured modules** and **10 new Senior/Lead MDX lessons**:
+    - `coroutines-threading-fundamentals`:
+      - `coroutines-process-threads-lifecycle.mdx` (Process vs Thread, Main/Looper & ANR vs Background threads, 6 `Thread.State` transitions, `ThreadPoolExecutor` / `ExecutorService`, `Runnable` vs `Callable`/`Future`)
+      - `coroutines-synchronization-locks-memory.mdx` (JMM happens-before visibility, Race Conditions, Coffman Deadlocks + prevention, `@Volatile`, `AtomicInteger` CAS, `synchronized` vs `ReentrantLock`)
+    - `coroutines-flow-api`:
+      - `coroutines-flow-fundamentals-internals.mdx` (Cold vs Hot Flow, builders + `callbackFlow` `awaitClose`, `AbstractFlow`, `SafeCollector` Context Preservation, `@RestrictsSuspension`, Exception Transparency, Operator Fusion)
+      - `coroutines-flow-operators-combining.mdx` (Intermediate vs Terminal operators, `map`/`filter`/`transform`, `flatMapConcat`/`flatMapMerge`/`flatMapLatest`, `combine` vs `zip` vs `merge`, `.catch` upstream & `.retryWhen`)
+      - `coroutines-flow-context-backpressure.mdx` (`flowOn` upstream `ChannelFlowOperator` + `FusibleFlow` fusion, `buffer`, `conflate`, `collectLatest` backpressure)
+      - `coroutines-stateflow-sharedflow-channels.mdx` (`StateFlow` equality conflation & atomic CAS `.update {}`, `SharedFlow` array Ring Buffer + loitering `null` guard + `tryEmit` buffer trap, `stateIn`/`shareIn` `WhileSubscribed(5_000)`, Channels vs Flows matrix)
+    - `coroutines-practical-patterns`:
+      - `coroutines-practical-api-concurrency.mdx` (Sequential vs Parallel `async` calls, `coroutineScope` vs `supervisorScope` + `runCatchingCancellable`, cancellation on screen exit via `viewModelScope`/Retrofit, exponential backoff retry + jitter)
+      - `coroutines-practical-search-pagination-mvi.mdx` (Search `debounce` + `distinctUntilChanged` + `flatMapLatest` with inner `.catch`, `Mutex`-guarded infinite scroll pagination, `StateFlow` MVI, one-off `Channel(BUFFERED)` vs `SharedFlow` events)
+    - `coroutines-interview-mastery`:
+      - `coroutines-flow-coding-problems.mdx` (Custom `Flow.retryWithBackoff`, `SingleFlightCache` `Mutex`+`Deferred`, bounded `Semaphore` + `supervisorScope` batching, search pipeline, `callbackFlow`/`suspendCancellableCoroutine` wrapper)
+      - `coroutines-flow-output-tricky-questions.mdx` (12 output puzzles covering `supervisorScope`, `flowOn`, `StateFlow` conflation, `SharedFlow.tryEmit`, `flatMapLatest`, `combine` vs `zip`, `launch(SupervisorJob())`, `Mutex` self-deadlock, `advanceTimeBy`+`runCurrent()`)
+  - **Enhanced Existing Lessons & Interactive Diagrams**: Expanded `coroutines-internals-cheatsheet.mdx` (`order: 3`) with Threading + Flow Internals matrix rows, 4th 30-second script, and a 12-question **Basic / Advanced / Internal Working Tiered Interview Bank**; added 4 interactive diagrams (`thread-lifecycle-pool`, `flow-internals-pipeline`, `flow-backpressure-modes`, `hotflow-ring-buffer`) to `src/components/tutorial/CoroutinesDiagram.tsx` (14 diagrams total); updated `src/utils/subjects.ts` (`startSlug: 'coroutines-process-threads-lifecycle'`), `src/utils/content.ts`, and `src/utils/ttsTextProcessor.ts` (`JMM`, `DB`).
+- **Verification**: `verify_topics.mjs` passed across `105` unique slugs (`32` Coroutines across `15` modules, `37` Kotlin across `14` modules, `36` Compose across `18` modules), `npm run lint` passed (`0` errors, 11 pre-existing warnings), `npm run build` succeeded (`2,304` modules transformed in `1.50s`), live UI verified at `http://localhost:5173/` across `/#/subjects/coroutines-internals`, `/#/topics/coroutines-process-threads-lifecycle`, `/#/topics/coroutines-flow-context-backpressure`, `/#/topics/coroutines-stateflow-sharedflow-channels`, and `/#/topics/coroutines-flow-output-tricky-questions` with `0` console errors; changes left uncommitted per project rules.
+- **Pending**: Commit/push when explicitly requested by user.
+
+## 2026-11-30 — Home Page Single-Line Coroutines & Flow Label + `hh:mm` Duration Formatting
+- **Goal**: Replace `"Concurrency & Internals"` / `"Coroutines & Internal"` on the Home Page with `"Concurrency"` / `"Coroutines & Flow"` on a single line, and display reading time totals in `hh:mm` format (e.g., `05:44 hrs`, `17:02 hrs`) instead of raw minutes (`344m`).
+- **Files Modified**:
+  - [subjects.ts](file:///Users/devesh/Desktop/web/compose/src/utils/subjects.ts) — Updated `coroutines-internals` entry to `title: 'Coroutines & Flow'` and `accentLabel: 'Concurrency'`.
+  - [content.ts](file:///Users/devesh/Desktop/web/compose/src/utils/content.ts) — Added `formatDurationHHMM(totalMinutes)` helper formatting minutes as zero-padded `HH:MM`.
+  - [HomePage.tsx](file:///Users/devesh/Desktop/web/compose/src/pages/HomePage.tsx) — Updated hero link label to `Coroutines & Flow`, enforced single-line `whitespace-nowrap` heading/accent sizing in `ActiveSubjectCard`, formatted hero duration (`17:02 hrs`) and track totals (`05:55 hrs`, `05:44 hrs`, `05:23 hrs`), and kept card footer/buttons on clean single rows.
+  - [SubjectCurriculumPage.tsx](file:///Users/devesh/Desktop/web/compose/src/pages/SubjectCurriculumPage.tsx), [Sidebar.tsx](file:///Users/devesh/Desktop/web/compose/src/components/Sidebar.tsx), and [ProgressPage.tsx](file:///Users/devesh/Desktop/web/compose/src/pages/ProgressPage.tsx) — Applied `formatDurationHHMM` across curriculum hero/module totals, sidebar footer, and progress stats (`00:00/17:02` with `mediumValue` sizing to prevent truncation).
+- **Verification**: `npm run lint` (`0` errors) and `npm run build` (`tsc -b && vite build`, `1.20s`) passed; live browser verified at `http://localhost:5173/` across `/#/`, `/#/subjects/coroutines-internals`, and `/#/progress` at desktop viewports (`1280x800` & `1040x800`) with `0` console errors and zero wrapping/truncation.
+- **Pending**: Commit/push when explicitly requested by user.
+
+## 2026-11-30 — Remove `Ready` Tag from Active Learning Tracks Cards
+- **Goal**: Remove the `Ready` badge from all Active Learning Tracks cards on the Home Page (`HomePage.tsx`).
+- **Files Modified**:
+  - [HomePage.tsx](file:///Users/devesh/Desktop/web/compose/src/pages/HomePage.tsx) — Removed the `Ready` pill badge from `ActiveSubjectCard` and simplified the card header row while preserving single-line `Kotlin`, `Jetpack Compose`, and `Coroutines & Flow` headings (`Coming Soon` tags on upcoming roadmap cards left intact).
+- **Verification**: `npm run lint` (`0` errors), `npm run build` (`1.27s`), and live browser verification at `http://localhost:5173/#/` (`1280x800`, `0` console errors) confirmed zero `Ready` tags on Active Learning Tracks and single-line card headings (`27.5px` height across all 3 tracks).
+- **Pending**: Commit/push when explicitly requested by user.
+
+## 2026-11-30 — Shared Brand Logos & Consistent Topic/Subject Icons (`SubjectIcon`)
+- **Goal**: Always display the matching technology logo/icon in front of every subject and topic across the entire DroidHub UI.
+- **Files Created / Modified**:
+  - Created [SubjectIcon.tsx](file:///Users/devesh/Desktop/web/compose/src/components/SubjectIcon.tsx) — Unified logo/icon component featuring custom inline SVG brand marks (`brand` and `mono` variants with `useId()`-scoped gradients) for **Kotlin** (K-flag ribbon), **Jetpack Compose** (layered prism), and **Coroutines & Flow** (dual async wave), plus consistent track icons for all 12 upcoming Android/internals topics (`Flow`, `ThreadPool`, `Dagger 2`, `Hilt`, `MVVM`, `Clean Arch`, `Jetpack`, `ViewModel`, `LiveData`, `Room DB`, `Multipart & OAuth`, `Retrofit & OkHttp`).
+  - Updated [HomePage.tsx](file:///Users/devesh/Desktop/web/compose/src/pages/HomePage.tsx), [Sidebar.tsx](file:///Users/devesh/Desktop/web/compose/src/components/Sidebar.tsx), [SubjectCurriculumPage.tsx](file:///Users/devesh/Desktop/web/compose/src/pages/SubjectCurriculumPage.tsx), [TopicPage.tsx](file:///Users/devesh/Desktop/web/compose/src/pages/TopicPage.tsx), [ProgressPage.tsx](file:///Users/devesh/Desktop/web/compose/src/pages/ProgressPage.tsx) (also switching per-subject summary cards to `lg:grid-cols-3` and fixing subtitle/checklist subject badges), [BookmarksPage.tsx](file:///Users/devesh/Desktop/web/compose/src/pages/BookmarksPage.tsx), and [SearchModal.tsx](file:///Users/devesh/Desktop/web/compose/src/components/SearchModal.tsx) to use `<SubjectIcon />` consistently everywhere tracks or topics appear.
+- **Verification**: `npm run lint` (`0` errors), `npm run build` (`tsc -b && vite build`, `2,305` modules transformed in `1.18s`), and live browser verification at `http://localhost:5173/` (`1280x800`, `0` console errors) across `/#/`, the Search Modal, and `/#/progress` confirmed crisp custom SVG brand marks and consistent topic icons everywhere.
+- **Pending**: Commit/push when explicitly requested by user.
+
+## 2026-11-30 — Commit & Push Complete Kotlin, Coroutines & Flow, UI Polish & Roadmap Docs
+- **Goal**: Inspect all uncommitted changes (including `docs/` roadmap docs), create a new commit on `main`, and push to `origin/main`.
+- **Verification**: `verify_topics.mjs` passed across `105` unique slugs (`37` Kotlin, `36` Jetpack Compose, `32` Coroutines & Flow); `npm run build` passed (`2,305` modules in `1.23s`).
+- **Pending**: None.

@@ -1,0 +1,155 @@
+export const meta = {
+  slug: 'coroutines-flow-operators-combining',
+  title: 'Flow Operators: Transform, flatMap*, combine vs zip vs merge, catch & retry',
+  module: 'coroutines-flow-api',
+  difficulty: 'intermediate',
+  estimatedMinutes: 12,
+  tags: ['flow-operators', 'flatmapconcat', 'flatmapmerge', 'flatmaplatest', 'combine', 'zip', 'merge', 'catch', 'retry'],
+  prerequisites: ['coroutines-flow-fundamentals-internals'],
+  related: ['coroutines-flow-context-backpressure', 'coroutines-practical-search-pagination-mvi'],
+  interviewCount: 12,
+  order: 2,
+}
+
+# Flow Operators: `transform`, `flatMap*`, `combine` vs `zip` vs `merge`, `catch` & `retry`
+
+## Concept
+Mastering Flow operators is knowing **which streams run sequentially, concurrently, or cancellably**—and **how multi-stream combinators react to timing differences**. Seniors get tested constantly on **`flatMapConcat` vs `flatMapMerge` vs `flatMapLatest`**, **`combine` vs `zip` vs `merge`**, **`transform` vs `map`**, and **why `.catch { }` catches upstream errors ONLY**.
+
+<Callout type="memory" title="Memory Hook: Combine = Any Update, Zip = Strict Pair, FlatMapLatest = Search">
+- **`combine(A, B)`**: Fires whenever **EITHER** `A` or `B` updates (after both emitted ≥1 value) → **UI Filters + Sort + Cart Count!**
+- **`zip(A, B)`**: Waits for **BOTH** `A[i]` and `B[i]` strict **1-to-1 pairs**, terminates when the shorter flow finishes → **Lockstep pairing!**
+- **`merge(A, B)`**: Interleaves emissions from multiple flows into ONE stream immediately without pairing → **Unified event bus!**
+- **`flatMapConcat` / `Merge` / `Latest`**: Sequential / Concurrent (`16` default) / Cancel previous (`SearchBar`!)
+</Callout>
+
+## Why
+Picking `zip` instead of `combine` on an Android Filter + Catalog screen causes UI updates to stall waiting for the other stream! Conversely, picking `flatMapConcat` in live search queues obsolete API calls serially instead of cancelling them with `flatMapLatest`. Choosing the exact right operator solves race conditions cleanly in 3 lines.
+
+## How it works
+1. **Intermediate vs Terminal Operators**:
+   - **Intermediate** (`map`, `filter`, `transform`, `take`, `onEach`, `distinctUntilChanged`, `debounce`): Cold and lazy! Return a transformed `Flow` immediately with **zero execution** until collected.
+   - **Terminal** (`collect`, `first`, `firstOrNull`, `single`, `toList`, `fold`, `reduce`, `count`, `launchIn(scope)`): `suspend` (except `launchIn` returning a `Job`) that **trigger** cold upstream execution! Note `first()` cancels upstream immediately via `AbortFlowException` after getting 1 value!
+2. **`map`, `filter`, `transform`**:
+   - `map`: Strict 1-to-1 transform (`Price -> String`).
+   - `filter`: Drops non-matching items.
+   - **`transform { value -> ... }`**: Flexible N-ary emitter! Can emit **0, 1, or multiple** values (e.g., emit `Loading` state then `Success` state for each request!).
+3. **Flattening Streams (`Flow<Flow<R>>` → `Flow<R>`)**:
+   - **`flatMapConcat`**: Collects inner flow #1 **to completion** before even starting inner flow #2 (strict order, sequential).
+   - **`flatMapMerge(concurrency = DEFAULT_CONCURRENCY)`**: Collects up to `16` (default) inner flows **concurrently**, forwarding items as they arrive (order NOT guaranteed!).
+   - **`flatMapLatest`**: Launches inner flow for item #1, and the instant item #2 arrives upstream, **cancels inner flow #1 immediately** and starts #2!
+4. **Multi-Flow Combinators (`combine` vs `zip` vs `merge`)**:
+   - **`combine(flowA, flowB) { a, b -> ... }`**: Waits until both emit once; thereafter, ANY new emission on `A` or `B` re-runs the transform with the **latest** value of the other.
+   - **`zip(flowA, flowB) { a, b -> ... }`**: Pairs `(A1, B1)`, `(A2, B2)` strictly 1-to-1; if `A` emits twice before `B`, `A` suspends waiting (`zip` completes as soon as the **shorter** flow ends!).
+   - **`merge(flowA, flowB)`**: Combines flows of matching supertype `Flow<T>` concurrently into one interleaved `Flow<T>` without transforming elements!
+5. **`catch` & `retry` / `retryWhen` (Upstream Semantics!)**:
+   - **`.catch { e -> emit(fallback) }`**: Catches exceptions thrown **strictly upstream** (above `.catch` in the chain!). Downstream throws inside `.collect {}` bypass `.catch` completely! Notice **NEVER** use `catch` after throwing cancellation unless checking (`CancellationException` is NOT caught by `.catch {}`—Flow automatically skips catching `CancellationException` cleanly!).
+   - **`.retry(retries = 3) { cause -> cause is IOException }`** / **`.retryWhen { cause, attempt -> ... }`**: Re-collects upstream Flow from scratch when upstream fails (`retryWhen` lets you `delay(backoff)`!).
+
+## Code example
+```kotlin
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import java.io.IOException
+
+// 1. transform: Emit Loading THEN network result per query!
+fun searchWithStates(
+    queries: Flow<String>,
+    api: suspend (String) -> List<String>
+): Flow<UiState> = queries
+    .debounce(300)
+    .distinctUntilChanged()
+    // flatMapLatest cancels stale network request immediately when user types again!
+    .flatMapLatest { q ->
+        flow<UiState> {
+            emit(UiState.Loading)
+            emit(UiState.Loaded(api(q)))
+        }.retryWhen { cause, attempt ->
+            // Exponential backoff ONLY for IO errors, up to 2 retries
+            if (cause is IOException && attempt < 2) {
+                delay(500L * (attempt + 1))
+                true
+            } else {
+                false
+            }
+        }.catch { err ->
+            // Catches upstream errors cleanly (automatically ignores CancellationException!)
+            emit(UiState.Failed(err.message ?: "Network error"))
+        }
+    }
+
+// 2. combine vs zip vs merge
+fun buildScreenState(
+    filters: Flow<String>,
+    products: Flow<List<String>>,
+    sortMode: Flow<Int>
+): Flow<ScreenModel> = combine(filters, products, sortMode) { f, list, sort ->
+    ScreenModel(activeFilter = f, items = list.sortedBy { if (sort == 0) it else it.reversed() })
+}
+
+sealed interface UiState {
+    data object Loading : UiState
+    data class Loaded(val items: List<String>) : UiState
+    data class Failed(val error: String) : UiState
+}
+data class ScreenModel(val activeFilter: String, val items: List<String>)
+```
+
+## Lenskart-inspired scenario
+Lenskart's Product Listing Screen combines **4 independent hot/cold streams** (`selectedCategoryFlow`, `priceRangeFlow`, `sortOrderFlow`, and `wishlistIdsFlow`) via **`combine(...)`** so toggling a single filter chip instantly recomputes the visible eyewear grid using the already-loaded values from the other 3 streams—whereas user analytics events + backend push updates merge cleanly via `merge()` without pairing latency.
+
+<Callout type="interview" title="30-Second Interview Answer: combine vs zip vs flatMapLatest">
+"`combine` fires whenever **any** source emits after initial values, always using the latest emission from every other flow—ideal for multi-filter ViewModel `UiState`. `zip` enforces strict **1-to-1 lockstep pairing** (`A1+B1`, `A2+B2`) and finishes when the shorter flow ends—ideal for pairing independent API responses. Among flattening operators, `flatMapConcat` executes inner flows sequentially, `flatMapMerge` runs them concurrently, and `flatMapLatest` cancels the previous inner flow as soon as a new upstream item arrives (essential for live search)."
+</Callout>
+
+## Common mistakes
+- **Placing `.catch { }` BELOW `.collect {}` or thinking `.catch` catches collector crashes**: `.catch` sits above terminal `.collect` and handles **upstream exceptions ONLY**! Putting throwing validation inside `.onEach { check(...) }.catch { ... }` works because `.onEach` sits upstream of `.catch`!
+- **Calling `zip` on two `StateFlow`s for UI state**: If `filterFlow` changes 3 times while `cartCountFlow` stays steady, `zip` blocks waiting for 3 new `cartCount` values instead of updating UI! Always use **`combine`** for UI states.
+- **Using `.retry()` with a `MutableSharedFlow` or hot stream**: `retry` works by **re-invoking `.collect()`** on upstream—cold flows restart from scratch cleanly, while retrying a hot stream won't re-run dead emissions!
+
+## Performance & internals
+- **`take(n)` / `first()` Cancellation Mechanism**: Intermediate cancellation operators throw an internal `AbortFlowException(owner)` verified by ownership check inside `collect`, cleanly unwinding upstream coroutines without forwarding the internal signal as an app failure!
+- **`onEach` + `launchIn(viewModelScope)`**: Replaces `viewModelScope.launch { flow.collect { ... } }`, useful when chaining `.catch` upstream of side-effect processing; remember it launches ONE coroutine per `launchIn` call.
+
+## Interview Q&A
+
+### Basic
+**Q: What happens if you call `.map { }` and `.filter { }` on a `Flow` without calling `.collect()`?**
+A: Nothing runs! Intermediate operators only wrap and return a cold `Flow` blueprint until a terminal operator (`collect`, `first`, `toList`, `launchIn`) initiates collection.
+
+**Q: Difference between `reduce` and `fold` as terminal operators?**
+A: `reduce` throws `NoSuchElementException` on an empty flow and starts with element 1 as accumulator; `fold(initialValue)` takes a seed value and handles empty flows safely.
+
+### Intermediate
+**Q: Compare `flatMapConcat`, `flatMapMerge`, and `flatMapLatest` with a concrete Android example.**
+A: Suppose queries `"l"`, `"le"`, `"len"` arrive: `flatMapConcat` runs `"l"`'s full request, then `"le"`, then `"len"` (slow sequential); `flatMapMerge` fires all 3 in parallel and emits whichever finishes first (out-of-order flicker); `flatMapLatest` immediately cancels `"l"` when `"le"` arrives and cancels `"le"` when `"len"` arrives—only showing `"len"`.
+
+### Advanced
+**Q: Why does `.catch { }` automatically skip catching `CancellationException`?**
+A: Because Flow preserves structured concurrency! Catching `CancellationException` inside `.catch` would break scope teardown on screen exit—so Flow's internal `catchImpl` verifies `e !is CancellationException` before catching.
+
+## Quick revision
+- `map` (1:1) vs `transform` (0..N per item)
+- `flatMapConcat` (serial) vs `flatMapMerge` (parallel) vs `flatMapLatest` (cancel old)
+- `combine` (latest on any emission) vs `zip` (1-to-1 pair) vs `merge` (concurrent interleave)
+- `.catch {}` = upstream errors ONLY, preserves `CancellationException`; put error-prone side-effects in `.onEach {}` ABOVE `.catch {}`
+
+## Try It Yourself
+Emit `flowOf(1, 2)` paired against `flow { emit("A"); delay(100); emit("B"); delay(100); emit("C") }` using both `.zip` and `.combine`, and verify the exact paired outputs!
+
+<QuickCheck
+  question={'Given flowA (emits 1, 2, 3 rapidly) and flowB (emits "A", then 200ms delay, then "B"), which operator produces 4 emissions vs 2 strict 1-to-1 emissions?'}
+  options={[
+    "zip produces 4 emissions; combine produces 2",
+    "combine waits for both initial items (3+A), then updates when B emits (3+B) vs zip pairing (1,A) and (2,B) strictly",
+    "merge drops flowA items while flowB delays",
+    "Both combine and zip stop immediately after flowA finishes"
+  ]}
+  correctIndex={1}
+  explanation="Depending on delay timing, `combine` keeps updating with latest pairs across both flows until both finish, whereas `zip` matches exact ordinal pairs `(1, A)` and `(2, B)` and stops as soon as shorter `flowB` completes!"
+/>
+
+## References
+- [Flow Operators & Combining Flows](https://kotlinlang.org/docs/flow.html#composing-multiple-flows)
+- [Flow Exceptions & Completion](https://kotlinlang.org/docs/flow.html#flow-exceptions)
+- [flatMapLatest vs flatMapConcat vs flatMapMerge](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/flat-map-latest.html)

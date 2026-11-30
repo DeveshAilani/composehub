@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useBookmarks } from '../contexts/BookmarkContext'
 import { Link } from 'react-router-dom'
 import { Bookmark, X, Clock, ChevronRight, ArrowRight } from 'lucide-react'
+import { SubjectIcon } from '../components/SubjectIcon'
 import {
   formatTitle,
   getModuleLabel,
@@ -41,7 +42,7 @@ export default function BookmarksPage() {
           </div>
           <h1 className="text-2xl font-bold text-[var(--color-fg)] mb-2">No bookmarks yet</h1>
           <p className="text-sm text-[var(--color-fg-muted)] mb-7 max-w-md mx-auto">
-            Bookmark topics you want to revisit across Kotlin or Jetpack Compose. Click Save on any
+            Bookmark topics you want to revisit across Kotlin, Jetpack Compose, or Coroutines. Click Save on any
             topic page.
           </p>
           <Link
@@ -89,13 +90,18 @@ export default function BookmarksPage() {
                   key={subj.slug}
                   type="button"
                   onClick={() => setSubjectFilter(subj.slug as ActiveSubjectSlug)}
-                  className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors ${
                     subjectFilter === subj.slug
                       ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]'
                       : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
                   }`}
                 >
-                  {subj.shortTitle} ({count})
+                  <SubjectIcon
+                    slug={subj.slug}
+                    size={13}
+                    variant={subjectFilter === subj.slug ? 'mono' : 'brand'}
+                  />
+                  <span>{subj.shortTitle} ({count})</span>
                 </button>
               )
             })}
@@ -144,8 +150,9 @@ export default function BookmarksPage() {
                     </span>
                   </div>
                   <div className="flex items-center gap-2.5 text-xs text-[var(--color-fg-muted)] flex-wrap">
-                    <span className="px-2 py-0.5 rounded-md font-semibold bg-[var(--color-bg-subtle)] text-[var(--color-fg)] border border-[var(--color-border)]">
-                      {subjectLabel}
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-semibold bg-[var(--color-bg-subtle)] text-[var(--color-fg)] border border-[var(--color-border)]">
+                      <SubjectIcon slug={topic.subject} size={12} />
+                      <span>{subjectLabel}</span>
                     </span>
                     <span className="px-2 py-0.5 rounded-md text-[var(--color-accent)] bg-[var(--color-accent-light)] font-medium">
                       {getModuleLabel(topic.module)}

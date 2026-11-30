@@ -60,6 +60,18 @@ const ABBREVIATIONS: Array<[RegExp, string]> = [
   [/\bLIFO\b/g, 'last in first out'],
   [/\bLRU\b/g, 'L R U'],
   [/\bSPI\b/g, 'S P I'],
+  [/\bART\b/g, 'Android Runtime'],
+  [/\bAOT\b/g, 'ahead of time'],
+  [/\bJIT\b/g, 'just in time'],
+  [/\bDEX\b/g, 'dex'],
+  [/\bCOW\b/g, 'copy on write'],
+  [/\bHPROF\b/g, 'H prof'],
+  [/\bFIR\b/g, 'F I R'],
+  [/\bSTW\b/g, 'stop the world'],
+  [/\bNPE\b/g, 'null pointer exception'],
+  [/\bTLAB\b/g, 'T lab'],
+  [/\bJMM\b/g, 'Java Memory Model'],
+  [/\bDB\b/g, 'database'],
 ]
 
 /**

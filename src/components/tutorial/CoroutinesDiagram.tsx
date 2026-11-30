@@ -11,6 +11,10 @@ export type CoroutinesDiagramType =
   | 'cancellable-continuation'
   | 'channel-buffer-modes'
   | 'runtest-scheduler'
+  | 'thread-lifecycle-pool'
+  | 'flow-internals-pipeline'
+  | 'flow-backpressure-modes'
+  | 'hotflow-ring-buffer'
 
 interface CoroutinesDiagramProps {
   type: CoroutinesDiagramType
@@ -52,6 +56,14 @@ function DiagramContent({ type }: { type: CoroutinesDiagramType }) {
       return <ChannelBufferModesDiagram />
     case 'runtest-scheduler':
       return <RunTestSchedulerDiagram />
+    case 'thread-lifecycle-pool':
+      return <ThreadLifecyclePoolDiagram />
+    case 'flow-internals-pipeline':
+      return <FlowInternalsPipelineDiagram />
+    case 'flow-backpressure-modes':
+      return <FlowBackpressureModesDiagram />
+    case 'hotflow-ring-buffer':
+      return <HotFlowRingBufferDiagram />
   }
 }
 
@@ -632,6 +644,278 @@ function RunTestSchedulerDiagram() {
             : 'Runs eagerly up to first suspension, which can conflate intermediate StateFlow Loading emissions.'}
         </p>
       </div>
+    </div>
+  )
+}
+
+function ThreadLifecyclePoolDiagram() {
+  const [tab, setTab] = useState<'lifecycle' | 'locks'>('lifecycle')
+  const [state, setState] = useState<'NEW' | 'RUNNABLE' | 'BLOCKED' | 'WAITING' | 'TIMED_WAITING' | 'TERMINATED'>('RUNNABLE')
+
+  const stateInfo = {
+    NEW: 'Thread object instantiated via Thread { ... }, before calling .start(). Zero OS execution yet.',
+    RUNNABLE: 'Scheduled or eligible to run on a CPU core by the Linux/ART OS scheduler.',
+    BLOCKED: 'Paused trying to acquire an intrinsic monitor lock (synchronized) held by another thread.',
+    WAITING: 'Waiting indefinitely for another thread signal via Object.wait(), Thread.join(), or LockSupport.park().',
+    TIMED_WAITING: 'Waiting up to a deadline: Thread.sleep(ms), wait(timeout), join(timeout), or lock.tryLock(timeout).',
+    TERMINATED: 'Completed run() normally or exited via uncaught exception. Calling .start() again throws IllegalThreadStateException.',
+  }
+
+  return (
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
+          JVM / Android Thread Mechanics
+        </span>
+        <div className="flex gap-1.5">
+          <button
+            type="button"
+            onClick={() => setTab('lifecycle')}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+              tab === 'lifecycle'
+                ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] border-[var(--color-accent)]'
+                : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
+            }`}
+          >
+            Thread.State Lifecycle
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('locks')}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+              tab === 'locks'
+                ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] border-[var(--color-accent)]'
+                : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
+            }`}
+          >
+            Locks &amp; Memory Visibility
+          </button>
+        </div>
+      </div>
+
+      {tab === 'lifecycle' ? (
+        <div className="space-y-2.5 text-xs">
+          <div className="flex flex-wrap gap-1.5">
+            {(['NEW', 'RUNNABLE', 'BLOCKED', 'WAITING', 'TIMED_WAITING', 'TERMINATED'] as const).map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setState(s)}
+                className={`px-2 py-1 rounded-md text-[11px] font-mono border ${
+                  state === s
+                    ? 'bg-emerald-500/20 text-emerald-500 border-emerald-500/60 font-bold'
+                    : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
+                }`}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+          <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/50 space-y-1">
+            <div className="font-mono font-bold text-[var(--color-accent)]">Thread.State.{state}</div>
+            <p className="!my-0 text-[var(--color-fg-muted)]">{stateInfo[state]}</p>
+          </div>
+        </div>
+      ) : (
+        <div className="grid sm:grid-cols-2 gap-2.5 text-xs">
+          <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/40 space-y-1">
+            <div className="font-mono font-bold text-amber-500">@Volatile (Visibility ONLY)</div>
+            <p className="!my-0 text-[var(--color-fg-muted)]">
+              Reads/writes bypass CPU core L1/L2 caches straight to main memory. Does NOT make <code>count++</code> atomic!
+            </p>
+          </div>
+          <div className="p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-1">
+            <div className="font-mono font-bold text-emerald-500">AtomicInteger (CPU CAS)</div>
+            <p className="!my-0 text-[var(--color-fg-muted)]">
+              Uses hardware Compare-And-Swap loops: both visibility + lock-free atomicity for counters &amp; flags.
+            </p>
+          </div>
+          <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/40 space-y-1">
+            <div className="font-mono font-bold text-sky-500">synchronized / ReentrantLock</div>
+            <p className="!my-0 text-[var(--color-fg-muted)]">
+              Blocks competing OS threads for mutual exclusion. <code>ReentrantLock</code> adds fairness, <code>tryLock(timeout)</code>, and multiple conditions.
+            </p>
+          </div>
+          <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/40 space-y-1">
+            <div className="font-mono font-bold text-[var(--color-accent)]">Coroutines Mutex</div>
+            <p className="!my-0 text-[var(--color-fg-muted)]">
+              Non-blocking suspension lock inside coroutines; allows <code>suspend</code> calls inside critical sections (not re-entrant!).
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function FlowInternalsPipelineDiagram() {
+  const [layer, setLayer] = useState<'safecollector' | 'fusion' | 'flowon'>('safecollector')
+
+  const info = {
+    safecollector: {
+      title: 'AbstractFlow + SafeCollector (Context Preservation Guard)',
+      trace: 'flow { emit(1) } -> AbstractFlow.collect(SafeCollector(downstream, collectorContext))',
+      detail: 'Every emit() verifies currentCoroutineContext == collectContext. Calling emit() inside withContext() or a nested launch throws IllegalStateException ("Flow invariant is violated")!',
+    },
+    fusion: {
+      title: 'Operator Fusion (Zero-Allocation Inline Transforms)',
+      trace: 'flow.filter { ... }.map { ... }.collect { ... }  -> compiled into ONE nested collector chain',
+      detail: 'Core operators like filter and map wrap emit inline with no extra channels or coroutines—zero inter-stage buffering overhead unless flowOn() or buffer() explicitly splits execution.',
+    },
+    flowon: {
+      title: 'flowOn(Dispatchers.IO) Upstream Boundary',
+      trace: '[Upstream: flow + map]  --(ChannelFlowOperator)-->  [Downstream: collect on Main]',
+      detail: 'flowOn shifts ONLY upstream stages above it by inserting a ChannelCoroutine boundary; downstream collectors remain pinned to their caller coroutineContext!',
+    },
+  }
+
+  const c = info[layer]
+
+  return (
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap gap-1.5">
+        {(['safecollector', 'fusion', 'flowon'] as const).map((k) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setLayer(k)}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+              layer === k
+                ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] border-[var(--color-accent)]'
+                : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
+            }`}
+          >
+            {k === 'safecollector' ? 'SafeCollector' : k === 'fusion' ? 'Operator Fusion' : 'flowOn Boundary'}
+          </button>
+        ))}
+      </div>
+
+      <div className="p-3.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/50 text-xs space-y-2">
+        <div className="font-semibold text-[var(--color-accent)]">{c.title}</div>
+        <div className="font-mono text-[11px] px-2.5 py-1.5 rounded-lg bg-[var(--color-bg)] border border-[var(--color-border)] text-emerald-500 overflow-x-auto">
+          {c.trace}
+        </div>
+        <p className="!my-0 text-[var(--color-fg-muted)]">{c.detail}</p>
+      </div>
+    </div>
+  )
+}
+
+function FlowBackpressureModesDiagram() {
+  const [strategy, setStrategy] = useState<'default' | 'buffer' | 'conflate' | 'collectLatest'>('buffer')
+
+  const modes = {
+    default: {
+      timing: '~330ms total for 3 items (10 + 100ms x 3)',
+      behavior: 'Sequential (no channel): Emitter suspends waiting for slow 100ms collector on every item.',
+      received: '1 -> 2 -> 3 (all items processed serially)',
+    },
+    buffer: {
+      timing: '~310ms total (upstream 30ms overlaps collector!)',
+      behavior: 'Decouples via Buffered Channel: Fast emitter pushes 1, 2, 3 immediately while slow collector catches up.',
+      received: '1 -> 2 -> 3 (all items kept in FIFO queue unless overflow policy drops)',
+    },
+    conflate: {
+      timing: '~210ms total (skips stale middle items!)',
+      behavior: 'buffer(CONFLATED): Collector finishes 1, skips stale 2 completely, picks up latest 3.',
+      received: '1 -> 3 (latest snapshot always wins; great for UI/progress updates)',
+    },
+    collectLatest: {
+      timing: '~120ms total (cancels stale collector jobs!)',
+      behavior: 'Cancels active collector block mid-execution whenever a new upstream value arrives!',
+      received: 'Starts 1 (cancelled at 10ms) -> Starts 2 (cancelled at 20ms) -> Completes 3 cleanly!',
+    },
+  }
+
+  const m = modes[strategy]
+
+  return (
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
+          Backpressure: Emitter (10ms) vs Collector (100ms)
+        </span>
+        <div className="flex flex-wrap gap-1.5">
+          {(['default', 'buffer', 'conflate', 'collectLatest'] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setStrategy(k)}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold border ${
+                strategy === k
+                  ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] border-[var(--color-accent)]'
+                  : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
+              }`}
+            >
+              {k}()
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="p-3.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/50 text-xs space-y-1.5">
+        <div className="font-mono font-bold text-amber-500">{m.timing}</div>
+        <p className="!my-0 text-[var(--color-fg)]">{m.behavior}</p>
+        <div className="font-mono text-[11px] text-emerald-500 font-semibold">{m.received}</div>
+      </div>
+    </div>
+  )
+}
+
+function HotFlowRingBufferDiagram() {
+  const [kind, setKind] = useState<'shared' | 'state'>('shared')
+
+  return (
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
+          Hot Streams Internals
+        </span>
+        <div className="flex gap-1.5">
+          <button
+            type="button"
+            onClick={() => setKind('shared')}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold border ${
+              kind === 'shared'
+                ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] border-[var(--color-accent)]'
+                : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
+            }`}
+          >
+            SharedFlow (Ring Buffer)
+          </button>
+          <button
+            type="button"
+            onClick={() => setKind('state')}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold border ${
+              kind === 'state'
+                ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] border-[var(--color-accent)]'
+                : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)]'
+            }`}
+          >
+            StateFlow (CAS + Equals)
+          </button>
+        </div>
+      </div>
+
+      {kind === 'shared' ? (
+        <div className="p-3.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)]/50 text-xs space-y-2">
+          <div className="font-mono text-[11px] font-bold text-[var(--color-accent)]">
+            Circular Array Buffer [ replay slots | extraBufferCapacity ] + Per-Collector Slot Index
+          </div>
+          <p className="!my-0 text-[var(--color-fg-muted)]">
+            <code>SharedFlowImpl</code> tracks each subscriber&apos;s read index in a slot array, clears rolled-off entries to <code>null</code> to prevent object loitering leaks, and enforces <code>SUSPEND</code> / <code>DROP_OLDEST</code> / <code>DROP_LATEST</code>. Note: default <code>MutableSharedFlow()</code> has zero buffer, so <code>tryEmit()</code> returns <code>false</code> without collectors!
+          </p>
+        </div>
+      ) : (
+        <div className="p-3.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-xs space-y-2">
+          <div className="font-mono text-[11px] font-bold text-emerald-500">
+            Replay = 1 Conflated Atomic Slot + distinctUntilChanged (equals())
+          </div>
+          <p className="!my-0 text-[var(--color-fg-muted)]">
+            <code>StateFlow</code> compares old vs new state via <code>equals()</code>—skipping identical updates completely. Always mutate complex state via <code>_uiState.update &#123; it.copy(...) &#125;</code> so compare-and-swap (CAS) prevents lost updates!
+          </p>
+        </div>
+      )}
     </div>
   )
 }

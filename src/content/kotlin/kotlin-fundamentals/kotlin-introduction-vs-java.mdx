@@ -1,0 +1,125 @@
+export const meta = {
+  slug: 'kotlin-introduction-vs-java',
+  title: 'Introduction to Kotlin & Kotlin vs Java Architecture',
+  module: 'kotlin-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 9,
+  tags: ['kotlin-intro', 'kotlin-vs-java', 'interop', 'pragmatism', 'multiplatform', 'k2'],
+  prerequisites: [],
+  related: ['kotlin-basics-variables', 'java-interop-annotations', 'jvm-bytecode-decompilation'],
+  interviewCount: 8,
+  order: 0,
+}
+
+# Introduction to Kotlin & Kotlin vs Java Architecture
+
+## Concept
+**Kotlin** is a statically typed, multi-paradigm (OOP + functional) programming language created by JetBrains and backed by Google as Android's primary language. Its core philosophy is **pragmatic safety**: eliminate entire classes of production crashes (like `NullPointerException`), cut ceremony by 30–40%, maintain **100% bidirectional Java interoperability**, and compile to JVM bytecode, Android ART `.dex`, JavaScript/Wasm, and native binaries (Kotlin Multiplatform).
+
+<Callout type="memory" title="Memory Hook: Why Android Adopted Kotlin Over Java">
+- **Java**: Verbose boilerplate, nullability is runtime guesswork, checked exceptions encourage empty `catch` blocks, threads block OS resources.
+- **Kotlin**: **Type-system nullability**, **zero-ceremony `data`/`sealed` models**, **unchecked exceptions**, **`inline`/`reified` zero-cost generics**, and **compiler-driven Coroutines** sharing exact `.class`/`.dex` runtime compatibility with Java!
+</Callout>
+
+## Why
+At a Senior/Lead (5–10 YOE) interview, "Kotlin is shorter than Java" is a junior answer. Tech leads evaluate **how language design prevents production incidents and scales multi-module teams**: null-safety baked into the compiler (`String` vs `String?`), read-only vs mutable collection contracts (`List` vs `MutableList`), closed class inheritance (`final` by default), structured concurrency via compiler CPS state machines, and K2 multiplatform code sharing.
+
+## How it works: Kotlin vs Java Deep Comparison
+
+| Dimension | Java (8–21) | Kotlin (2.x) | Engineering & JVM Impact |
+|---|---|---|---|
+| **Nullability** | Runtime (`@Nullable` annotations optional; unchecked NPE) | Baked into type system (`String` vs `String?`) | Compiler forces null-handling; null checks emitted at interop boundaries (`Intrinsics.checkNotNull`) |
+| **Inheritance** | Classes & methods **open by default** | **`final` by default** (explicit `open` required) | Prevents fragile base-class bugs; enables better ART/JIT devirtualization |
+| **Static Members** | `static` methods & fields | Top-level functions + `object` / `companion object` | Top-level compiles to `*Kt` static methods; `companion` can implement interfaces |
+| **Data Models** | Verbose POJOs / Java 16+ `record` (final, no inheritance/mutable props/copy) | `data class` (`copy`, `componentN`, default args, works with `sealed` hierarchies) | Cleaner immutable MVI `UiState` transitions with default parameters |
+| **Exceptions** | Checked (`throws IOException`) + Unchecked | **All unchecked** (`@Throws` optional for Java interop) | Eliminates boilerplate `try/catch` wrapping inside streams & lambdas |
+| **Generics & Wildcards** | Use-site only (`? extends T`, `? super T`) | Declaration-site variance (`out T`, `in T`) + `reified` inline types | Cleaner APIs without `Collection<? extends User>` noise |
+| **Asynchrony** | Callbacks / `CompletableFuture` / Loom Virtual Threads (not on older Android) | Compiler CPS `suspend` functions + Structured Concurrency | Runs on Android API 21+ with negligible overhead per coroutine |
+| **Extension Methods** | Static `*Utils` helper classes | Static-dispatched extension functions & properties | Chainable domain DSLs (`price.formatInr()`) without subclassing `String` |
+
+## Code example
+```kotlin
+// ❌ Java mindset translated into Kotlin (verbose, nullable ambiguity, static util)
+class LegacyOrderValidator {
+    fun isEligible(order: Order?): Boolean {
+        if (order != null) {
+            if (order.amount >= 999) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+// ✅ Idiomatic Kotlin (safe expression, top-level extension, immutable sealed result)
+sealed interface EligibilityResult {
+    data class Eligible(val freeExpress: Boolean) : EligibilityResult
+    data class Ineligible(val missingAmount: Int) : EligibilityResult
+}
+
+data class Order(val id: String, val amount: Int)
+
+fun Order?.checkEligibility(minFreeShipping: Int = 999): EligibilityResult = when {
+    this == null -> EligibilityResult.Ineligible(minFreeShipping)
+    amount >= minFreeShipping -> EligibilityResult.Eligible(freeExpress = amount >= 2499)
+    else -> EligibilityResult.Ineligible(missingAmount = minFreeShipping - amount)
+}
+```
+
+## Lenskart-inspired scenario
+When migrating Lenskart's legacy Java checkout engine module-by-module to Kotlin, teams didn't rewrite everything overnight. Because Kotlin compiles directly to standard JVM `.class` bytecode, new Kotlin `ViewModel`s and MVI `sealed interface` state reducers seamlessly consume existing Java Retrofit/OkHttp clients using `@Nullable` / `@NonNull` JSpecify annotations—while catching platform-type (`String!`) NPEs right at module boundaries.
+
+<Callout type="interview" title="30-Second Interview Answer: Kotlin vs Java for Large Android Apps">
+"Kotlin compiles to the exact same JVM bytecode and ART `.dex` format as Java, giving 100% interoperability while solving Java's biggest production pain points at compile time: nullability in the type system (`T` vs `T?`), `final` by default inheritance, immutable-first `val` and `List` interfaces, exhaustive `sealed` state hierarchies, and `inline`/`reified` lambdas with zero runtime overhead—plus Kotlin Multiplatform support to share business logic with iOS."
+</Callout>
+
+## Common mistakes
+- **Assuming Kotlin `val` or `List<T>` makes memory deeply immutable**: `val` only freezes the reference, and `List<T>` can still wrap a `MutableList` mutated by Java or another reference!
+- **Ignoring Java platform types (`User!`) during migration**: Calling an unannotated Java method returns a platform type (`User!`) where Kotlin **disables** strict compile-time null checks—always explicitly assign `: User?` at the Java boundary.
+- **Over-using inheritance instead of extensions, composition, and `sealed` models**: Porting Java base classes verbatim (`BaseActivity`, `BaseManager`) misses Kotlin's strengths.
+
+## Performance & bytecode
+- Both Kotlin and Java run on **Android ART (`.dex`)** and share the same memory model, GC, and JIT/AOT pipeline. Kotlin does **not** add an interpreter layer!
+- Slight APK size comes only from `kotlin-stdlib` (~few hundred KB after **R8** shrinking/tree-shaking), which is routinely offset because concise Kotlin classes generate fewer boilerplate methods than verbose Java POJOs + Guava utilities.
+
+## Interview Q&A
+
+### Basic
+**Q: Why is Kotlin called statically typed even when you omit variable types like `val x = 10`?**
+A: Because the compiler resolves and locks the exact type (`Int`) at **compile time** via type inference. You cannot later assign `"hello"` to `x` at runtime like in dynamically typed languages.
+
+**Q: Does Kotlin have checked exceptions like Java?**
+A: No. All Kotlin exceptions are unchecked because checked exceptions in Java proved clumsy with functional lambdas and large APIs. Use `@Throws(IOException::class)` only when Java callers need to catch a checked exception explicitly.
+
+### Intermediate
+**Q: Why does Kotlin forbid `new` keyword and make classes `final` by default?**
+A: Dropping `new` makes constructor calls uniform with factory functions (you can migrate a constructor call to a factory `invoke` operator without breaking callers). Making classes `final` by default avoids the **fragile base-class problem** and lets the compiler/ART devirtualize calls faster.
+
+### Advanced
+**Q: When leading a gradual Java-to-Kotlin migration in a 50-module Android app, what bytecode/interop traps do you enforce in PR reviews?**
+A: (1) Annotate public Java APIs with JSpecify/AndroidX `@NonNull`/`@Nullable` so Kotlin sees real types instead of unsafe `T!` platform types; (2) Use `@JvmOverloads`, `@JvmStatic`, and `@JvmField` selectively on shared modules (and never `@JvmOverloads` blindly on `AppCompatEditText` constructors); (3) Enforce Kotlin Explicit API mode on SDK modules so return types don't silently shift across binary releases.
+
+## Quick revision
+- Kotlin = static typing + type-system nullability + OOP + FP + 100% JVM/Java interop
+- Key advantages over Java: `String?`, `final` by default, `data`/`sealed`, expressions (`if`/`when`), extensions, `inline`/`reified`, CPS `suspend` coroutines
+- No VM overhead: compiles directly to `.class` / `.dex` bytecode; **R8** strips unused stdlib helpers
+
+## Try It Yourself
+Take any legacy Java `Result` or DTO helper class with getters, `equals`/`hashCode`, and static utility methods, and rewrite it in Kotlin using `data class`, `sealed interface`, and extension functions.
+
+<QuickCheck
+  question="Why does Kotlin enforce explicit nullability (String vs String?) while Java leaves null checks optional?"
+  options={[
+    "Because the JVM cannot represent null references in bytecode",
+    "Encoding nullability into the type system catches missing null-handling at compile time instead of throwing NullPointerException in production",
+    "Because String? allocates on the stack while String allocates on the heap",
+    "Only to make Kotlin Multiplatform compile to JavaScript"
+  ]}
+  correctIndex={1}
+  explanation="JVM bytecode handles null identically, so Kotlin tracks nullability at the compiler/type-system level (`T` vs `T?`) to catch unsafe dereferences at compile time."
+/>
+
+## References
+- [Kotlin for Android Developers](https://developer.android.com/kotlin)
+- [Calling Java from Kotlin (Nullability & Platform Types)](https://kotlinlang.org/docs/java-interop.html)
+- [Comparison to Java (Official Docs)](https://kotlinlang.org/docs/comparison-to-java.html)

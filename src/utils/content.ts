@@ -73,6 +73,7 @@ const kotlinModuleOrder = [
 ];
 
 const coroutinesInternalsModuleOrder = [
+  'coroutines-threading-fundamentals',
   'coroutines-foundations',
   'coroutines-context-start',
   'coroutines-dispatchers',
@@ -82,7 +83,9 @@ const coroutinesInternalsModuleOrder = [
   'coroutines-exception-handling',
   'coroutines-synchronization',
   'coroutines-channels-select',
+  'coroutines-flow-api',
   'coroutines-android-lifecycle',
+  'coroutines-practical-patterns',
   'coroutines-testing-internals',
   'coroutines-interview-mastery',
 ];
@@ -112,19 +115,20 @@ const moduleLabels: Record<string, string> = {
   'kotlin-fundamentals': 'Kotlin Fundamentals & Type System',
   'kotlin-null-safety': 'Null Safety & Initialization',
   'kotlin-functions-lambdas': 'Functions, Lambdas & Scope Functions',
-  'kotlin-oop-classes': 'Classes, Data, Sealed & Value Types',
+  'kotlin-oop-classes': 'OOP, Data, Sealed & Value Classes',
   'kotlin-generics-variance': 'Generics, Variance & Projections',
   'kotlin-collections-sequences': 'Collections & Lazy Sequences',
-  'kotlin-extensions-dsl': 'Extensions, Delegation & DSLs',
-  'kotlin-inline-bytecode': 'Inline, Reified & Bytecode Internals',
+  'kotlin-extensions-dsl': 'Extensions, Delegation, Destructuring & DSLs',
+  'kotlin-inline-bytecode': 'JVM/ART Memory, Inline & Compiler Internals',
   'kotlin-error-handling': 'Exceptions, Result & Error Contracts',
   'kotlin-java-interop': 'Java Interoperability & JVM Annotations',
   'kotlin-coroutines-essentials': 'Coroutines & Flow Essentials',
   'kotlin-reflection-codegen': 'Annotations, Reflection & KSP',
   'kotlin-testing-kmp': 'Kotlin Testing & Multiplatform (KMP)',
-  'kotlin-interview-mastery': 'Memory Hooks & Senior Interview Prep',
+  'kotlin-interview-mastery': 'Coding Problems, Output Traps & Senior Q&A',
 
   // Coroutines & Internal modules
+  'coroutines-threading-fundamentals': 'Threading, Pools, Locks & Memory Visibility',
   'coroutines-foundations': 'Coroutines Foundations & CPS State Machine',
   'coroutines-context-start': 'CoroutineContext & CoroutineStart Modes',
   'coroutines-dispatchers': 'Dispatchers & DefaultScheduler Internals',
@@ -134,9 +138,11 @@ const moduleLabels: Record<string, string> = {
   'coroutines-exception-handling': 'Exception Propagation & Safety Traps',
   'coroutines-synchronization': 'Mutex, Semaphore & Thread Confinement',
   'coroutines-channels-select': 'Channel Internals & Select Expressions',
+  'coroutines-flow-api': 'Flow API, Internals & Backpressure (StateFlow/SharedFlow)',
   'coroutines-android-lifecycle': 'Android Scopes, Lifecycle & ANR Safety',
+  'coroutines-practical-patterns': 'Practical API Calls, Search, Pagination & MVI',
   'coroutines-testing-internals': 'Testing Coroutines & TestCoroutineScheduler',
-  'coroutines-interview-mastery': 'Senior Coroutines Internals Cheat Sheet',
+  'coroutines-interview-mastery': 'Coding Problems, Traps & Senior Q&A',
 };
 
 export function getModuleOrder(subject: ActiveSubjectSlug = 'jetpack-compose'): string[] {
@@ -208,6 +214,13 @@ export function searchTopics(modules: Module[], query: string): SearchResult[] {
   }
   
   return results;
+}
+
+export function formatDurationHHMM(totalMinutes: number): string {
+  const safeMinutes = Math.max(0, Math.round(totalMinutes));
+  const hours = Math.floor(safeMinutes / 60);
+  const mins = safeMinutes % 60;
+  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
 }
 
 export function formatTitle(titleOrSlug: string): string {

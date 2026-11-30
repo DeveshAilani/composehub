@@ -4,16 +4,16 @@ export const meta = {
   module: 'coroutines-interview-mastery',
   difficulty: 'advanced',
   estimatedMinutes: 12,
-  tags: ['interview', 'cheatsheet', 'internals', 'tricky-questions', 'coroutines-summary'],
+  tags: ['interview', 'cheatsheet', 'internals', 'tricky-questions', 'coroutines-summary', 'flow', 'qa-bank'],
   prerequisites: [
     'coroutines-suspend-cps-internals',
     'coroutines-job-support-states',
-    'coroutines-mutex-semaphore-confinement',
+    'coroutines-stateflow-sharedflow-channels',
     'coroutines-testing-backgroundscope',
   ],
-  related: ['coroutines-runcatching-cancellation-trap', 'coroutines-job-vs-supervisorjob'],
-  interviewCount: 12,
-  order: 1,
+  related: ['coroutines-flow-coding-problems', 'coroutines-flow-output-tricky-questions', 'coroutines-runcatching-cancellation-trap'],
+  interviewCount: 20,
+  order: 3,
 }
 
 # Coroutines & Internals Cheat Sheet: 30-Second Scripts & Tricky Snippets
@@ -39,6 +39,9 @@ This capstone reference puts **every Coroutines & Internals interview concept** 
 | **`ExceptionHandler`** | Intercepts uncaught errors at root `launch` / `SupervisorJob` child only. | Ignored inside `coroutineScope` children and on `async`; never swallow `CancellationException` in `runCatching`! |
 | **`Mutex` vs `synchronized`** | `Mutex` suspends waiters in a lock-free queue and allows `suspend` inside. | **`Mutex` is NOT re-entrant** (nested lock on same `Mutex` deadlocks forever!). |
 | **`Channel`** | Lock-free segment-array **`BufferedChannel`** (`senders` & `receivers` atomic counters). | 1-to-1 delivery (NOT broadcast!); `for (x in ch)` in Fan-Out, never `consumeEach`! |
+| **`Flow` & `SafeCollector`** | `AbstractFlow.collect` wraps collector in `SafeCollector` checking `coroutineContext` on every `emit()`. | Never use `withContext` inside `flow {}` — use `flowOn(dispatcher)` (shifts UPSTREAM only!). |
+| **`StateFlow` / `SharedFlow`** | `StateFlow` = `replay=1` + `equals()` conflation + CAS `.update {}`. `SharedFlow` = ring buffer + slot array + loitering `null` guard. | `MutableSharedFlow()` drops `tryEmit()` when `extraBufferCapacity = 0`; use `WhileSubscribed(5_000)`! |
+| **Threads vs Pools** | `Thread` = ~1 MB stack; `@Volatile` = visibility only; `Atomic*` = CAS atomicity; `ReentrantLock` adds `tryLock(timeout)`. | `ThreadPoolExecutor` fills `workQueue` BEFORE scaling `core` → `maxPoolSize`! |
 | **`runTest`** | `TestScope` + `TestCoroutineScheduler` virtual clock (`StandardTestDispatcher` default). | Call `runCurrent()` after `advanceTimeBy(ms)`; collect endless flows in **`backgroundScope`**! |
 
 ## 2. Top 6 Tricky Interview Output & Bug Traps
@@ -121,12 +124,47 @@ lifecycleScope.launch {
 "`JobSupport` manages coroutine lifecycles lock-free via atomic CAS transitions through `New`, `Active`, `Completing`, `Completed`, `Cancelling`, and `Cancelled`. A parent stays in `Completing` until all child jobs finish. Cancellation is cooperative: calling `cancel()` moves to `Cancelling` and flips `isActive` to `false`, requiring `delay`, `ensureActive()`, `yield()`, or `runInterruptible` to exit—and any `suspend` cleanup inside `finally` must use `withContext(NonCancellable)`."
 </Callout>
 
-## 4. Final Pre-Interview Self-Check
+<Callout type="interview" title="Script 4: Explain Flow, StateFlow vs SharedFlow & Backpressure in 25 Seconds">
+"Cold `Flow` streams execute lazily per collector via `AbstractFlow`, with `SafeCollector` enforcing Context Preservation and Exception Transparency—so `flowOn` shifts upstream dispatchers without blocking threads. When producers outpace collectors, `buffer()` separates them with a Channel, `conflate()` keeps only the latest item, and `collectLatest` cancels stale slow blocks. For hot state in ViewModels, `StateFlow` conflates via `equals()` and updates atomically with `.update {}`, whereas `SharedFlow` broadcasts events over a configurable ring buffer."
+</Callout>
+
+## 4. Senior & Lead Tiered Interview Question Bank (5–10 YOE)
+
+### Tier 1: Basic Multithreading, Coroutines & Flow Questions
+1. **Q: Why can't `@Volatile` prevent race conditions on `counter++`?**
+   A: `@Volatile` flushes CPU core caches for cross-thread **visibility**, *not* atomicity. `counter++` is a 3-step Read-Modify-Write sequence—use `AtomicInteger.incrementAndGet()` or `Mutex` / `synchronized`.
+2. **Q: Compare `launch` vs `async` vs `withContext`.**
+   A: `launch` returns `Job` (fire-and-forget); `async` returns `Deferred<T>` (must call `.await()` for concurrent results); `withContext(dispatcher)` suspends sequentially to switch context cleanly without allocating a new coroutine `Job` unnecessarily.
+3. **Q: Cold `Flow` vs Hot `StateFlow` / `SharedFlow`?**
+   A: Cold `Flow` restarts from scratch for every `.collect {}` call and stays idle beforehand. `StateFlow` (`replay = 1` + initial value + `equals` check) and `SharedFlow` (configurable ring buffer) live independently and multicast to subscribers.
+4. **Q: `combine` vs `zip` vs `merge`?**
+   A: `combine` emits whenever any flow updates with the latest values of the others; `zip` pairs 1-to-1 until the shorter flow finishes; `merge` interleaves emissions asynchronously into one stream without pairing.
+
+### Tier 2: Advanced Architecture & Android Patterns
+5. **Q: Why does `SharingStarted.WhileSubscribed(5_000)` outperform `Eagerly` or `Lazily` in `viewModelScope`?**
+   A: A 5-second stop timeout keeps expensive DB/network streams hot across short configuration changes (screen rotations ~200ms) without re-fetching, yet tears down upstream cleanly 5s after the user navigates away or backgrounds the app.
+6. **Q: How do you safely make parallel API calls when optional widgets may fail independently?**
+   A: Wrap parallel `async` calls inside **`supervisorScope`** paired with **`runCatchingCancellable`** (which always rethrows `CancellationException`) instead of `coroutineScope`, so optional feed cards degrade to fallbacks without cancelling mandatory sections.
+7. **Q: Why does putting `.catch {}` outside `.flatMapLatest {}` break a Compose Search Bar?**
+   A: Upstream exceptions unwind and terminate the flow chain up to `.catch`. Catching *outside* `flatMapLatest` kills the outer `queryFlow` subscription forever on the first offline query—always attach `.catch {}` *inside* the inner flow returned by `flatMapLatest`!
+8. **Q: Compare `buffer()`, `conflate()`, and `collectLatest()`.**
+   A: `buffer()` queues every item concurrently across a `Channel`; `conflate()` skips stale unread middle items while finishing the active item; `collectLatest()` immediately cancels the running slow collector coroutine whenever a newer item emits.
+
+### Tier 3: Internal Working Questions (5–10 YOE Internals)
+9. **Q: Trace what `kotlinc` compiles for a `suspend` function with 2 suspension points.**
+   A: The compiler appends `Continuation<T>`, changes JVM return type to `Object`, and builds a `ContinuationImpl` state machine holding `int label` + spill fields (`L$0`, `I$0`). Returning `COROUTINE_SUSPENDED` frees the OS thread; `resumeWith()` uses `BaseContinuationImpl`'s iterative trampoline to jump back to `switch(label)` cleanly without stack overflow.
+10. **Q: How do `Dispatchers.Default` and `Dispatchers.IO` share threads under the hood, and what does `.limitedParallelism(n)` actually do?**
+    A: Both delegate to `DefaultScheduler` (`CoroutineScheduler`), maintaining CPU-core worker threads plus elastic blocked-I/O worker threads (`64` default cap). Moving between `Default` and `IO` avoids thread switches whenever the same physical thread can continue. `limitedParallelism(n)` creates a queue/dispatcher **view** over those existing workers without allocating a separate OS thread pool!
+11. **Q: How do `AbstractFlow` and `SafeCollector` prevent dispatcher leaks inside `flow { ... }`?**
+    A: `AbstractFlow.collect` wraps downstream in `SafeCollector(downstream, collectContext)`. Every `emit()` asserts `currentContext == collectContext`, throwing `IllegalStateException` if `emit` happens inside `withContext` or a nested `launch` (forcing `.flowOn()` or `channelFlow` instead).
+12. **Q: How does `SharedFlowImpl` store events and prevent memory leaks from old objects?**
+    A: `SharedFlowImpl` writes into an array-based circular **Ring Buffer** `[replay | extraBufferCapacity]`, tracking each collector's sequence index in an array of slots. Once every slow subscriber passes an expired slot outside the `replay` window, it nulls out `buffer[slot] = null` to prevent GC **object loitering**.
+
+## 5. Final Pre-Interview Self-Check
+- Can you explain **Process vs Thread**, all 6 `Thread.State`s, `ThreadPoolExecutor` queue order, `@Volatile` vs `AtomicInteger`, and Coffman deadlock prevention?
 - Can you draw `BaseContinuationImpl`'s `label` state machine & trampoline loop?
-- Can you trace all 6 `JobSupport` states (`Completing` vs `Completed`, `Cancelling` vs `Cancelled`)?
-- Can you explain why `launch(SupervisorJob())` is wrong and how `supervisorScope` works?
-- Can you bridge an OkHttp callback cleanly using `suspendCancellableCoroutine` + `invokeOnCancellation`?
-- Can you explain `BufferedChannel`, `Mutex` non-reentrancy, `repeatOnLifecycle`, and `backgroundScope` in `runTest`?
+- Can you trace all 6 `JobSupport` states (`Completing` vs `Completed`, `Cancelling` vs `Cancelled`) and `SafeCollector` / `SharedFlow` ring-buffer internals?
+- Can you implement `SingleFlightCache`, `retryWithBackoff`, `Mutex` Pagination, `callbackFlow`, and diagnose all 12 Output Traps without hesitation?
 
 <QuickCheck
   question={'In a senior interview, you are asked: "What happens if coroutine A acquires `mutex.withLock`, then calls `delay(100)`, and resumes on a DIFFERENT worker thread before releasing the lock?"'}
