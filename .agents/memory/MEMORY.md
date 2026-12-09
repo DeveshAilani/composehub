@@ -391,3 +391,42 @@ Use this file to persist context across tasks. Always read this before making up
 - **Goal**: Brainstorm and recommend the top 10 project names tailored to the platform's Android internals, Kotlin/Compose/Coroutines tracks, and 5–10 YOE Senior/Lead interview positioning.
 - **Files Modified**: `.agents/memory/MEMORY.md` (task log only; zero code files modified).
 - **Pending**: Rename branding across the app only if the user picks a name and requests implementation.
+
+## 2026-12-09 — Check Total Git Commits (No Code Changes)
+- **Goal**: Count total commits in the repository (`HEAD`, `origin/main`, and `--all`).
+- **Result**: `15` commits on local `main` (`HEAD`, tip `174a9da`), `15` commits on `origin/main` (tip `680dfa0`), and `16` unique commits across all refs (`14` shared + `1` divergent tip on each).
+- **Files Modified**: `.agents/memory/MEMORY.md` (task log only; zero code files modified).
+- **Pending**: None.
+
+## 2026-12-09 — Check Git Author Name & Email (No Code Changes)
+- **Goal**: Inspect commit author/committer name & email across all commits and current git config.
+- **Result**: All `16` commits (`--all`) and `git config` (`user.name`, `user.email`) match `Devesh Ailani <devesh.ailani@lenskart.in>`.
+- **Files Modified**: `.agents/memory/MEMORY.md` (task log only; zero code files modified).
+- **Pending**: None.
+
+## 2026-12-09 — Rewrite All Commit Authors & Emails to `devesh.ailani@gmail.com`
+- **Goal**: Update Author and Committer name (`Devesh Ailani`) and email (`devesh.ailani@gmail.com`) across all commits on `main` and configure repo-local git identity.
+- **Actions**:
+  - Ran `git filter-branch --env-filter` across `--branches --tags`, rewriting all `15` commits on `main` (new tip `2e1dd6e`, matching original tree `d42d4936f0ff2269680eafcfe0b5b61feb2f11f8` and original timestamps).
+  - Removed `refs/original/refs/heads/main` backup ref after verification.
+  - Updated repo-local git config (`user.name` = `Devesh Ailani`, `user.email` = `devesh.ailani@gmail.com`; global `~/.gitconfig` untouched).
+- **Files Modified**: `.agents/memory/MEMORY.md` (task log only; zero code files modified).
+- **Pending**: Remote `origin/main` (`680dfa0`) was not pushed per project rules; force-push (`git push --force-with-lease origin main`) when user requests.
+
+## 2026-12-09 — Force-Push Rewritten `main` to `origin/main`
+- **Goal**: Force-push the rewritten `main` branch (`2e1dd6e`) to `https://github.com/DeveshAilani/composehub.git` on explicit user request.
+- **Result**: `git push --force-with-lease origin main` succeeded (`680dfa0...2e1dd6e main -> main (forced update)`). All `15` commits across `main` and `origin/main` now have `Devesh Ailani <devesh.ailani@gmail.com>`.
+- **Files Modified**: `.agents/memory/MEMORY.md` (task log only; zero code files modified).
+- **Pending**: `.agents/memory/MEMORY.md` has local task log updates (uncommitted).
+
+## 2026-12-09 — Add Project Git Commit Identity Rule to `GEMINI.md`
+- **Goal**: Require every commit in this project to use Name `Devesh Ailani` and Email `devesh.ailani@gmail.com`.
+- **Files Modified**:
+  - `GEMINI.md` — Added bullet to Section 3 (`Git Commit & Push Behavior`) mandating Author/Committer Name `Devesh Ailani` and Email `devesh.ailani@gmail.com` for all project commits.
+  - `.agents/memory/MEMORY.md` — Appended entry for this rule update.
+- **Pending**: None.
+
+## 2026-12-09 — Commit & Push Commit Identity Rule and Memory Updates
+- **Goal**: Create a new commit with updated `GEMINI.md` and `.agents/memory/MEMORY.md` using `Devesh Ailani <devesh.ailani@gmail.com>`, and push to `origin/main`.
+- **Included Changes**: `GEMINI.md`, `.agents/memory/MEMORY.md`.
+- **Pending**: None.

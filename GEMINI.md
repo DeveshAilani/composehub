@@ -10,3 +10,4 @@
 ## 3. Git Commit & Push Behavior
 - **Never push code or deploy automatically** (e.g., `git push` or deployment commands) unless the user explicitly asks to push it.
 - **Always add a new commit and push when asked to "commit & push"**: When the user asks to commit & push, always create a new commit (do not amend previous commits) and then push to the remote.
+- **Always commit with project author & committer identity**: For every commit in this project, always use Name `Devesh Ailani` and Email `devesh.ailani@gmail.com` for both Author and Committer (ensuring repo-local `git config user.name` / `user.email` remain set to `Devesh Ailani` / `devesh.ailani@gmail.com`).
