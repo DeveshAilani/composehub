@@ -1,0 +1,436 @@
+export const meta = {
+  slug: 'ai-bff-architecture-streaming-flow',
+  title: 'Integrating LLMs on Android: BFF Architecture, Gemini Nano & Streaming Flow',
+  module: '19-2-ai-integration-android',
+  difficulty: 'advanced',
+  estimatedMinutes: 18,
+  tags: ['bff', 'aicore', 'gemini-nano', 'ml-kit-genai', 'sse', 'websockets', 'callbackFlow', 'StateFlow', 'Q77', 'Q78'],
+  prerequisites: ['ai-rag-finetuning-hallucinations', 'coroutines-flow-integration'],
+  related: [
+    'ai-tool-calling-and-evals',
+    'websockets-realtime-heartbeats-reconnection',
+    'networking-token-refresh-oauth-pkce',
+    'security-keystore-tink-ssl-owasp',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q77', 'Q78'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 19',
+  guideTopic: '19.2',
+  order: 1,
+}
+
+# Integrating LLMs on Android: BFF Architecture, Gemini Nano & Streaming Flow
+
+## Concept
+Shipping a cloud LLM API key inside your APK is like handing a stranger your corporate credit card—anyone running `apktool` or a TLS proxy can extract it in seconds and rack up massive bills. Production Android apps route cloud AI calls through a **Backend-for-Frontend (BFF)** that holds provider keys, enforces auth and quotas, and streams tokens back via **Server-Sent Events (SSE)** into a Kotlin `Flow`, optionally offloading short offline tasks to **on-device Gemini Nano** via **AICore**.
+
+<Callout type="memory" title="Memory Hook: Android LLM Integration Rules">
+- **Zero client API keys:** Never put OpenAI/Anthropic/Gemini server keys in `BuildConfig`, `strings.xml`, or NDK—always terminate calls at your BFF.
+- **Hybrid routing:** Use **ML Kit GenAI (`Prompt API` / `Summarization`)** on AICore when `FeatureStatus.AVAILABLE` for zero-cost offline tasks, and fall back to the cloud BFF cleanly.
+- **SSE over `callbackFlow`:** Set `readTimeout(0)`, emit token deltas via `trySend`, and always cancel `EventSource` inside `awaitClose`.
+- **Coalesce & guard concurrency:** Batch tiny token chunks (~40–50 ms windows) so Compose does not recompose 80 times/sec, and tag every stream with a `requestId` or `flatMapLatest` so stale responses cannot overwrite newer prompts.
+</Callout>
+
+## Why
+Waiting 4–6 seconds for a full LLM completion before displaying anything feels broken on mobile. Worse, naive client integrations leak API credentials, leave orphaned HTTP streams open after navigating away from a Compose screen, crash on concurrent prompt overlap, or exhaust Compose frame budgets by updating `Text` state on every single 2-character token packet.
+
+## How it works
+
+### 1. Why a Backend-for-Frontend (BFF) is Mandatory for Cloud LLMs
+Placing a lightweight application backend between your Android app and upstream LLM providers solves six non-negotiable production requirements:
+1. **Credential Isolation:** Provider API keys stay inside server secret managers; the Android app authenticates solely with short-lived user JWT / OAuth tokens.
+2. **Per-User Quotas, Rate Limits & Cost Guardrails:** The BFF enforces daily token budgets per account/tier and caps `max_tokens` so abusive clients cannot drain API spend.
+3. **Prompt & Model Agility:** You can upgrade prompts, swap models, or enforce safety filters without forcing a Play Store app update.
+4. **RAG & RBAC Enforcement:** Only the backend queries internal vector indices and transactional APIs for grounded context.
+5. **PII Redaction & Moderation:** Sensitive fields (card digits, tokens, phone numbers) are scrubbed before reaching external model vendors.
+6. **Observability:** Centralized tracing logs TTFT, token spend, error rates, and user feedback without leaking secrets on device.
+
+<AndroidGuideDiagram
+  type="ai-bff-streaming"
+  caption="Hybrid Android AI Architecture: BFF manages keys, auth, quotas, and RAG while SSE streams tokens to Compose via Flow."
+/>
+
+### 2. Hybrid On-Device AI: Gemini Nano, Android AICore & ML Kit GenAI APIs
+When your app needs fast, private, zero-token-cost inference (e.g., summarizing local review threads or drafting smart replies offline), Android provides **Gemini Nano** executed by the **AICore** system service through **ML Kit GenAI APIs**:
+- **Task-Specific APIs (`Summarization`):** Pre-tuned for structured tasks like 1–3 bullet summaries of articles or chat conversations (`com.google.mlkit:genai-summarization`), avoiding fragile prompt maintenance.
+- **Direct Prompt API (`Generation.getClient()`):** Exposes flexible prompts and streaming on-device generation (`com.google.mlkit:genai-prompt`).
+- **Mandatory Availability & Download Flow:** Because Gemini Nano only runs on supported SoCs with locked bootloaders and downloaded weights, always invoke `checkStatus()` before inference:
+  - `FeatureStatus.AVAILABLE`: Ready for foreground inference.
+  - `FeatureStatus.DOWNLOADABLE` / `DOWNLOADING`: Trigger or observe `download()` (`DownloadStatus` flow) on unmetered/user-approved flows.
+  - `FeatureStatus.UNAVAILABLE`: Fall back seamlessly to your **Cloud BFF** (or deterministic non-AI UI if offline).
+- **Lifecycle Rule:** AICore restricts background execution and expects `.close()` cleanup when the owner (`ViewModel.onCleared()`) exits.
+
+### 3. Streaming Responses: SSE (`okhttp-sse`) / WebSockets -> `callbackFlow` -> `StateFlow`
+For cloud BFF streaming, **Server-Sent Events (SSE)** over HTTP/2 is usually preferable to WebSockets when communication is half-duplex (one user prompt -> one token stream): SSE piggybacks on standard OkHttp auth interceptors, TLS, and proxies with minimal connection overhead. Use **WebSockets** when the session requires full-duplex bidirectional audio/control frames (e.g., live voice interruptions).
+
+To bridge OkHttp's `okhttp-sse` safely into Jetpack Compose:
+1. **Configure `readTimeout(0, TimeUnit.MILLISECONDS)`** on the streaming `OkHttpClient` so pauses during model prefill/thinking do not trigger premature `SocketTimeoutException`.
+2. **Wrap `EventSource` in `callbackFlow`:** Emit token chunks inside `onEvent`, close with error inside `onFailure`, close cleanly on `[DONE]` or `onClosed`, and call `eventSource.cancel()` inside `awaitClose` so navigating away aborts server generation immediately.
+3. **Frame-Pace / Batch `StateFlow` Updates:** Accumulating tokens inside a `StringBuilder` and flushing UI state every ~40–50 ms (or `chunked` / ticker coalescing) prevents 60–100 tiny recompositions per second on long `Text` layouts.
+4. **Prevent Concurrent Stream Corruption:** Cancel the previous stream `Job` (or use `flatMapLatest` / a monotonic `generationId`) whenever the user submits a new prompt or taps "Stop Generating".
+
+## Code example
+```kotlin
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.sse.EventSource
+import okhttp3.sse.EventSourceListener
+import okhttp3.sse.EventSources
+import java.util.concurrent.TimeUnit
+
+sealed interface StreamEvent {
+    data class Token(val text: String) : StreamEvent
+    data object Completed : StreamEvent
+}
+
+class AiStreamingRepository(baseClient: OkHttpClient) {
+    // Dedicated client with infinite readTimeout for long-lived SSE streams
+    private val sseClient = baseClient.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
+    fun streamChat(bffEndpoint: String, payloadJson: String): Flow<StreamEvent> = callbackFlow {
+        val request = Request.Builder()
+            .url(bffEndpoint)
+            .header("Accept", "text/event-stream")
+            .post(payloadJson.toRequestBody("application/json".toMediaType()))
+            .build()
+
+        val listener = object : EventSourceListener() {
+            override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+                if (data == "[DONE]") {
+                    trySend(StreamEvent.Completed)
+                    close()
+                    return
+                }
+                trySend(StreamEvent.Token(data))
+            }
+
+            override fun onClosed(eventSource: EventSource) {
+                trySend(StreamEvent.Completed)
+                close()
+            }
+
+            override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                val msg = t?.message ?: "HTTP ${response?.code ?: "error"} while streaming"
+                close(IllegalStateException(msg, t))
+            }
+        }
+
+        val eventSource = EventSources.createFactory(sseClient).newEventSource(request, listener)
+        awaitClose { eventSource.cancel() } // Aborts HTTP/2 stream immediately on Flow cancellation
+    }
+}
+
+data class AssistantChatUiState(
+    val activeRequestId: Long = 0L,
+    val streamedAnswer: String = "",
+    val isStreaming: Boolean = false,
+    val errorBanner: String? = null
+)
+
+class AssistantViewModel(
+    private val repository: AiStreamingRepository
+) : ViewModel() {
+    private val _uiState = MutableStateFlow(AssistantChatUiState())
+    val uiState: StateFlow<AssistantChatUiState> = _uiState.asStateFlow()
+
+    private var activeStreamJob: Job? = null
+    private var requestCounter = 0L
+
+    fun submitPrompt(prompt: String) {
+        activeStreamJob?.cancel() // Cancel older stream before starting a new request
+        val reqId = ++requestCounter
+
+        _uiState.value = AssistantChatUiState(activeRequestId = reqId, isStreaming = true)
+
+        activeStreamJob = viewModelScope.launch {
+            val buffer = StringBuilder()
+            var lastUiFlushMs = 0L
+
+            repository.streamChat("https://api.example.com/v1/ai/chat/stream", """{"prompt":"$prompt"}""")
+                .catch { throwable ->
+                    if (throwable is CancellationException) throw throwable
+                    _uiState.update { state ->
+                        if (state.activeRequestId != reqId) state
+                        else state.copy(isStreaming = false, errorBanner = "Response interrupted. Tap retry.")
+                    }
+                }
+                .collect { event ->
+                    when (event) {
+                        is StreamEvent.Token -> {
+                            buffer.append(event.text)
+                            val now = System.currentTimeMillis()
+                            // Coalesce rapid token packets (~45ms cadence) to keep Compose at 60/120fps
+                            if (now - lastUiFlushMs >= 45L) {
+                                lastUiFlushMs = now
+                                val snapshot = buffer.toString()
+                                _uiState.update { state ->
+                                    if (state.activeRequestId == reqId) state.copy(streamedAnswer = snapshot) else state
+                                }
+                            }
+                        }
+                        StreamEvent.Completed -> {
+                            val finalSnapshot = buffer.toString()
+                            _uiState.update { state ->
+                                if (state.activeRequestId == reqId) {
+                                    state.copy(streamedAnswer = finalSnapshot, isStreaming = false)
+                                } else state
+                            }
+                        }
+                    }
+                }
+        }
+    }
+
+    fun stopGenerating() {
+        activeStreamJob?.cancel()
+        _uiState.update { it.copy(isStreaming = false) }
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Storing LLM provider keys in `local.properties` + `BuildConfig`:** `BuildConfig` compiles directly into DEX bytecode and is trivial to extract. Keep provider secrets strictly on the BFF.
+- **Mistake — Calling `EventSource` with OkHttp's default 10-second `readTimeout`:** Models doing RAG lookup + prefill often pause 3–12 seconds before token 1 arrives, killing healthy connections. Set `readTimeout(0)` on the streaming client and implement an application-level first-token watchdog timeout if needed.
+- **Mistake — Assuming Gemini Nano is present on all Android devices:** Always gate on `FeatureStatus` (`AVAILABLE` vs `DOWNLOADABLE` vs `UNAVAILABLE`) and maintain a cloud BFF fallback.
+- **Best practice — Collect state lifecycle-aware in Compose:** Use `collectAsStateWithLifecycle()` so UI stops collecting during backgrounding while letting `viewModelScope` handle cancellation on navigation exit.
+
+## Internals & performance
+- **Why Token Coalescing Matters in Compose:** Every emission to a `StateFlow<String>` observed inside a scrollable `LazyColumn` chat bubble invalidates `TextLayoutResult` and triggers measure/layout passes. Coalescing incoming SSE tokens into 40–50 ms UI frames cuts Compose layout work by 3–5x while staying visually instantaneous (~20–25 UI updates/sec matches human reading speed).
+- **HTTP/2 Stream Multiplexing & Cancellation:** Because `okhttp-sse` runs over OkHttp's shared HTTP/2 connection pool, calling `eventSource.cancel()` inside `awaitClose` sends an HTTP/2 `RST_STREAM` frame, allowing your BFF to detect client disconnect and cancel upstream LLM token billing immediately!
+
+## Interview Q&A
+
+### Q77. How would you integrate an LLM into an Android app?
+I integrate cloud LLMs through a **Backend-for-Frontend (BFF)** architecture rather than calling provider APIs directly from the Android binary:
+
+```text
+Android Client (Kotlin / Compose + optional ML Kit Gemini Nano)
+   -> Auth (OAuth/JWT), Request State, Streaming UI, Cancellation
+Application Backend (BFF)
+   -> Secret Manager (API keys), Auth/Quotas, RAG + RBAC, Content Safety, Telemetry
+LLM Provider + Authoritative Domain Services
+```
+
+- **Android client responsibilities:** Manage UI states, lifecycle-aware `StateFlow` collection, SSE streaming consumption, coroutine cancellation on exit, offline checks, and graceful error/fallback states—while **never embedding provider API keys** in the APK.
+- **BFF responsibilities:** Hold vendor keys securely, enforce auth, per-user rate limits and token budgets, assemble permission-checked RAG context, validate tool arguments, and emit observability metrics.
+- **Hybrid On-Device option:** For privacy-sensitive or offline features (such as short review summaries on flagship devices), I check **AICore / ML Kit GenAI (`FeatureStatus`)** to run **Gemini Nano** locally at zero token cost, automatically falling back to the BFF when `UNAVAILABLE`.
+
+#### Simple Example
+```kotlin
+// Android Retrofit interface talks ONLY to your own BFF endpoint (authenticated via user JWT)
+interface AiBffApi {
+    @retrofit2.http.POST("v1/assistant/ask")
+    suspend fun askAssistant(@retrofit2.http.Body request: AskPromptDto): VerifiedAiResponseDto
+}
+
+@kotlinx.serialization.Serializable
+data class AskPromptDto(val sessionId: String, val message: String)
+
+@kotlinx.serialization.Serializable
+data class VerifiedAiResponseDto(val answer: String, val citations: List<String>)
+```
+
+#### Mid-Level Example
+```kotlin
+// Hybrid routing: try ML Kit GenAI Prompt API (Gemini Nano via AICore) if AVAILABLE, else call Cloud BFF
+import com.google.mlkit.genai.prompt.FeatureStatus
+import com.google.mlkit.genai.prompt.Generation
+
+class HybridSummarizerRepository(
+    private val bffApi: AiBffApi
+) {
+    private val localModel = Generation.getClient()
+
+    suspend fun summarizeOfflineFirst(text: String): Result<String> = runCatching {
+        when (localModel.checkStatus()) {
+            FeatureStatus.AVAILABLE -> {
+                val localResp = localModel.generateContent("Summarize in 2 crisp bullets:\n${text.take(2_500)}")
+                localResp.candidates.firstOrNull()?.text
+                    ?: bffApi.askAssistant(AskPromptDto("summary", text)).answer
+            }
+            else -> bffApi.askAssistant(AskPromptDto("summary", text)).answer
+        }
+    }
+
+    fun release() = localModel.close()
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production AICore status + download orchestration with foreground check & cloud fallback
+import com.google.mlkit.genai.common.DownloadStatus
+import com.google.mlkit.genai.prompt.GenerativeModel
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
+
+class ProductionAiRouter(
+    private val localModel: GenerativeModel,
+    private val bffApi: AiBffApi,
+    private val isUnmeteredNetwork: () -> Boolean
+) {
+    suspend fun generateSummary(sessionId: String, input: String): String {
+        val status = runCatching { localModel.checkStatus() }.getOrDefault(FeatureStatus.UNAVAILABLE)
+
+        if (status == FeatureStatus.DOWNLOADABLE && isUnmeteredNetwork()) {
+            // Trigger background AICore model fetch without blocking this user request
+            runCatching {
+                withTimeout(500L) {
+                    localModel.download().first { it is DownloadStatus.DownloadStarted || it is DownloadStatus.DownloadFailed }
+                }
+            }
+        }
+
+        if (status == FeatureStatus.AVAILABLE) {
+            val localAttempt = runCatching {
+                withTimeout(4_000L) {
+                    localModel.generateContent("Summarize concisely:\n${input.take(3_000)}").candidates.firstOrNull()?.text
+                }
+            }.getOrNull()
+            if (!localAttempt.isNullOrBlank()) return localAttempt
+        }
+
+        // Reliable Cloud BFF fallback when AICore is busy, unavailable, or background-restricted
+        return try {
+            bffApi.askAssistant(AskPromptDto(sessionId, input)).answer
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: TimeoutCancellationException) {
+            "Summary timed out. Showing original highlights below."
+        }
+    }
+}
+```
+
+### Q78. How would you implement streaming AI responses?
+I implement streaming over a backend-supported protocol—typically **Server-Sent Events (SSE)** via `okhttp-sse` for unidirectional token delivery, or **WebSockets** when bidirectional real-time audio/interruption is required:
+1. **Data layer (`callbackFlow`):** Wrap `EventSourceListener` inside `callbackFlow`, disabling OkHttp's `readTimeout(0)` for long-lived streams, emitting parsed deltas via `trySend`, and cancelling `eventSource.cancel()` inside `awaitClose`.
+2. **Domain / ViewModel layer:** Cancel any prior active `Job` (or use `flatMapLatest`) whenever a new query starts, track a monotonic `requestId` so late callbacks cannot corrupt newer state, and **coalesce rapid token chunks** (e.g., flushing `StateFlow` every ~40–50 ms) rather than triggering Compose recomposition on every tiny token.
+3. **UI layer (Compose):** Collect `StateFlow` lifecycle-aware using `collectAsStateWithLifecycle()`, expose a "Stop generating" control, and offer partial-preserving error/retry states on dropped sockets.
+
+#### Simple Example
+```kotlin
+// Basic SSE listener bridged into Kotlin Flow via callbackFlow
+fun simpleSseFlow(factory: EventSource.Factory, request: Request): Flow<String> = callbackFlow {
+    val source = factory.newEventSource(request, object : EventSourceListener() {
+        override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+            if (data == "[DONE]") close() else trySend(data)
+        }
+        override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+            close(t)
+        }
+    })
+    awaitClose { source.cancel() }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// ViewModel using flatMapLatest semantics so submitting a new query cancels the previous SSE stream
+class SearchStreamViewModel(private val repo: AiStreamingRepository) : ViewModel() {
+    private val queryTrigger = MutableStateFlow<String?>(null)
+
+    private val _answerText = MutableStateFlow("")
+    val answerText: StateFlow<String> = _answerText.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            queryTrigger
+                .collect { prompt ->
+                    if (prompt == null) return@collect
+                    _answerText.value = ""
+                    repo.streamChat("https://api.example.com/stream", """{"q":"$prompt"}""")
+                        .catch { _answerText.update { prev -> "$prev\n[Stream interrupted]" } }
+                        .collect { ev ->
+                            if (ev is StreamEvent.Token) _answerText.update { it + ev.text }
+                        }
+                }
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production frame-paced token coalescing + monotonic generation guard + interrupt-safe state preservation
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.isActive
+
+fun Flow<StreamEvent>.coalesceForCompose(flushIntervalMs: Long = 48L): Flow<String> = channelFlow {
+    val builder = StringBuilder()
+    var completed = false
+
+    val flusher = launch {
+        while (isActive && !completed) {
+            delay(flushIntervalMs)
+            if (builder.isNotEmpty()) {
+                send(builder.toString())
+            }
+        }
+    }
+
+    try {
+        collect { event ->
+            when (event) {
+                is StreamEvent.Token -> builder.append(event.text)
+                StreamEvent.Completed -> {
+                    completed = true
+                    send(builder.toString()) // Guarantee final flush before closing
+                }
+            }
+        }
+    } finally {
+        flusher.cancel()
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"I never put LLM provider keys in an Android APK—cloud inference goes through a BFF that handles credentials, auth, quotas, RAG, and PII scrubbing, while compatible devices can offload short private tasks to Gemini Nano via AICore and ML Kit GenAI after checking `FeatureStatus`. For streaming UX, I wrap `okhttp-sse` inside `callbackFlow` with `readTimeout(0)` and `awaitClose { eventSource.cancel() }`, cancel any prior stream `Job` on new queries, and coalesce token updates into ~45 ms batches so Compose stays smooth at 60–120 fps."
+</Callout>
+
+## Quick revision
+- **BFF mandate:** Never embed cloud LLM keys in APKs; BFF enforces auth, quotas, RAG permissions, and observability.
+- **Hybrid On-Device AI:** Check `FeatureStatus` on ML Kit GenAI (`Prompt API` / `Summarization`) over AICore, release with `.close()`, and fall back to BFF when `UNAVAILABLE`.
+- **SSE + `callbackFlow`:** Disable `readTimeout`, cancel `EventSource` in `awaitClose`, and propagate HTTP/2 `RST_STREAM` on screen exit.
+- **Smooth Compose UI:** Cancel overlapping requests via `Job` / `flatMapLatest` and batch incoming token packets to avoid layout churn.
+
+<QuickCheck
+  question={'Why must an OkHttpClient dedicated to SSE AI token streaming override readTimeout to 0 while cancelling EventSource inside callbackFlow awaitClose?'}
+  options={[
+    "readTimeout(0) caches tokens on disk, and awaitClose commits them to Room",
+    "readTimeout(0) stops idle drops while the LLM thinks before emitting tokens, and awaitClose aborts the HTTP/2 stream cleanly when the user leaves or starts a new query",
+    "OkHttp throws a compile error unless readTimeout is 0 on Android 14+",
+    "awaitClose automatically retries failed POST requests forever"
+  ]}
+  correctIndex={1}
+  explanation={'LLMs often pause several seconds during RAG retrieval and prefill before emitting the first SSE chunk; readTimeout(0) keeps the stream open, while awaitClose cancels EventSource so navigating away terminates server token generation.'}
+/>
+
+## References
+- [Android Developers — Gemini Nano & AICore](https://developer.android.com/ai/gemini-nano)
+- [Google ML Kit — GenAI Prompt & Summarization APIs](https://developers.google.com/ml-kit/genai)
+- [Square OkHttp — Server-Sent Events (`okhttp-sse`)](https://square.github.io/okhttp/)
+- [Kotlin Coroutines — `callbackFlow` Documentation](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/callback-flow.html)

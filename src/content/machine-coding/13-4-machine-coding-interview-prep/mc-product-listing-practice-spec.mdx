@@ -1,0 +1,455 @@
+export const meta = {
+  slug: 'mc-product-listing-practice-spec',
+  title: 'Machine Coding Interview Prep: 30/45/60-Min Drills, Reviews & Product Listing Spec',
+  module: '13-4-machine-coding-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 22,
+  tags: [
+    'machine-coding-prep',
+    'product-listing-spec',
+    'code-review',
+    'requirement-changes',
+    'process-death',
+    'MC-PRACTICE',
+  ],
+  prerequisites: [
+    'mc-approach-structure',
+    'mc-core-problems-listing-cart-offline-tasks-chat',
+    'mc-search-race-conditions-and-error-states',
+  ],
+  related: [
+    'mc-payment-manager-and-lru-cache',
+    'coroutine-flow-viewmodel-testing-turbine',
+    'android-jetpack-lifecycle-viewmodel-paging',
+  ],
+  isImportant: true,
+  interviewQuestions: ['MC-PRACTICE'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 13',
+  guideTopic: '13.4',
+  order: 1,
+}
+
+# Machine Coding Interview Prep: 30/45/60-Min Drills, Reviews & Product Listing Spec
+
+## Concept
+Machine-coding interviews change constraints constantly—you might get 30 minutes for a live coding screen, 60 minutes for a feature build with a surprise requirement change, or 45 minutes reviewing buggy PR code. Training across **tiered time budgets** and mastering the canonical **60–90 minute Product Listing specification** turns high-pressure live rounds into repeatable muscle memory.
+
+<Callout type="memory" title="Memory Hook: Prep Tiers & Code Review Radar">
+- **30-min drill:** Core domain model + `Repository` interface + `StateFlow` ViewModel + minimal Compose list + 1 happy-path test.
+- **45–60-min drill:** Add loading/empty/error/retry, `debounce(300)` + `flatMapLatest`, pagination guard, and virtual-time unit tests.
+- **Minute-40 curveball defense:** Keep Retrofit/Room behind `Repository` interfaces and UI strictly bound to immutable `UiState`.
+- **Code review checklist:** Hunt for swallowed `CancellationException`, missing `LazyColumn` keys, side effects during composition, and duplicate pagination triggers.
+</Callout>
+
+## Why
+Strong Senior/Lead engineers often fail machine-coding interviews not from lack of Kotlin knowledge, but from **mis-scoping the clock** or panicking when an interviewer adds *"Now add Room offline caching"* or *"Now support price sorting"* at minute 40. Practicing explicit 30/45/60-minute builds, structured 3-minute architecture walkthroughs, and PR review diagnostics ensures consistent execution across every interview format.
+
+## How it works
+
+### 1. Tiered Time-Box Drills (30 vs 45 vs 60 Minutes)
+Adjust architectural ceremony strictly to the clock:
+- **30-Minute Coding Challenge:** Skip Hilt, Room, and multi-module packages. Write one `data class`, one `Repository` interface with an in-memory fake, one `ViewModel` exposing `StateFlow<UiState>`, a clean stateless `LazyColumn` Composable, and one fast `runTest` state check.
+- **45-Minute Coding Challenge:** Add DTO-to-Domain mapping, distinct `Loading` / `Empty` / `Error` / `Retry` states, search `debounce(300)` + `flatMapLatest`, and 2–3 unit tests covering error recovery and search cancellation.
+- **60-Minute Coding Challenge:** Add cursor/page pagination with duplicate-request protection, sorting, rotation survival (`SavedStateHandle`), pull-to-refresh without wiping existing items, and comprehensive unit tests with fake network delays.
+
+### 2. Handling Mid-Round Requirement Changes
+Interviewers frequently test **code extensibility** by introducing a requirement pivot two-thirds through the session:
+- *"Add offline caching":* Swap `RemoteProductRepository` for `OfflineFirstProductRepository` implementing the existing `ProductRepository` interface; `ViewModel` and Compose code remain untouched.
+- *"Add a second sort option or filter":* Add a field to the immutable `QueryOptions` data class combined into the reactive query pipeline—no new `MutableStateFlow` race vectors needed.
+- *"Keep search text and sort if Android kills the process":* Move primitive query/sort parameters into `SavedStateHandle.getStateFlow(...)` without touching UI composables.
+
+### 3. Code Review Round & Common Coding Mistakes
+When asked to review a broken machine-coding snippet (or audit your own code before ending), scan for these six high-frequency defects:
+1. **Side effects in Composition:** Launching network requests or `viewModel.loadMore()` directly inside a `@Composable` body instead of `LaunchedEffect` or scroll-state callbacks—causing infinite API loops on recomposition.
+2. **Missing stable keys in `LazyColumn`:** Omitting `key = { it.id }` causes scroll jumps, lost child state, and broken animations during pagination or sorting.
+3. **Swallowing `CancellationException`:** Catching `Exception` or `Throwable` inside `flatMapLatest` without rethrowing `CancellationException`, turning normal query cancellation into brief error UI flickers.
+4. **Mutable collections inside `StateFlow`:** Emitting the same `ArrayList` instance mutated in place fails `StateFlow` equality checks (`equals()` returns `true`!) so the UI never updates.
+5. **Unprotected pagination triggers:** Scrolling near the end emits multiple `onLoadMore` events; without a `Mutex` or `isAppending` guard, page 2 fires 4–5 times concurrently.
+6. **Storing heavy objects in `SavedStateHandle`:** Placing `List<Product>` or `PagingData` into a `Bundle` triggers `TransactionTooLargeException`. Persist only compact query/filter parameters (`String`, `Enum`, cursor) and reload items from Room/Repository.
+
+### 4. Architecture Explanation (The 3-Minute Walkthrough)
+End every round by guiding the interviewer cleanly instead of reading code line by line:
+1. **User flow & boundaries (45s):** *"UI observes one immutable `StateFlow<ProductUiState>` and sends events like query, sort, and load-more to the `ViewModel`, which depends strictly on `ProductRepository`."*
+2. **Concurrency & resilience (60s):** *"Search debounces for 300 ms, uses `flatMapLatest` + a generation token to kill stale calls, and pagination uses a `Mutex` so refreshes and scroll loads cannot race."*
+3. **Trade-offs & next steps (45s):** *"To ship within 60 minutes, I used manual constructor injection and an in-memory fake/Room abstraction; in production I would bind the repository via Hilt and add `RemoteMediator` + macrobenchmark tests."*
+
+### 5. Practice Exercise: Product Listing Screen (60–90 min Spec)
+This is the canonical benchmark prompt from `doc-2.docx` (Group 12C). Practice building it end-to-end under a timer:
+- **Core requirements:** Fetch products from a repository; display loading, success, empty, and error states; support 300 ms debounced search; support sorting by price; support pagination / load-more; cancel obsolete searches; include unit tests for state transitions.
+- **Senior-level extensions:** Add Room caching and offline behavior; prevent duplicate pagination requests; handle pull-to-refresh while a previous request is in flight; explain (and wire) survival across configuration changes and process death.
+
+## Code example
+Below is a **Compose UI screen with stable `LazyColumn` keys and deterministic scroll pagination detection**, demonstrating clean separation from ViewModel concurrency logic:
+
+```kotlin
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+
+data class ListingProduct(val id: String, val name: String, val pricePaise: Long)
+
+sealed interface ProductFeedState {
+    data object Loading : ProductFeedState
+    data object Empty : ProductFeedState
+    data class Error(val message: String) : ProductFeedState
+    data class Content(
+        val items: List<ListingProduct>,
+        val isRefreshing: Boolean = false,
+        val isAppending: Boolean = false,
+        val appendError: String? = null,
+        val endReached: Boolean = false,
+    ) : ProductFeedState
+}
+
+@Composable
+fun ProductListingScreen(
+    query: String,
+    state: ProductFeedState,
+    onQueryChange: (String) -> Unit,
+    onTogglePriceSort: () -> Unit,
+    onRefresh: () -> Unit,
+    onLoadMore: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                label = { Text("Search products") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            Button(onClick = onTogglePriceSort) { Text("Sort Price") }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        when (state) {
+            ProductFeedState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            ProductFeedState.Empty -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("No products found")
+            }
+            is ProductFeedState.Error -> Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(state.message)
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = onRefresh) { Text("Retry") }
+            }
+            is ProductFeedState.Content -> ProductListContent(
+                content = state,
+                onLoadMore = onLoadMore,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProductListContent(
+    content: ProductFeedState.Content,
+    onLoadMore: () -> Unit,
+) {
+    val listState = rememberLazyListState()
+    val shouldLoadMore by remember(content.items.size, content.isAppending, content.endReached) {
+        derivedStateOf {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            !content.isAppending &&
+                !content.endReached &&
+                content.items.isNotEmpty() &&
+                lastVisible >= content.items.lastIndex - 2
+        }
+    }
+
+    LaunchedEffect(shouldLoadMore) {
+        if (shouldLoadMore) onLoadMore()
+    }
+
+    LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(items = content.items, key = { it.id }, contentType = { "product_row" }) { product ->
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(product.name)
+                    Text("Rs ${product.pricePaise / 100}")
+                }
+            }
+        }
+        if (content.isAppending) {
+            item(key = "append_spinner") {
+                Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                }
+            }
+        }
+        content.appendError?.let { err ->
+            item(key = "append_error") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(err)
+                    TextButton(onClick = onLoadMore) { Text("Retry") }
+                }
+            }
+        }
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Calling `onLoadMore()` inline inside `items(index) { if (index == last) onLoadMore() }`:** Triggers state mutations directly inside the Composition phase, violating Compose phase rules and firing repeated fetches every recomposition. Use `remember { derivedStateOf { ... } }` paired with `LaunchedEffect(shouldLoadMore)`.
+- **Mistake — Using `remember` for business search query in Compose instead of `ViewModel` / `SavedStateHandle`:** Destroys search state on process death and scatters business rules across UI and ViewModel.
+- **Best practice — Separate initial load error from append error:** Keeping `appendError` inside `ProductFeedState.Content` lets users keep reading already-fetched rows while retrying page 2 inline.
+- **Best practice — Keep `runTest` assertions crisp:** Test `debounce(300)` delay, stale search cancellation, sort ordering, and duplicate pagination suppression with a small `FakeProductRepository`.
+
+## Internals & performance
+- **Why `derivedStateOf` protects `LazyColumn` scroll smoothness:** `listState.layoutInfo.visibleItemsInfo` changes on nearly every scroll pixel frame. Wrapping the threshold check inside `remember { derivedStateOf { ... } }` ensures `LaunchedEffect` restarts *only* when the boolean flips from `false` to `true`, avoiding recomposition churn during 120 Hz flings.
+- **Surviving rotation vs process death:** `ViewModel` + `StateFlow` keeps already-fetched `items` in memory across screen rotation without hitting the network again. `SavedStateHandle` persists only small trigger parameters (`query`, `sortOrder`) into the OS `Bundle` so after background process death the ViewModel automatically re-queries Room/API for the exact same view.
+
+## Interview Q&A
+
+### MC-PRACTICE. Practice Exercise: Product Listing Screen (60–90 min)
+Build the solution incrementally: deliver the **core requirements** (Repository contract, `UiState`, Compose `LazyColumn` with stable keys, 300 ms debounced search, price sorting, pagination, cancellation, and state-transition unit tests) inside the first 50–60 minutes, then layer **Senior extensions** (Room Single Source of Truth, `Mutex`-protected pagination + refresh coordination, and `SavedStateHandle` process-death persistence) cleanly without refactoring UI.
+
+**Key design trade-offs:**
+- Keep `query` and `sortOrder` in `SavedStateHandle` while keeping `items` in `ViewModel` / Room—never stuff product lists into the `Bundle`.
+- Protect pagination and pull-to-refresh with a single coordinator `Mutex` + `queryEpoch` counter so a pull-to-refresh cannot race with an in-flight page-2 append.
+- Keep `FakeProductRepository` delay-configurable so unit tests verify out-of-order search cancellation deterministically in virtual time.
+
+#### Simple Example
+```kotlin
+// Core baseline (30-min slice): immutable UiState + basic ViewModel load/retry
+interface SimpleCatalogRepo {
+    suspend fun fetchProducts(): List<ListingProduct>
+}
+
+class SimpleProductViewModel(private val repo: SimpleCatalogRepo) : androidx.lifecycle.ViewModel() {
+    private val _uiState = kotlinx.coroutines.flow.MutableStateFlow<ProductFeedState>(ProductFeedState.Loading)
+    val uiState: kotlinx.coroutines.flow.StateFlow<ProductFeedState> = _uiState
+
+    init { load() }
+
+    fun load() {
+        androidx.lifecycle.viewModelScope.launch {
+            _uiState.value = ProductFeedState.Loading
+            try {
+                val items = repo.fetchProducts()
+                _uiState.value = if (items.isEmpty()) ProductFeedState.Empty else ProductFeedState.Content(items)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.value = ProductFeedState.Error(t.message ?: "Failed to load catalog")
+            }
+        }
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// 60-min core requirements: 300ms debounced search + price sort + flatMapLatest + unit test
+enum class PriceSort { DEFAULT, PRICE_ASC, PRICE_DESC }
+
+interface SearchableCatalogRepo {
+    suspend fun fetchPage(query: String, sort: PriceSort, page: Int): List<ListingProduct>
+}
+
+@OptIn(kotlinx.coroutines.FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class MidProductListingViewModel(
+    private val repo: SearchableCatalogRepo,
+    private val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO,
+) : androidx.lifecycle.ViewModel() {
+
+    private val queryFlow = kotlinx.coroutines.flow.MutableStateFlow("")
+    private val sortFlow = kotlinx.coroutines.flow.MutableStateFlow(PriceSort.DEFAULT)
+
+    val uiState: kotlinx.coroutines.flow.StateFlow<ProductFeedState> =
+        kotlinx.coroutines.flow.combine(
+            queryFlow.kotlinx.coroutines.flow.map { it.trim() }
+                .kotlinx.coroutines.flow.debounce(300)
+                .kotlinx.coroutines.flow.distinctUntilChanged(),
+            sortFlow,
+        ) { q, sort -> q to sort }
+            .kotlinx.coroutines.flow.flatMapLatest { (q, sort) ->
+                kotlinx.coroutines.flow.flow {
+                    emit(ProductFeedState.Loading)
+                    try {
+                        val list = kotlinx.coroutines.withContext(ioDispatcher) { repo.fetchPage(q, sort, page = 1) }
+                        emit(if (list.isEmpty()) ProductFeedState.Empty else ProductFeedState.Content(list))
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        emit(ProductFeedState.Error(t.message ?: "Search failed"))
+                    }
+                }
+            }
+            .kotlinx.coroutines.flow.stateIn(
+                androidx.lifecycle.viewModelScope,
+                kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000),
+                ProductFeedState.Loading,
+            )
+
+    fun onQueryChanged(text: String) { queryFlow.value = text }
+    fun onSortChanged(sort: PriceSort) { sortFlow.value = sort }
+}
+
+// Deterministic Unit Test (runTest + virtual clock) verifying obsolete search cancellation:
+// FakeRepo delays 800ms for "sh" and 100ms for "shoe"; advancing time 301ms after "shoe"
+// guarantees final emitted ProductFeedState.Content contains only "shoe" items.
+```
+
+#### Complex / Production Example
+```kotlin
+// Senior Extensions: Room offline cache + Mutex duplicate pagination/refresh guard +
+// queryEpoch race protection + SavedStateHandle rotation & process-death survival.
+interface ProductLocalCache {
+    fun observeCached(query: String, sort: PriceSort): kotlinx.coroutines.flow.Flow<List<ListingProduct>>
+    suspend fun replaceQueryCache(query: String, items: List<ListingProduct>)
+}
+
+class ProductionProductListingViewModel(
+    private val savedStateHandle: androidx.lifecycle.SavedStateHandle,
+    private val remote: SearchableCatalogRepo,
+    private val localCache: ProductLocalCache,
+) : androidx.lifecycle.ViewModel() {
+
+    val query: kotlinx.coroutines.flow.StateFlow<String> = savedStateHandle.getStateFlow("mc_query", "")
+    val sort: kotlinx.coroutines.flow.StateFlow<PriceSort> = savedStateHandle.getStateFlow("mc_sort", PriceSort.DEFAULT)
+
+    private val requestMutex = kotlinx.coroutines.sync.Mutex()
+    private val epoch = java.util.concurrent.atomic.AtomicLong(0L)
+    private var nextPage = 1
+    private var endReached = false
+    private var activeRefreshJob: kotlinx.coroutines.Job? = null
+
+    private val _uiState = kotlinx.coroutines.flow.MutableStateFlow<ProductFeedState>(ProductFeedState.Loading)
+    val uiState: kotlinx.coroutines.flow.StateFlow<ProductFeedState> = _uiState
+
+    fun updateQuery(newQuery: String) {
+        savedStateHandle["mc_query"] = newQuery
+        restartFeed()
+    }
+
+    fun updateSort(newSort: PriceSort) {
+        savedStateHandle["mc_sort"] = newSort
+        restartFeed()
+    }
+
+    fun refresh() {
+        // Cancel older refresh or wait cleanly; Mutex guarantees refresh and pagination never collide
+        activeRefreshJob?.cancel()
+        val myEpoch = epoch.incrementAndGet()
+        nextPage = 1
+        endReached = false
+        activeRefreshJob = androidx.lifecycle.viewModelScope.launch {
+            fetchAndMerge(myEpoch, reset = true)
+        }
+    }
+
+    fun loadNextPage() {
+        val snap = _uiState.value as? ProductFeedState.Content ?: return
+        if (snap.isAppending || snap.isRefreshing || endReached) return
+        val myEpoch = epoch.get()
+        androidx.lifecycle.viewModelScope.launch {
+            fetchAndMerge(myEpoch, reset = false)
+        }
+    }
+
+    private fun restartFeed() {
+        activeRefreshJob?.cancel()
+        val myEpoch = epoch.incrementAndGet()
+        nextPage = 1
+        endReached = false
+        activeRefreshJob = androidx.lifecycle.viewModelScope.launch {
+            kotlinx.coroutines.delay(300) // Debounce window
+            fetchAndMerge(myEpoch, reset = true)
+        }
+    }
+
+    private suspend fun fetchAndMerge(myEpoch: Long, reset: Boolean) = requestMutex.withLock {
+        if (myEpoch != epoch.get()) return@withLock
+        val q = query.value.trim()
+        val s = sort.value
+        val existing = (_uiState.value as? ProductFeedState.Content)?.items.orEmpty()
+
+        _uiState.value = when {
+            reset && existing.isNotEmpty() -> ProductFeedState.Content(existing, isRefreshing = true)
+            reset -> ProductFeedState.Loading
+            else -> ProductFeedState.Content(existing, isAppending = true)
+        }
+
+        try {
+            val fetched = remote.fetchPage(q, s, nextPage)
+            if (myEpoch != epoch.get()) return@withLock
+            if (reset) localCache.replaceQueryCache(q, fetched)
+
+            val combined = if (reset) fetched else (existing + fetched).distinctBy { it.id }
+            endReached = fetched.isEmpty()
+            if (fetched.isNotEmpty()) nextPage++
+
+            _uiState.value = if (combined.isEmpty()) {
+                ProductFeedState.Empty
+            } else {
+                ProductFeedState.Content(items = combined, endReached = endReached)
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            if (myEpoch != epoch.get()) return@withLock
+            val cachedFallback = if (reset && existing.isEmpty()) {
+                localCache.observeCached(q, s).kotlinx.coroutines.flow.firstOrNull().orEmpty()
+            } else existing
+
+            _uiState.value = when {
+                cachedFallback.isNotEmpty() -> ProductFeedState.Content(
+                    items = cachedFallback,
+                    appendError = t.message ?: "Offline: failed to refresh",
+                )
+                else -> ProductFeedState.Error(t.message ?: "Unable to load products")
+            }
+        }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"For the Product Listing spec, I lock the core requirements first: a `ProductRepository` boundary, an immutable `ProductUiState` separating initial load from append errors, 300 ms debounced search combined with instant sort via `flatMapLatest`, and stable `LazyColumn` keys triggered by `derivedStateOf`. Then I layer Senior extensions cleanly without rewriting UI: a `Mutex` plus `queryEpoch` token to prevent duplicate pagination and refresh-vs-append races, Room fallback caching when offline, and `SavedStateHandle` persistence for query and sort across process death."
+</Callout>
+
+## Quick revision
+- **Scope to clock:** Ship a clean vertical slice first in 30/45/60-minute rounds before adding offline persistence or animations.
+- **Zero-rewrite extensibility:** Interface boundaries (`Repository`) and single `UiState` let you absorb minute-40 requirement pivots smoothly.
+- **Protect Compose phases:** Use `remember { derivedStateOf { ... } }` + `LaunchedEffect` for scroll-threshold pagination—never call ViewModel loaders inside composition.
+- **Rotation vs process death:** `ViewModel` retains loaded items across rotation; `SavedStateHandle` restores primitive query/sort triggers across process death.
+
+<QuickCheck
+  question={'In a Jetpack Compose Product Listing screen, why should pagination threshold detection use remember { derivedStateOf { ... } } + LaunchedEffect instead of invoking onLoadMore() directly inside LazyColumn items {}?'}
+  options={[
+    "Because LazyColumn items {} runs on a background thread",
+    "Because invoking ViewModel state updates directly inside composition violates Compose phase rules, fires duplicate fetches on recomposition, and derivedStateOf emits only when the threshold boolean flips",
+    "Because LaunchedEffect automatically caches network responses in Room",
+    "Because derivedStateOf replaces the need for stable item keys"
+  ]}
+  correctIndex={1}
+  explanation={'Side effects must never run unconditionally during Composition. derivedStateOf filters frequent scroll-pixel updates into a single boolean transition, and LaunchedEffect dispatches onLoadMore() safely once.'}
+/>
+
+## References
+- [Side-effects in Jetpack Compose (`LaunchedEffect`, `derivedStateOf`) — Android Developers](https://developer.android.com/jetpack/compose/side-effects)
+- [Lists and Grids (`LazyColumn` keys & performance) — Android Developers](https://developer.android.com/jetpack/compose/lists)
+- [ViewModel Saved State & Process Death — Android Developers](https://developer.android.com/topic/libraries/architecture/viewmodel/saved-state)

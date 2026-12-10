@@ -1,0 +1,364 @@
+export const meta = {
+  slug: 'mc-approach-structure',
+  title: 'Machine Coding Fundamentals: Approach, Requirements, SOLID & Structuring Solutions',
+  module: '13-1-machine-coding-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 15,
+  tags: ['machine-coding', 'solid', 'architecture', 'time-management', 'testability', 'Q65', 'Q85'],
+  prerequisites: ['mvvm-viewmodel'],
+  related: [
+    'mc-core-problems-listing-cart-offline-tasks-chat',
+    'mc-search-race-conditions-and-error-states',
+    'mc-product-listing-practice-spec',
+    'coroutine-flow-viewmodel-testing-turbine',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q65', 'Q85'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 13',
+  guideTopic: '13.1',
+  order: 1,
+}
+
+# Machine Coding Fundamentals: Approach, Requirements, SOLID & Structuring Solutions
+
+## Concept
+An Android machine-coding round evaluates whether you can build a **working, cleanly structured feature** under a strict 60-to-90-minute clock. Instead of memorizing boilerplate, treat the round like assembling a modular bridge: lock down the user journey and contracts first, stand up a thin end-to-end happy path early, and then layer failure states, concurrency safety, and tests on top.
+
+<Callout type="memory" title="Memory Hook: The 60-Minute Machine Coding Formula">
+- **Clarify before coding:** Spend the first 5 minutes confirming API contracts, offline rules, pagination, and what can be mocked.
+- **Working happy path first:** A running app with clean repository boundaries beats a half-finished Clean Architecture skeleton with 15 empty files.
+- **Separate domain from frameworks:** Keep pure Kotlin models, `UiState`, and interfaces free of Retrofit/Room imports so business rules stay unit-testable.
+- **Finish the last 10 minutes strong:** Protect time for loading/empty/error states, cancellation/rotation safety, and core ViewModel unit tests.
+</Callout>
+
+## Why
+At 5–10 YOE, interviewers rarely fail candidates for forgetting a Compose modifier parameter; they reject candidates who either dump network and business logic directly into a `Composable`/`Activity`, or spend 40 minutes writing Hilt modules, DTO mappers, and Room entities before rendering a single item on screen. Mastering requirement scoping, interface boundaries, SOLID design, and disciplined time management ensures you deliver runnable, extensible code that survives mid-round requirement pivots.
+
+## How it works
+
+### 1. Requirement Analysis & Clarifying Questions
+Before typing a single line of Kotlin, extract the **minimum viable user journey** and ask focused clarifying questions (minutes 0–5):
+- **Data source:** Should data come from a real REST endpoint, a local JSON asset, or an in-memory fake repository simulating latency and errors?
+- **Scope boundaries:** Is offline persistence required in v1, or is an in-memory cache behind a `Repository` interface sufficient?
+- **Interaction edge cases:** What happens on empty search queries, pull-to-refresh while loading, or duplicate button taps?
+- **UI expectation:** Do you prefer Jetpack Compose with Material 3 or XML `RecyclerView`, and are pixel-perfect visuals secondary to state correctness?
+
+### 2. Functional vs Non-Functional Requirements
+Separate **what the user sees** from **how the system behaves under stress**:
+- **Functional requirements:** Fetch items, filter/search with debounce, sort, paginate, add/remove cart items, or retry failed requests.
+- **Non-functional requirements:** Cancel stale requests (race-condition safety), survive configuration changes (`ViewModel` + `StateFlow`) and optionally process death (`SavedStateHandle`), avoid main-thread I/O (no ANRs), use stable `LazyColumn` keys to prevent scroll jumps, and keep ViewModels testable without Android framework dependencies.
+
+### 3. Class Design & Interface Design
+Start by sketching the **domain data contracts** and **collaboration boundaries** on paper or comments:
+1. **Domain models:** Immutable `data class` entities using exact value types (for instance, `pricePaise: Long` instead of `Double` for currency).
+2. **State contract:** A single immutable `UiState` (or sealed hierarchy) describing `Loading`, `Content`, `Empty`, and `Error` cleanly.
+3. **Repository interface:** A small interface returning domain models or `Flow<T>` (`suspend fun fetchProducts(query: String, page: Int): Result<Page<Product>>`). UI and ViewModel depend solely on this contract—never on Retrofit or Room directly.
+
+### 4. SOLID Principles & Design Patterns in Practice
+Apply SOLID pragmatically without creating needless indirection:
+- **Single Responsibility (SRP):** Composables render state and emit user events; the `ViewModel` orchestrates state transitions and coroutine cancellation; the `Repository` coordinates network/cache; pure calculators (like cart pricing or sorting) live in focused Kotlin classes.
+- **Open/Closed (OCP):** Define a `PaymentGateway` or `SortStrategy` interface so adding a new provider or filter rule adds one class instead of editing nested `when` branches across screens.
+- **Liskov Substitution (LSP) & Interface Segregation (ISP):** Keep repository contracts cohesive per feature (`ProductCatalogRepository`, `CartRepository`) instead of a 25-method `AppRepository`. Every fake or network implementation must honor the same error and cancellation contract (never swallow `CancellationException`).
+- **Dependency Inversion (DIP):** Constructor-inject repositories, clocks (`() -> Long`), and `CoroutineDispatcher`s into ViewModels so JUnit 5/4 tests run in milliseconds using fakes.
+- **Practical Patterns:** **Repository** (data boundary), **Strategy / Adapter** (swappable payment SDKs or sorters), **State Machine** (`sealed interface` for checkout/download lifecycles), and **Observer** (`StateFlow` / `SharedFlow`).
+
+### 5. Extensibility & Testability
+Interviewers routinely inject a **minute-40 curveball** ("Now add Room caching" or "Now support a second payment SDK"). Clean interface boundaries let you swap `InMemoryProductRepository` for `OfflineFirstProductRepository` without touching `ViewModel` or Compose UI. Similarly, injecting `DispatcherProvider` (or `CoroutineDispatcher`) and pure time sources makes debounced search, retry backoff, and LRU eviction deterministic in unit tests.
+
+### 6. Time Management (60-Minute Execution Timeline)
+Use this strict checkpoint schedule so you never run out of time before testing:
+
+| Window | Milestone | Output |
+| :--- | :--- | :--- |
+| **0–5 min** | Clarify & design | Functional/non-functional scope, domain models, `UiState`, `Repository` interface |
+| **5–15 min** | Data & domain core | Fake/API `RepositoryImpl` + core business rules (cart totals, filters, LRU) |
+| **15–35 min** | ViewModel & happy path UI | `StateFlow` pipeline, Compose screen rendering items with stable `key` |
+| **35–48 min** | Resilience & edge cases | Loading/empty/error/retry UI, debounce + `flatMapLatest`, rotation/`SavedStateHandle` |
+| **48–56 min** | Unit tests | JUnit + `runTest` verifying state transitions, cancellation, and error mapping |
+| **56–60 min** | Polish & walkthrough | Remove dead code, verify build/run, prepare 2-minute architecture summary |
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+
+// 1. Pure domain model & repository contract (zero Android/Retrofit imports)
+data class Article(val id: String, val title: String, val author: String)
+
+interface ArticleRepository {
+    suspend fun fetchHeadlines(category: String): List<Article>
+}
+
+// 2. Explicit immutable UI state covering every screen phase
+sealed interface HeadlinesUiState {
+    data object Loading : HeadlinesUiState
+    data object Empty : HeadlinesUiState
+    data class Content(val articles: List<Article>, val isRefreshing: Boolean = false) : HeadlinesUiState
+    data class Error(val message: String) : HeadlinesUiState
+}
+
+// 3. Constructor-injected ViewModel: DIP + Dispatcher injection for fast unit tests
+class HeadlinesViewModel(
+    private val repository: ArticleRepository,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow<HeadlinesUiState>(HeadlinesUiState.Loading)
+    val uiState: StateFlow<HeadlinesUiState> = _uiState.asStateFlow()
+
+    fun loadHeadlines(category: String) {
+        viewModelScope.launch {
+            val existing = (_uiState.value as? HeadlinesUiState.Content)?.articles
+            _uiState.value = if (existing.isNullOrEmpty()) {
+                HeadlinesUiState.Loading
+            } else {
+                HeadlinesUiState.Content(existing, isRefreshing = true)
+            }
+
+            try {
+                val articles = withContext(ioDispatcher) { repository.fetchHeadlines(category) }
+                _uiState.value = if (articles.isEmpty()) {
+                    HeadlinesUiState.Empty
+                } else {
+                    HeadlinesUiState.Content(articles, isRefreshing = false)
+                }
+            } catch (ce: CancellationException) {
+                throw ce // Never convert coroutine cancellation into an Error screen
+            } catch (t: Throwable) {
+                _uiState.update { current ->
+                    if (current is HeadlinesUiState.Content) {
+                        current.copy(isRefreshing = false)
+                    } else {
+                        HeadlinesUiState.Error(t.message ?: "Unable to load headlines")
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Over-engineering minutes 5–25:** Writing multi-module Gradle setups, Hilt boilerplate, and 6 UseCase pass-through classes before anything compiles leaves you with zero working UI at minute 45. Start with a single module, package-by-feature separation, and manual/simple constructor injection; add Hilt or Room only if required or after the happy path works.
+- **Mistake — Hardcoding `Dispatchers.IO` or `System.currentTimeMillis()`:** Makes debounce, timeout, and cache-TTL unit tests flaky or slow. Inject dispatchers and clock lambdas via constructors with sensible defaults.
+- **Best practice — Thin vertical slice first:** Build one complete feature slice (`Repository` -> `ViewModel` -> `Compose` screen) early, verify it compiles and renders on emulator/preview, then expand edge cases.
+- **Best practice — Keep Compose stateless:** Pass `uiState` down and event lambdas up (`onQueryChange`, `onRetry`) so UI remains trivial to preview and test.
+
+## Internals & performance
+- **Why `StateFlow` over `LiveData` in machine coding:** `StateFlow` lives in pure `kotlinx-coroutines-core` (no `InstantTaskExecutorRule` needed in unit tests), integrates natively with `debounce` and `flatMapLatest`, enforces non-null initial values, and performs equality conflation via `equals()` so unchanged emissions skip unnecessary Compose recomposition.
+- **Why `immutable` state classes matter to Compose:** When `UiState` holds immutable properties and Kotlin `List` updates via `.copy(...)`, the Compose compiler marks state models stable, skipping child composables whose inputs have not changed.
+
+## Interview Q&A
+
+### Q65. How do you approach an Android machine-coding round?
+Start by **clarifying requirements and locking the core user journey** in the first 5 minutes before opening classes or writing architecture boilerplate. Interviewers judge working software, clean separation of concerns, proper async/cancellation semantics, and crisp reasoning under time pressure.
+
+**Recommended execution sequence:**
+1. **Define domain models and data contracts:** Model entities cleanly and create a `Repository` interface so business logic never couples directly to Retrofit/Room or a hardcoded JSON parser.
+2. **Stand up the happy path early:** Wire `ViewModel` (`StateFlow<UiState>`) and Compose UI to render real or fake data on screen by minute 30.
+3. **Add resilience states:** Implement `Loading`, `Empty`, `Error`, and explicit `Retry` actions without blowing away already-loaded content during refresh.
+4. **Harden lifecycle and concurrency:** Use `viewModelScope`, cancel obsolete requests (`flatMapLatest`), preserve query/scroll inputs across rotation (`ViewModel` + `SavedStateHandle`), and rethrow `CancellationException`.
+5. **Write targeted unit tests:** Test critical state transitions, race conditions, and business math (such as cart discounts or debounced search) using `runTest`.
+6. **Trade-off clarity:** Explicitly state shortcuts taken for the 60-minute budget (e.g., manual DI factory instead of full Hilt graph) and how you would evolve them in production.
+
+#### Simple Example
+```kotlin
+// Step 1: Lock domain model, repository interface, and basic happy-path state
+data class Task(val id: String, val title: String, val isDone: Boolean)
+
+interface TaskRepository {
+    suspend fun getTasks(): List<Task>
+}
+
+class InMemoryTaskRepository : TaskRepository {
+    override suspend fun getTasks(): List<Task> = listOf(
+        Task("1", "Clarify API contract", true),
+        Task("2", "Implement happy path", false),
+    )
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Step 2: Add explicit Loading / Empty / Error / Content state & Retry handling in ViewModel
+sealed interface TaskUiState {
+    data object Loading : TaskUiState
+    data object Empty : TaskUiState
+    data class Ready(val tasks: List<Task>) : TaskUiState
+    data class Error(val reason: String) : TaskUiState
+}
+
+class TaskViewModel(private val repo: TaskRepository) : ViewModel() {
+    private val _state = MutableStateFlow<TaskUiState>(TaskUiState.Loading)
+    val state: StateFlow<TaskUiState> = _state.asStateFlow()
+
+    init { refresh() }
+
+    fun refresh() {
+        viewModelScope.launch {
+            _state.value = TaskUiState.Loading
+            runCatching { repo.getTasks() }
+                .onSuccess { list ->
+                    _state.value = if (list.isEmpty()) TaskUiState.Empty else TaskUiState.Ready(list)
+                }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    _state.value = TaskUiState.Error(err.message ?: "Failed to load tasks")
+                }
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Step 3: Production-grade approach adds request deduplication, non-blocking refresh errors,
+// SavedStateHandle filter survival, and deterministic unit testing with injected dispatchers.
+class ProductionTaskViewModel(
+    private val savedStateHandle: androidx.lifecycle.SavedStateHandle,
+    private val repo: TaskRepository,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : ViewModel() {
+
+    private var activeLoadJob: kotlinx.coroutines.Job? = null
+    private val filterKey = "task_filter"
+
+    val showCompleted: StateFlow<Boolean> = savedStateHandle.getStateFlow(filterKey, true)
+
+    private val _state = MutableStateFlow<TaskUiState>(TaskUiState.Loading)
+    val state: StateFlow<TaskUiState> = _state.asStateFlow()
+
+    fun toggleFilter() {
+        savedStateHandle[filterKey] = !showCompleted.value
+    }
+
+    fun refresh() {
+        if (activeLoadJob?.isActive == true) return // Prevent duplicate concurrent refreshes
+        activeLoadJob = viewModelScope.launch {
+            try {
+                val items = withContext(dispatcher) { repo.getTasks() }
+                _state.value = if (items.isEmpty()) TaskUiState.Empty else TaskUiState.Ready(items)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                // Keep stale content visible if already loaded; only show full error on cold start
+                if (_state.value !is TaskUiState.Ready) {
+                    _state.value = TaskUiState.Error(t.message ?: "Network error")
+                }
+            }
+        }
+    }
+}
+```
+
+---
+
+### Q85. How do you structure a machine-coding solution?
+Structure the codebase along **three crisp layers**—**UI (Compose/View)**, **Presentation/State (`ViewModel` + `UiState`)**, and **Data/Domain (`Repository` interface + domain models + pure logic)**—while keeping everything easy to navigate inside a single feature package during the interview.
+
+**Core structural principles:**
+- **Dependency inversion at the data boundary:** Define the `Repository` interface in domain/presentation terms; keep Retrofit DTOs and Room `@Entity` types confined inside `data/`.
+- **Single source of truth for UI state:** Expose one `StateFlow<UiState>` from the `ViewModel` rather than four independent `MutableState` fields that can drift into impossible combinations (like `isLoading = true` and `errorMessage != null`).
+- **Extract pure business calculators:** Put coupon math, filtering, sorting, or rate-limit calculations into plain Kotlin classes with zero Android dependencies so they are effortless to unit test and extend when requirements change.
+- **Avoid premature abstraction:** Skip boilerplate 1-line `UseCase` classes that just forward a repository call; introduce a `UseCase` or coordinator only when combining multiple repositories or enforcing complex domain invariants.
+
+#### Simple Example
+```kotlin
+// Clean 3-file package structure for a 30-min problem:
+// model/Product.kt + data/ProductRepository.kt + ui/ProductViewModel.kt
+data class Product(val id: String, val name: String, val priceCents: Long)
+
+interface ProductRepository {
+    suspend fun loadProducts(): List<Product>
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Dedicated pure domain helper (Sort/Filter) keeps ViewModel concise and unit-testable
+enum class SortOrder { RELEVANCE, PRICE_ASC, PRICE_DESC }
+
+class ProductCatalogSorter {
+    fun apply(items: List<Product>, query: String, order: SortOrder): List<Product> {
+        val filtered = if (query.isBlank()) items else {
+            items.filter { it.name.contains(query.trim(), ignoreCase = true) }
+        }
+        return when (order) {
+            SortOrder.RELEVANCE -> filtered
+            SortOrder.PRICE_ASC -> filtered.sortedBy { it.priceCents }
+            SortOrder.PRICE_DESC -> filtered.sortedByDescending { it.priceCents }
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production feature structure isolates DTO mapping, local caching, pure domain validation,
+// and Compose state hoisting behind a tiny AppContainer/Hilt module.
+interface ProductRemoteDataSource {
+    suspend fun fetchPage(query: String, cursor: String?): RemotePageDto
+}
+
+data class RemotePageDto(val items: List<ProductDto>, val nextCursor: String?)
+data class ProductDto(val id: String, val title: String, val priceMinorUnits: Long)
+
+class NetworkProductRepository(
+    private val remote: ProductRemoteDataSource,
+    private val cache: MutableMap<String, List<Product>> = LinkedHashMap(),
+) : ProductRepository {
+
+    override suspend fun loadProducts(): List<Product> {
+        val cached = cache["default"]
+        if (cached != null) return cached
+        val mapped = remote.fetchPage(query = "", cursor = null).items.map { dto ->
+            Product(id = dto.id, name = dto.title, priceCents = dto.priceMinorUnits)
+        }
+        cache["default"] = mapped
+        return mapped
+    }
+}
+
+// Pure Compose UI stays completely decoupled from data sources & coroutine internals
+@androidx.compose.runtime.Composable
+fun ProductListRoute(viewModel: HeadlinesViewModel) {
+    // Collect lifecycle-aware StateFlow and pass plain data + lambdas to stateless screen
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"In a 60-minute machine-coding round, I spend the first 5 minutes clarifying data sources, edge cases, and non-functional constraints like offline behavior or rotation. Then I define immutable domain models, an explicit `UiState`, and a `Repository` interface so my ViewModel and pure Kotlin business rules stay decoupled from Retrofit or Room. I ship a working vertical happy path by minute 30, then layer loading/empty/error states, cancellation and `SavedStateHandle` safety, and JUnit `runTest` state-transition tests—avoiding over-engineered boilerplate until the core slice works."
+</Callout>
+
+## Quick revision
+- **Clarify first:** Lock functional scope, mocked vs real API, pagination style, and offline rules in minutes 0–5.
+- **Keep layers thin and real:** Separate Compose UI (`stateless`), `ViewModel` (`StateFlow<UiState>`), and `Repository` interface without empty 1-line UseCase bloat.
+- **Protect async correctness:** Always rethrow `CancellationException`, deduplicate concurrent refreshes, and inject `CoroutineDispatcher`s.
+- **Reserve the last 10 minutes:** Write focused unit tests covering state transitions and domain calculations instead of racing on extra UI polish.
+
+<QuickCheck
+  question={'At minute 0 of a 60-minute Android machine-coding interview, what gives you the highest probability of passing?'}
+  options={[
+    "Immediately create 4 Gradle modules, Hilt components, and Room DAOs before writing any UI",
+    "Clarify requirements and edge cases, lock domain models and a Repository interface, build a working happy path early, then add error/cancellation handling and unit tests",
+    "Put Retrofit calls directly inside the Composable LaunchedEffect so the UI renders in 5 minutes",
+    "Spend 25 minutes writing comprehensive UI screenshot tests before implementing state management"
+  ]}
+  correctIndex={1}
+  explanation={'A structured vertical slice—clarified contracts, decoupled Repository boundary, working happy path by ~30 min, followed by failure states, concurrency safety, and tests—balances speed with Senior-level architecture.'}
+/>
+
+## References
+- [Guide to App Architecture — Android Developers](https://developer.android.com/topic/architecture)
+- [UI Layer & State Holders — Android Developers](https://developer.android.com/topic/architecture/ui-layer)
+- [Saved State Module for ViewModel — Android Developers](https://developer.android.com/topic/libraries/architecture/viewmodel/saved-state)

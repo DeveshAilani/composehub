@@ -1,0 +1,262 @@
+export const meta = {
+  slug: 'sd-instagram-stories-prefetching',
+  title: 'Designing Instagram Stories: Sliding-Window Prefetch, Media3 Preload & Viewer State',
+  module: '14-7-instagram-stories',
+  difficulty: 'advanced',
+  estimatedMinutes: 16,
+  tags: ['instagram-stories', 'prefetch', 'media3', 'exoplayer', 'gestures', 'workmanager', 'caching'],
+  prerequisites: ['sd-fundamentals-hld-lld', 'sd-image-loading-library-coil'],
+  related: [
+    'sd-caching-library-design',
+    'sd-file-downloader-process-death',
+    'sd-networking-library-design',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 14',
+  guideTopic: '14.7',
+  order: 1,
+}
+
+# Designing Instagram Stories: Sliding-Window Prefetch, Media3 Preload & Viewer State
+
+## Concept
+**Instagram Stories** is a real-time ephemeral media carousel where users expect **zero loading spinners** when tapping between slides or swiping between friends—even though each slide can be a high-resolution photo or full-screen vertical video. Achieving that "instant flip" illusion relies on **sliding-window prefetching**, **progressive first-chunk video caching (`Media3`)**, **24-hour TTL cleanup**, and a **pause-resilient gesture state machine**.
+
+Think of Stories like a projector carousel: while the audience watches slide #1 on screen, a stagehand silently loads slide #2 and #3 into the next trays (**image prefetch + video first-2-seconds disk cache**), discards yesterday's slides (**24h expiration**), and freezes the slide timer whenever the viewer rests a finger on the glass (**hold-to-pause state machine**).
+
+<Callout type="memory" title="Memory Hook: Stories Architecture & Prefetching">
+- **Prefetch Window:** Never prefetch all 50 stories on app launch! Preload the **next 1–2 media items** of the active user + the **first slide** of the next 1–2 authors.
+- **Video Instant Start (`Media3`):** Use **`DefaultPreloadManager` + `CacheDataSource` (`SimpleCache`)** to buffer just the opening chunk (`~500 KB`–`1 MB` / first 2s) rather than downloading entire 15s videos blindly.
+- **Upload Reliability:** Compress/transcode locally, generate cover frame, upload via presigned URL inside **`WorkManager`**, and show an optimistic local ring immediately.
+- **Viewer State Machine:** Pause timer & video playback on `POINTER_DOWN` (long-press), `Lifecycle.ON_PAUSE`, or buffering stalls—never let progress ticks advance while frozen!
+</Callout>
+
+## Why
+Fetching each story reactively only after the user taps "Next" introduces 400–1,500 ms black spinners that kill engagement. Conversely, aggressively pre-downloading every story tray wastes hundreds of megabytes of user mobile data and overflows disk caches. Senior Android candidates stand out by designing bounded, network-aware prefetch pipelines and smooth single-player `ExoPlayer` reuse.
+
+## How it works
+
+### 1. Requirements Analysis
+- **Functional:** View active story tray ordered by freshness/unseen state, auto-advance timed photo slides (`5s`) and video clips (`<= 15–60s`), tap left/right to skip, hold to pause, swipe between users, upload new stories, and auto-expire after **24 hours**.
+- **Non-Functional:** Sub-100 ms slide transitions, minimal wasted cellular bytes (`< 2` lookahead), smooth `60/120 fps` playback without multiple simultaneous hardware video decoders, and automatic cache eviction.
+
+### 2. Story Upload (Compression + WorkManager)
+1. **Capture & Local Processing:** Resize photos (`1080x1920` max), strip unwanted EXIF GPS metadata if privacy rules dictate, and transcode/trim video (`Media3 Transformer` to H.264/HEVC MP4 with `faststart` moov atom at front for instant streaming).
+2. **Optimistic Local Tray:** Insert a `LOCAL_UPLOADING` story row in Room so the creator sees their story ring immediately.
+3. **Resilient Upload (`WorkManager`):** Enqueue a `OneTimeWorkRequest` (`NetworkType.CONNECTED`) that fetches a presigned upload URL, uploads the media via chunked transfer, commits story metadata (`durationMs`, `mediaUrl`, `expiresAtMs`) to the backend, and removes temporary local transcode files on completion.
+
+### 3. Story Download & Sliding-Window Prefetch
+Use a **bounded sliding-window prefetcher** tied to the current `(authorIndex, segmentIndex)` cursor:
+- **Always prefetch ahead in priority order:**
+  1. **Next segment** (`segmentIndex + 1`) of the current author (highest priority).
+  2. **First unseen segment** of the **next author** (`authorIndex + 1`) in case the user swipes horizontally.
+  3. Optionally `segmentIndex + 2` only on unmetered Wi-Fi (`!connectivityManager.isActiveNetworkMetered`).
+- **Video Chunk Buffering (`Media3`):** Instead of downloading entire 15 MB clips during prefetch, pair **`DefaultPreloadManager`** with **`CacheDataSource.Factory` (`SimpleCache` + `LeastRecentlyUsedCacheEvictor`)** configured to preload only the initial segments/duration (~1.5–2.5 seconds). When the user flips to that video, playback starts instantaneously from disk while remaining chunks stream live.
+- **Cancellation on Fast Swipe:** If the user swipes rapidly past 3 authors, cancel obsolete prefetch `Job`s / deprioritize in `DefaultPreloadManager` immediately.
+
+### 4. Story Timeline & Ordering
+The story tray API returns a ranked list of `StoryTrayItem(userId, username, avatarUrl, latestStoryAtMs, hasUnseen, segmentsCount)`:
+- **Tray Ordering:** Unseen stories sorted by relevance/recency first, followed by already-seen story rings (grayed border).
+- **Resume Cursor:** Persist `lastViewedSegmentId` locally in Room/DataStore so reopening an author's story jumps directly to their first **unseen** segment rather than replaying segment 0.
+
+### 5. Story Expiration (24h TTL Cleanup)
+Every story carries an authoritative `expiresAtMs` (`createdAtMs + 24h`) computed by the server:
+- Filter `WHERE expiresAtMs > :nowServerAdjustedMs` in all Room queries so expired stories disappear instantaneously from UI even offline.
+- Schedule a daily/periodic `WorkManager` cleanup job (or on-launch purge) deleting expired `StoryEntity` rows and reclaiming orphaned `SimpleCache` / image disk files.
+
+### 6. Media Processing & Adaptive Delivery
+- Serve responsive CDN URLs (`?w=1080&format=webp` for images; HLS/DASH adaptive manifests for videos) matching the device's screen density and current network bandwidth estimate.
+- Keep `ExoPlayer` instance count strictly to **1 active player** (or 2 max during cross-page transitions) because Android devices have tight hardware codec decoder limits (`MediaCodec` instances fail on budget OEMs if 4+ pages create their own players!).
+
+### 7. Pagination
+A user following 500 creators should not download all 500 story metadata arrays at launch:
+- Fetch the **initial page** of `20–30` story tray headers (avatar + segment IDs/metadata for visible viewport).
+- Lazily paginate remaining tray entries (`cursor`) as the horizontal story bar scrolls, and fetch full segment lists for far-off authors only when approaching them.
+
+### 8. Caching
+- **Metadata Cache (Room):** Tray summaries, segment URLs, `expiresAtMs`, and local `isSeen` flags (`SSOT` + optimistic seen updates synced in batches).
+- **Photo Cache (Coil Disk/Memory):** Preload next segments via `imageLoader.enqueue(ImageRequest)` with `Size(screenWidth, screenHeight)`.
+- **Video Cache (`Media3 SimpleCache`):** Fixed-cap LRU disk cache (`100–250 MB`) separate from permanent `filesDir` so the OS or evictor keeps storage bounded.
+
+### 9. Story Viewer Gesture State Machine
+Model viewer playback explicitly via a `StoryPlaybackState` + ticker loop:
+- **Active States:** `LOADING` (timer paused while decoder buffers), `PLAYING` (progress `0f..1f` advances), `PAUSED_BY_HOLD` (touch down > `120 ms`), `PAUSED_BY_LIFECYCLE` (`ON_PAUSE` / sheet open / audio focus loss).
+- **Gesture Disambiguation:**
+  - Quick release (`< 150 ms` without horizontal drag): left 25% of screen → previous segment/author; right 75% → next segment/author.
+  - Hold (`>= 150 ms`): pause progress bar + video + fade out chrome overlays cleanly.
+  - Horizontal drag: `HorizontalPager` (Compose) / `ViewPager2` with 3D cube or parallax transform; pause current segment as soon as drag starts.
+  - Downward fling: dismiss viewer smoothly back to feed.
+
+### 10. Performance Optimization
+- **Single Shared `ExoPlayer`:** Reattach `PlayerView` / Compose `AndroidView` surface cleanly to the single active player instead of allocating a player per page.
+- **Coalesce "Mark Seen" Network Calls:** Do not fire an API call on every rapid tap; buffer viewed `(storyId, viewedAtMs)` events locally and flush in batches (`onPause` or every `5s`).
+- **Pre-decode on `Default` / `IO`:** Warm up Coil memory cache for the very next slide so Compose renders the bitmap on frame 1 without a decode hitch.
+
+## Code example
+Below is the sliding-window prefetcher + gesture/playback state controller driving an Android Story Viewer:
+
+```kotlin
+import android.net.ConnectivityManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+enum class MediaType { IMAGE, VIDEO }
+
+data class StorySegment(
+    val id: String,
+    val authorId: String,
+    val type: MediaType,
+    val mediaUrl: String,
+    val durationMs: Long,
+    val expiresAtMs: Long,
+    val seen: Boolean = false
+)
+
+data class AuthorStories(
+    val authorId: String,
+    val authorName: String,
+    val segments: List<StorySegment>
+)
+
+data class StoryViewerUiState(
+    val authorIndex: Int = 0,
+    val segmentIndex: Int = 0,
+    val progress: Float = 0f,
+    val isPausedByUser: Boolean = false,
+    val isPausedByLifecycle: Boolean = false,
+    val isBuffering: Boolean = false
+) {
+    val isTimerActive: Boolean get() = !isPausedByUser && !isPausedByLifecycle && !isBuffering
+}
+
+interface StoryPrefetchEngine {
+    fun prefetchImage(url: String)
+    fun preloadVideoFirstChunk(url: String, bytesCap: Long)
+    fun cancelAllExcept(activeUrls: Set<String>)
+}
+
+class StoryViewerController(
+    private val authors: List<AuthorStories>,
+    private val prefetcher: StoryPrefetchEngine,
+    private val connectivityManager: ConnectivityManager,
+    private val scope: CoroutineScope
+) {
+    private val _state = MutableStateFlow(StoryViewerUiState())
+    val state: StateFlow<StoryViewerUiState> = _state.asStateFlow()
+
+    private var timerJob: Job? = null
+
+    fun startOrResumeSegment() {
+        val current = currentSegment() ?: return
+        triggerSlidingWindowPrefetch()
+
+        timerJob?.cancel()
+        if (current.type == MediaType.IMAGE) {
+            timerJob = scope.launch {
+                val frameStepMs = 16L
+                while (isActive) {
+                    delay(frameStepMs)
+                    val s = _state.value
+                    if (!s.isTimerActive) continue
+                    val nextProgress = s.progress + (frameStepMs.toFloat() / current.durationMs)
+                    if (nextProgress >= 1f) {
+                        advanceNext()
+                        break
+                    } else {
+                        _state.update { it.copy(progress = nextProgress) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun triggerSlidingWindowPrefetch() {
+        val s = _state.value
+        val curAuthor = authors.getOrNull(s.authorIndex) ?: return
+        val targets = mutableListOf<StorySegment>()
+
+        // 1. Next segment in current author
+        curAuthor.segments.getOrNull(s.segmentIndex + 1)?.let { targets += it }
+
+        // 2. First unseen segment of next author
+        authors.getOrNull(s.authorIndex + 1)?.let { nextAuthor ->
+            val firstUnseen = nextAuthor.segments.firstOrNull { !it.seen } ?: nextAuthor.segments.firstOrNull()
+            if (firstUnseen != null) targets += firstUnseen
+        }
+
+        // 3. Look one step further ONLY on unmetered Wi-Fi
+        if (!connectivityManager.isActiveNetworkMetered) {
+            curAuthor.segments.getOrNull(s.segmentIndex + 2)?.let { targets += it }
+        }
+
+        prefetcher.cancelAllExcept(targets.map { it.mediaUrl }.toSet())
+        for (seg in targets) {
+            when (seg.type) {
+                MediaType.IMAGE -> prefetcher.prefetchImage(seg.mediaUrl)
+                MediaType.VIDEO -> prefetcher.preloadVideoFirstChunk(seg.mediaUrl, bytesCap = 750_000L)
+            }
+        }
+    }
+
+    fun onHoldChanged(isHolding: Boolean) = _state.update { it.copy(isPausedByUser = isHolding) }
+    fun onLifecycleActive(active: Boolean) = _state.update { it.copy(isPausedByLifecycle = !active) }
+    fun onBuffering(buffering: Boolean) = _state.update { it.copy(isBuffering = buffering) }
+
+    fun advanceNext() {
+        val s = _state.value
+        val curAuthor = authors.getOrNull(s.authorIndex) ?: return
+        if (s.segmentIndex + 1 < curAuthor.segments.size) {
+            _state.update { it.copy(segmentIndex = it.segmentIndex + 1, progress = 0f) }
+        } else if (s.authorIndex + 1 < authors.size) {
+            _state.update { it.copy(authorIndex = it.authorIndex + 1, segmentIndex = 0, progress = 0f) }
+        }
+        startOrResumeSegment()
+    }
+
+    private fun currentSegment(): StorySegment? =
+        authors.getOrNull(_state.value.authorIndex)?.segments?.getOrNull(_state.value.segmentIndex)
+}
+```
+
+## Common mistakes & Best practices
+- **Allocating an `ExoPlayer` instance inside every horizontal pager page:** Exceeds hardware `MediaCodec` decoder pools on low/mid-tier Android devices and crashes playback; share a single `ExoPlayer` + `DefaultPreloadManager` attached to the active page.
+- **Prefetching full 1080p videos on metered cellular connections:** Burns user data plans rapidly; cap prefetch to the opening ~`500 KB`–`1 MB` chunk and shrink the lookahead window when `isActiveNetworkMetered` is true.
+- **Advancing the story progress bar while video is buffering or backgrounded:** Causes premature auto-skips before the user sees the video; freeze the progress ticker whenever `isBuffering` or `Lifecycle != RESUMED`.
+- **Filtering expired 24h stories only on the server:** Stale cached Room stories still appear offline; include `expiresAtMs > currentTime` directly in local DAO queries and prune periodically.
+
+## Internals & performance
+- **MP4 `moov` Atom Placement (`faststart`):** During Story upload transcoding, moving the `moov` metadata header to the start of the MP4 file allows `ExoPlayer` to begin decoding after reading just the first HTTP range chunk rather than seeking to the end of the file first.
+- **`Media3 CacheDataSource` + Evictor:** `LeastRecentlyUsedCacheEvictor` bounds disk usage (e.g., `150 MB`) by tracking cached byte spans in SQLite (`StandaloneDatabaseProvider`), automatically evicting oldest viewed stories so app storage stays bounded.
+- **Gesture Responsiveness:** Handle touch press/release directly in Compose `pointerInput` (`awaitPointerEventScope`) with a `~120 ms` hold threshold so rapid taps advance immediately while long presses pause cleanly without triggering accidental skips.
+
+## Quick revision
+- **Sliding-window prefetch:** Preload `segment + 1` and next author's first unseen segment; expand lookahead only on unmetered Wi-Fi.
+- **Video instant playback:** Use a single shared `ExoPlayer` + `Media3 DefaultPreloadManager` + `CacheDataSource` (`SimpleCache`) buffering initial chunks only.
+- **Upload & Expiration:** Transcode and upload via `WorkManager` with optimistic local ring; enforce 24h TTL in both Room queries and periodic cache cleanup.
+- **Viewer State:** Pause both media and timer during hold gestures, buffering, and `ON_PAUSE`.
+
+<QuickCheck
+  question={'Why should a Story Viewer app share one ExoPlayer instance paired with Media3 DefaultPreloadManager instead of creating one ExoPlayer per page in a HorizontalPager?'}
+  options={[
+    "Because HorizontalPager forbids VideoView children",
+    "Because Android hardware MediaCodec video decoders are a scarce OS resource and multiple active ExoPlayer instances crash or stall on mid-range devices",
+    "Because ExoPlayer cannot play HTTPS streams inside ViewPager2",
+    "Because DefaultPreloadManager only works when all stories are PNG images"
+  ]}
+  correctIndex={1}
+  explanation={'Devices support a limited number of concurrent hardware MediaCodec decoder instances. Sharing one active ExoPlayer while Media3 DefaultPreloadManager + CacheDataSource preloads initial chunks into SimpleCache gives instant transitions without exhausting codecs.'}
+/>
+
+## References
+- [Preload Media with Jetpack Media3 (`DefaultPreloadManager`) — Android Developers](https://developer.android.com/media/media3/exoplayer/preloading)
+- [Transform Media with Media3 Transformer — Android Developers](https://developer.android.com/media/media3/transformer)
+- [Coil Image Preloading (`enqueue`)](https://coil-kt.github.io/coil/)

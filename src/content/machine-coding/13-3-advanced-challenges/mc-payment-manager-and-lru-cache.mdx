@@ -1,0 +1,371 @@
+export const meta = {
+  slug: 'mc-payment-manager-and-lru-cache',
+  title: 'Advanced Machine Coding: Extensible Payment Manager, LRU Cache, Image Loading, DI & Modularization',
+  module: '13-3-advanced-challenges',
+  difficulty: 'advanced',
+  estimatedMinutes: 20,
+  tags: [
+    'payment-manager',
+    'strategy-pattern',
+    'lru-cache',
+    'image-loading',
+    'di',
+    'modularization',
+    'dynamic-ui',
+    'Q87',
+    'Q88',
+  ],
+  prerequisites: ['mc-approach-structure', 'networking-payment-idempotency-resilience'],
+  related: [
+    'mc-search-race-conditions-and-error-states',
+    'mc-core-problems-listing-cart-offline-tasks-chat',
+    'mc-product-listing-practice-spec',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q87', 'Q88'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 13',
+  guideTopic: '13.3',
+  order: 2,
+}
+
+# Advanced Machine Coding: Extensible Payment Manager, LRU Cache, Image Loading, DI & Modularization
+
+## Concept
+Senior Android machine-coding rounds routinely test two classic low-level systems: an **extensible Payment Manager** (can you onboard Stripe, Razorpay, or UPI without rewriting checkout?) and an **`O(1)` LRU Cache** (can you bound memory cleanly with thread safety?). Both hinge on the same design discipline: **hide implementation details behind narrow interfaces** (`PaymentGateway`, `Cache<K, V>`) while keeping the orchestrator focused on invariants like idempotency, thread safety, and bounded resources.
+
+<Callout type="memory" title="Memory Hook: Payment SDKs & O(1) Caching">
+- **Payment Manager = Coordinator + Adapter:** `CheckoutCoordinator` owns state, idempotency, and verification; each SDK sits behind a `PaymentGateway` adapter.
+- **Kill `when (provider)` switches:** Use Hilt `@IntoMap` multibinding (`Map<PaymentMethod, PaymentGateway>`) so adding a provider touches zero existing checkout code.
+- **LRU = HashMap + Doubly Linked List:** HashMap gives `O(1)` lookup by key; doubly linked list gives `O(1)` move-to-front and tail eviction.
+- **Measure memory, not just item count:** Android `LruCache` lets you override `sizeOf()` in bytes so 20 high-res Bitmaps cannot trigger an `OutOfMemoryError`.
+</Callout>
+
+## Why
+In production e-commerce and fintech apps, a checkout module often integrates 3–6 payment gateways with regional fallbacks, custom redirects, and strict duplicate-charge protection, while image loaders and search caches run in tight heap budgets (typically 128–512 MB per app process). Knowing how to structure multi-module DI boundaries, dynamic payment UI rendering, and lock-safe `O(1)` LRU caches solves both machine-coding rounds and production crashes.
+
+## How it works
+
+### 1. Extensible Payment Manager Design & State Machine
+Separate **business orchestration** from **SDK glue**:
+- **Stable domain contract:** Define `PaymentGateway` with a single `suspend fun initiatePayment(request: PaymentRequest): PaymentResult` and a `sealed interface PaymentResult` (`Success`, `Failure`, `Pending`, `Cancelled`).
+- **Checkout Coordinator:** Owns duplicate-tap locking, generates and persists the `idempotencyKey`, invokes the selected `PaymentGateway`, handles ambiguous timeouts (`Pending`), and queries the backend's authoritative status endpoint before exposing a final outcome.
+- **Dependency Injection & Registry Lookup:** Instead of a growing `when (method)` factory inside the ViewModel, bind adapters into a `Map<PaymentMethod, @JvmSuppressWildcards PaymentGateway>` using Dagger/Hilt `@IntoMap` (or a small factory registry in pure Kotlin).
+
+<AndroidGuideDiagram
+  type="checkout-state-machine"
+  caption="Payment Manager Orchestration: explicit checkout states survive redirects and process death."
+/>
+
+### 2. Modularization & Dynamic UI for Checkout
+- **Modularization:** Place `PaymentGateway`, `PaymentRequest`, and `PaymentResult` in `:core:payment-api`. Place `:payment:razorpay`, `:payment:stripe`, and `:payment:upi` in independent Gradle modules depending *only* on `:core:payment-api`. The `:feature:checkout` module never imports third-party payment SDKs—so swapping a provider never breaks checkout compilation or UI tests.
+- **Dynamic UI:** Let the backend return ordered payment options (`PaymentMethodOption(id, displayTitle, subtitle, badgeText, enabled)`). Your Compose UI renders a declarative list driven by server configuration rather than hardcoding provider-specific cards.
+
+### 3. LRU Cache Implementation (`O(1)` Internals & Memory Sizing)
+An **LRU (Least Recently Used)** cache keeps up to `capacity` entries (or bytes) and evicts the item untouched for the longest duration:
+- **Core Data Structure:** A `HashMap<K, Node<K, V>>` stores key-to-node references for `O(1)` lookup, while a **doubly linked list** with sentinel `head` (most recently used) and `tail` (least recently used) pointers allows `O(1)` node removal, move-to-head on access, and tail eviction when capacity overflows.
+- **Kotlin Standard Library Option:** `java.util.LinkedHashMap<K, V>(initialCapacity, 0.75f, true)` sets `accessOrder = true` and delegates eviction via `removeEldestEntry(eldest)`. Wrap access in a `Mutex` or `synchronized` lock because `LinkedHashMap` is **not** thread-safe.
+- **Android `LruCache` & Image Loading:** `android.util.LruCache` wraps an access-ordered `LinkedHashMap` with internal synchronization and adds `sizeOf(key, value)` so caches can cap **total bytes** (e.g., `Runtime.getRuntime().maxMemory() / 8`) rather than entry count. In an **Image Loader**, combine this memory `LruCache` with a disk cache, in-flight request deduplication, background `inSampleSize` bitmap decoding, and Compose lifecycle cancellation.
+
+## Code example
+Below is an `O(1)` hand-rolled thread-safe **Doubly Linked List + HashMap LRU Cache** alongside an **extensible `PaymentGateway` registry**—two high-signal implementations frequently requested in Senior machine coding:
+
+```kotlin
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+// 1. Hand-rolled O(1) LRU Cache (HashMap + Doubly Linked List with sentinels)
+class ThreadSafeLruCache<K, V>(private val capacity: Int) {
+    init { require(capacity > 0) { "Capacity must be > 0" } }
+
+    private class Node<K, V>(
+        val key: K,
+        var value: V,
+        var prev: Node<K, V>? = null,
+        var next: Node<K, V>? = null,
+    )
+
+    private val map = HashMap<K, Node<K, V>>(capacity)
+    private val lock = Any()
+
+    // Dummy head/tail sentinels eliminate null edge-cases during unlink/insert
+    private val head = Node<K, V>(key = null as K, value = null as V)
+    private val tail = Node<K, V>(key = null as K, value = null as V)
+
+    init {
+        head.next = tail
+        tail.prev = head
+    }
+
+    fun get(key: K): V? = synchronized(lock) {
+        val node = map[key] ?: return null
+        moveToFront(node)
+        node.value
+    }
+
+    fun put(key: K, value: V) = synchronized(lock) {
+        val existing = map[key]
+        if (existing != null) {
+            existing.value = value
+            moveToFront(existing)
+            return
+        }
+        val newNode = Node(key, value)
+        map[key] = newNode
+        insertAfterHead(newNode)
+
+        if (map.size > capacity) {
+            val lru = tail.prev ?: return
+            if (lru !== head) {
+                unlink(lru)
+                map.remove(lru.key)
+            }
+        }
+    }
+
+    private fun moveToFront(node: Node<K, V>) {
+        unlink(node)
+        insertAfterHead(node)
+    }
+
+    private fun insertAfterHead(node: Node<K, V>) {
+        val first = head.next
+        node.prev = head
+        node.next = first
+        head.next = node
+        first?.prev = node
+    }
+
+    private fun unlink(node: Node<K, V>) {
+        val p = node.prev
+        val n = node.next
+        p?.next = n
+        n?.prev = p
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Putting a giant `when (provider)` inside `CheckoutViewModel`:** Every new payment SDK edits ViewModel code, expands its dependencies, and increases merge conflicts. Register gateways via `Map<PaymentType, PaymentGateway>` instead.
+- **Mistake — Using `LinkedHashMap` across coroutines without synchronization:** Concurrent `get()` calls under `accessOrder = true` mutate the internal doubly linked list pointers and throw `ConcurrentModificationException` or corrupt links silently. Always guard with `synchronized` or coroutine `Mutex`.
+- **Mistake — Measuring Bitmap cache capacity by item count (`capacity = 50`):** 50 decoded 4K bitmaps consume gigabytes and crash with `OutOfMemoryError`. Always override `sizeOf()` in bytes (or `kilobytes`) and keep cached bitmaps downsampled to view dimensions.
+- **Best practice — Inject `PaymentGateway` fakes in unit tests:** Because the `CheckoutCoordinator` talks only to `PaymentGateway` and `OrderVerificationApi`, you can test `Pending -> Verified -> Success` transitions in milliseconds without loading Razorpay or Stripe AARs.
+
+## Internals & performance
+- **Why dummy `head` and `tail` sentinels make `O(1)` DLL bug-free:** Without sentinels, `unlink()` and `insertAfterHead()` require branching checks for empty lists, 1-element lists, and updating external `head`/`tail` pointers—the #1 source of bugs during live interviews. Sentinels guarantee every real node always has non-null `prev` and `next` neighbors.
+- **Dynamic payment UI & startup speed:** Keeping payment SDK modules lazily resolved (via `Provider<PaymentGateway>` or dynamic module lookup) avoids initializing heavy payment SDK singletons inside `Application.onCreate()`, cutting cold-start time while keeping checkout extensible.
+
+## Interview Q&A
+
+### Q87. How do you design an extensible payment manager?
+Design an extensible payment manager around a **stable Strategy/Adapter contract (`PaymentGateway`)**, a **registry or DI multibinding map**, and an **idempotent `CheckoutCoordinator`** that decouples checkout business logic from SDK specifics:
+1. **Define provider-agnostic contracts (`PaymentGateway`, `PaymentRequest`, `PaymentResult`):** Adapters wrap third-party SDK callbacks (`suspendCancellableCoroutine`) and translate provider-specific status codes into `Success`, `Failure(retryable)`, `Cancelled`, or `Pending`.
+2. **Lookup via registry / `@IntoMap` instead of `when` switches:** Map `PaymentMethod` keys to `PaymentGateway` implementations so onboarding a new provider adds one adapter module without modifying existing checkout classes (Open/Closed Principle).
+3. **Own safety inside the Coordinator:** Lock concurrent taps, attach a locally persisted `idempotencyKey`, and handle `Pending` / ambiguous timeouts by querying your backend's verification API—plus restoring pending intents after process death.
+
+#### Simple Example
+```kotlin
+// Stable contract + sealed outcomes decoupling checkout from SDK implementations
+enum class PaymentProvider { UPI, CARD, WALLET }
+
+data class PaymentRequest(val orderId: String, val amountPaise: Long, val idempotencyKey: String)
+
+sealed interface PaymentResult {
+    data class Success(val transactionId: String) : PaymentResult
+    data class Failure(val reason: String, val retryable: Boolean) : PaymentResult
+    data object Pending : PaymentResult
+    data object Cancelled : PaymentResult
+}
+
+interface PaymentGateway {
+    suspend fun initiatePayment(request: PaymentRequest): PaymentResult
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Strategy lookup via Map registry eliminates growing when(provider) statements
+class PaymentGatewayRegistry(
+    private val gateways: Map<PaymentProvider, PaymentGateway>,
+) {
+    fun resolve(provider: PaymentProvider): PaymentGateway =
+        gateways[provider] ?: throw IllegalArgumentException("Unsupported provider: $provider")
+}
+
+class RazorpayUpiAdapter(/* third-party SDK client */) : PaymentGateway {
+    override suspend fun initiatePayment(request: PaymentRequest): PaymentResult {
+        // Bridge SDK callback via suspendCancellableCoroutine and map SDK codes to PaymentResult
+        return PaymentResult.Success(transactionId = "txn_${request.orderId}")
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production CheckoutCoordinator: idempotency persistence, duplicate-submit guard,
+// ambiguous timeout reconciliation, and process-death recovery.
+interface OrderStatusVerifier {
+    suspend fun fetchVerifiedStatus(orderId: String): PaymentResult
+}
+
+interface PendingPaymentStore {
+    suspend fun savePending(orderId: String, provider: PaymentProvider, idempotencyKey: String)
+    suspend fun loadPending(): Triple<String, PaymentProvider, String>?
+    suspend fun clear(orderId: String)
+}
+
+class ProductionCheckoutCoordinator(
+    private val registry: PaymentGatewayRegistry,
+    private val verifier: OrderStatusVerifier,
+    private val store: PendingPaymentStore,
+) {
+    private val checkoutLock = Mutex()
+
+    suspend fun pay(orderId: String, provider: PaymentProvider, amountPaise: Long): PaymentResult =
+        checkoutLock.withLock {
+            val existing = store.loadPending()
+            val key = if (existing?.first == orderId) {
+                // App restarted mid-payment: reconcile server state BEFORE starting a second charge
+                val reconciled = verifier.fetchVerifiedStatus(orderId)
+                if (reconciled is PaymentResult.Success) {
+                    store.clear(orderId)
+                    return@withLock reconciled
+                }
+                existing.third
+            } else {
+                java.util.UUID.randomUUID().toString().also {
+                    store.savePending(orderId, provider, it)
+                }
+            }
+
+            val gateway = registry.resolve(provider)
+            return@withLock try {
+                when (val result = gateway.initiatePayment(PaymentRequest(orderId, amountPaise, key))) {
+                    is PaymentResult.Success -> {
+                        store.clear(orderId)
+                        result
+                    }
+                    PaymentResult.Pending -> verifier.fetchVerifiedStatus(orderId)
+                    is PaymentResult.Failure, PaymentResult.Cancelled -> result
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce // Preserve cancellation; pending intent stays stored for recovery
+            }
+        }
+}
+```
+
+---
+
+### Q88. How do you implement an LRU cache?
+An LRU (Least Recently Used) cache gives **`O(1)` lookup, insertion, and eviction** of the oldest untouched entry when full:
+1. **Classic Interview Data Structure (`HashMap` + Doubly Linked List):** Store keys mapped to list nodes in a `HashMap` for `O(1)` lookup, and maintain recency order in a doubly linked list with sentinel `head`/`tail` nodes so moving an accessed node to the front and evicting the tail node both take `O(1)` pointer swaps.
+2. **Concise Kotlin Option (`LinkedHashMap`):** Pass `accessOrder = true` to `LinkedHashMap(capacity, 0.75f, true)` and override `removeEldestEntry`, guarded with synchronization.
+3. **Production Android Considerations:** Define thread safety (`synchronized` or `Mutex`), decide whether capacity counts **entries** or **memory bytes** (like Android's `LruCache.sizeOf()`), and handle cache invalidation / TTL expiry if entries can go stale.
+
+#### Simple Example
+```kotlin
+// Concise Kotlin LinkedHashMap LRU cache with accessOrder = true (single-threaded baseline)
+class SimpleLruCache<K, V>(private val maxEntries: Int) {
+    private val cache = object : LinkedHashMap<K, V>(maxEntries, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean {
+            return size > maxEntries
+        }
+    }
+
+    fun get(key: K): V? = cache[key]
+    fun put(key: K, value: V) { cache[key] = value }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Thread-safe Android byte-budgeted LruCache for Bitmaps (prevents OOM crashes)
+class BitmapMemoryCache(maxKilobytes: Int = (Runtime.getRuntime().maxMemory() / 1024 / 8).toInt()) {
+    private val lru = object : android.util.LruCache<String, android.graphics.Bitmap>(maxKilobytes) {
+        override fun sizeOf(key: String, bitmap: android.graphics.Bitmap): Int {
+            // Count allocation size in kilobytes; size must never mutate while cached
+            return (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
+
+    fun get(key: String): android.graphics.Bitmap? = lru.get(key)
+    fun put(key: String, bitmap: android.graphics.Bitmap) {
+        synchronized(lru) {
+            if (lru.get(key) == null) lru.put(key, bitmap)
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production TTL + Byte-Bounded + Thread-Safe LRU Cache built on O(1) LinkedHashMap
+// Supports both recency eviction AND expiration without leaking stale responses.
+class ProductionTtlLruCache<K, V>(
+    private val maxWeightBytes: Long,
+    private val ttlMillis: Long,
+    private val weigher: (K, V) -> Long,
+    private val clockMillis: () -> Long = { System.currentTimeMillis() },
+) {
+    private data class Entry<V>(val value: V, val weight: Long, val expiresAtMillis: Long)
+
+    private val lock = Mutex()
+    private var currentWeightBytes = 0L
+    private val map = LinkedHashMap<K, Entry<V>>(16, 0.75f, true)
+
+    suspend fun get(key: K): V? = lock.withLock {
+        val entry = map[key] ?: return@withLock null
+        if (clockMillis() >= entry.expiresAtMillis) {
+            map.remove(key)
+            currentWeightBytes -= entry.weight
+            return@withLock null
+        }
+        entry.value
+    }
+
+    suspend fun put(key: K, value: V) = lock.withLock {
+        val weight = weigher(key, value).coerceAtLeast(1L)
+        if (weight > maxWeightBytes) return@withLock // Single entry exceeds entire budget
+
+        map.remove(key)?.let { old -> currentWeightBytes -= old.weight }
+        val entry = Entry(value, weight, clockMillis() + ttlMillis)
+        map[key] = entry
+        currentWeightBytes += weight
+
+        val iterator = map.entries.iterator()
+        while (currentWeightBytes > maxWeightBytes && iterator.hasNext()) {
+            val eldest = iterator.next()
+            currentWeightBytes -= eldest.value.weight
+            iterator.remove()
+        }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"For an extensible payment manager, I isolate SDK quirks behind a `PaymentGateway` interface returning a sealed `PaymentResult`, resolve implementations through a map or Hilt `@IntoMap` instead of growing `when` switches, and keep duplicate-tap locking, `Idempotency-Key` persistence, timeout verification, and process-death recovery inside the `CheckoutCoordinator`. For an LRU cache, I pair a `HashMap` with a sentinel doubly linked list for `O(1)` lookup, move-to-front, and eviction—or use synchronized `LinkedHashMap(accessOrder = true)` / Android `LruCache` overriding `sizeOf()` in bytes when caching Bitmaps."
+</Callout>
+
+## Quick revision
+- **Payment extensibility (Q87):** Coordinator owns idempotency & state transitions; `PaymentGateway` adapters wrap individual SDKs; map lookup beats giant `when` blocks.
+- **Checkout resilience:** Ambiguous timeouts (`Pending`) always verify authoritative backend order status before permitting a second attempt.
+- **LRU complexity (Q88):** `HashMap` + doubly linked list achieves `O(1)` `get`, `put`, and tail eviction; dummy `head`/`tail` sentinels avoid pointer edge bugs.
+- **Production caches:** Guard `LinkedHashMap` with locks, size Bitmap caches by bytes (`sizeOf()`), and add TTL expiration when data freshness matters.
+
+<QuickCheck
+  question={'Why does a production Bitmap LRU cache override LruCache.sizeOf(key, value) instead of counting total entries?'}
+  options={[
+    "Because LruCache does not support String keys unless sizeOf is overridden",
+    "Because decoded Bitmaps vary drastically in memory size; sizing by bytes prevents OutOfMemoryError when caching large images",
+    "Because sizeOf makes HashMap lookups O(1) instead of O(n)",
+    "Because Android requires Bitmaps to be recycled inside sizeOf"
+  ]}
+  correctIndex={1}
+  explanation={'A count-based limit of 50 entries offers zero memory bound if images differ in resolution. Overriding sizeOf() with allocationByteCount / 1024 enforces a strict heap memory budget.'}
+/>
+
+## References
+- [android.util.LruCache — Android Developers API Reference](https://developer.android.com/reference/android/util/LruCache)
+- [Caching Bitmaps — Android Developers](https://developer.android.com/topic/performance/graphics/cache-bitmap)
+- [Dagger / Hilt Multibindings (`@IntoMap`) — Android Developers](https://developer.android.com/training/dependency-injection/hilt-android)

@@ -1,0 +1,402 @@
+export const meta = {
+  slug: 'sd-file-downloader-process-death',
+  title: 'Designing a Durable File Downloader That Survives Process Death',
+  module: '14-4-file-downloader-library',
+  difficulty: 'advanced',
+  estimatedMinutes: 20,
+  tags: ['file-downloader', 'workmanager', 'http-range', 'process-death', 'room', 'checksum', 'uidt', 'Q61'],
+  prerequisites: ['sd-fundamentals-hld-lld', 'workmanager-architecture-internals-chaining'],
+  related: [
+    'sd-networking-library-design',
+    'sd-caching-library-design',
+    'offline-first-ssot-sync-caching',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q61'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 14',
+  guideTopic: '14.4',
+  order: 1,
+}
+
+# Designing a Durable File Downloader That Survives Process Death
+
+## Concept
+A **durable Android file downloader** persists every download's metadata, byte progress, and server validators (`ETag` / `Last-Modified`) in a local database while streaming bytes into temporary `.tmp` part files—so if the user pauses, loses Wi-Fi, or Android kills the app process, execution resumes from the exact saved byte offset instead of starting over from zero.
+
+Think of it like building a bridge using numbered pre-cast sections and a site logbook: each completed beam is bolted to disk in a temporary yard (`.part` files), every shift records progress in the logbook (**Room**), and if a storm shuts down the site (**process death**), the next crew (**WorkManager** or **JobScheduler UIDT**) reads the logbook, checks whether the blueprints changed (`If-Range` / `ETag`), finishes the remaining span, verifies the final inspection stamp (**SHA-256**), and opens the finished bridge (**atomic rename**).
+
+<Callout type="memory" title="Memory Hook: Durable Downloader Rules (Q61)">
+- **State Machine:** `QUEUED -> RUNNING -> PAUSED -> COMPLETED | FAILED | CANCELED`, persisted in Room before starting network I/O.
+- **Safe Resume (`206` vs `200`):** Send `Range: bytes=<offset>-` paired with `If-Range: <ETag>`. Only append when HTTP returns **`206 Partial Content`**; if server returns **`200 OK`**, truncate `.tmp` and restart cleanly!
+- **Atomic Integrity:** Write to `<id>.tmp`, verify expected byte count + **SHA-256** checksum, then atomically rename to final destination.
+- **OS Execution Limits:** Use **WorkManager** (`setExpedited` + `setForeground` or `NetworkType`) for standard durable downloads, and `JobScheduler` **User-Initiated Data Transfer (UIDT)** jobs for multi-hour transfers exceeding Android 15/16 `dataSync` 6-hour FGS quotas.
+</Callout>
+
+## Why
+Naively launching a `viewModelScope` coroutine to stream a 400 MB APK, offline map, or video fails in production the moment the user switches apps, rotates into background limits, or experiences an OS `lmkd` process kill. Worse, resuming blindly without checking `ETag` or `206` vs `200` silently corrupts files whenever a CDN replaces an asset mid-download.
+
+## How it works
+
+### 1. Requirements Analysis
+Clarify client and protocol constraints upfront:
+- **Functional:** Enqueue, pause, resume, cancel, inspect live progress/speed/ETA, survive app exit/process death/reboot, and notify completion.
+- **Non-Functional:** Low RAM usage (streaming via fixed `8–32 KB` buffers—never buffering full files in memory), strict file integrity, metered/Wi-Fi constraints, and compliance with Android 14–16 foreground service restrictions.
+
+### 2. Download Manager Architecture
+Separate responsibilities cleanly:
+1. **Public `DownloadManager` API:** Enqueue, pause, resume, cancel, and `observeDownload(id): Flow<DownloadState>` backed by Room.
+2. **Persistence Store (Room + Filesystem):** Room tracks durable job metadata (`url`, `destPath`, `tempPath`, `downloadedBytes`, `totalBytes`, `eTag`, `sha256`, `status`, `supportsRange`); filesystem holds `.tmp` / chunk files.
+3. **Execution Scheduler (`WorkManager` / `JobScheduler`):** Guarantees restart after process death or constraint recovery (`NetworkType.CONNECTED` / `UNMETERED`).
+4. **Chunk / Stream Engine:** Performs HTTP `Range` negotiation, buffered streaming, throttled progress DB updates, checksum validation, and atomic commit.
+
+### 3. Multi-Threaded Downloads
+For very large files (`> 50 MB`) on servers advertising `Accept-Ranges: bytes` and strong bandwidth, splitting a file into `N` byte ranges (`0..10MB`, `10MB..20MB`) downloaded concurrently over separate HTTP connections can bypass per-TCP-stream throttling.
+- **Cap concurrency:** Use `2–4` parallel chunk workers max (more connections increase TLS handshakes, disk seek contention, and server rate-limiting `429`).
+- **Disable cleanly** when `Accept-Ranges` is absent, `Content-Length` is unknown, or file size is small (`< 5 MB`).
+
+### 4. Chunked Downloads
+Track each range as a `DownloadChunkEntity(downloadId, chunkIndex, startByte, endByte, downloadedBytes)` inside Room:
+- Each chunk writes to its own `<id>_part_<idx>.tmp` file (or seeks via `RandomAccessFile` / `FileChannel` to `startByte + downloadedBytes`).
+- Once all chunks reach `endByte`, verify every chunk size, merge or verify contiguous file length, check the final **SHA-256** hash, and delete temp part files.
+
+### 5. Pause and Resume (`Range` + `If-Range` / `ETag` + `206` Fallback)
+Never assume every server honors `Range`! Follow strict HTTP semantics:
+1. Before pausing or on periodic progress checkpoints, flush the output stream and persist `downloadedBytes` + server `ETag` (or `Last-Modified`) in Room.
+2. On resume, send:
+   - `Range: bytes=$downloadedBytes-`
+   - `If-Range: $savedETag` (tells the server: "Send `206` from `$downloadedBytes` ONLY if the file matches `$savedETag`; otherwise send the entire new file as `200 OK`").
+3. **Inspect HTTP status carefully:**
+   - **`206 Partial Content`:** Parse `Content-Range` to confirm the starting offset matches `$downloadedBytes`, then open `.tmp` in **append** mode.
+   - **`200 OK`:** Server ignored `Range` or `ETag` changed! Delete/truncate `.tmp`, reset `downloadedBytes = 0`, and write from byte `0`.
+   - **`416 Range Not Satisfiable`:** Local offset exceeds or mismatches server size; reset and restart cleanly (or verify completion if `totalBytes` matches).
+
+### 6. Retry Mechanism
+Classify HTTP/transport errors instead of retrying blindly:
+- **Retryable (`Result.retry()`):** `IOException`, `SocketTimeoutException`, `429 Too Many Requests` (respect `Retry-After`), `502`/`503`/`504`. Apply exponential backoff with jitter.
+- **Permanent failure (`FAILED`):** `401`/`403` (unless token refreshed), `404`, `410`, or SHA-256 checksum mismatch after max retries.
+
+### 7. Progress Tracking (`Flow<DownloadProgress>` Throttled)
+Writing a Room row for every `8 KB` read buffer thrash-locks SQLite and hammers UI recomposition!
+- Update in-memory byte counters continuously, and **throttle** Room writes + UI emissions (e.g., every **`500 ms`** or **`>= 1%` / `256 KB` delta**).
+- Expose `Flow<DownloadProgress>` directly from Room DAO (`distinctUntilChanged()`) so any newly opened screen after process death immediately reflects live progress.
+
+### 8. Background Downloads (WorkManager + Android 15/16 FGS Limits)
+- **Standard Durable Downloads (< 10–15 min):** Schedule `OneTimeWorkRequest` with `NetworkType.CONNECTED` (or `UNMETERED` for large assets), `ExistingWorkPolicy.KEEP`, and call `setForeground(ForegroundInfo(...))` for visible user-initiated downloads that must continue immediately while backgrounded.
+- **Android 15 & 16 Foreground Service Timeout Trap:** Starting in Android 15 (API 35), `foregroundServiceType="dataSync"` has a cumulative **6-hour limit per 24 hours**, throwing `RemoteServiceException` if `onTimeout()` fails to call `stopSelf()`. For very large user-triggered multi-hour downloads (offline maps, game packs), migrate to **`JobScheduler` User-Initiated Data Transfer (UIDT)** jobs (`JobInfo.Builder.setUserInitiated(true)` on Android 14+), which bypass standard app standby quotas without hitting the 6-hour `dataSync` FGS ceiling.
+
+### 9. Notification Handling
+- On Android 13+, request `POST_NOTIFICATIONS` gracefully; downloads still succeed if denied, though foreground notifications won't show visually.
+- Throttle `NotificationManager.notify()` updates to **~1 update per second**—Android rate-limits rapid notification updates and drops frames if called every chunk read.
+- Include **Pause** and **Cancel** `PendingIntent` actions targeting a `BroadcastReceiver` or `WorkManager.createCancelPendingIntent(workRequestId)`.
+
+### 10. Download Persistence (Room + `.tmp` + Atomic Rename + SHA-256)
+- Store destination path, `.tmp` path, `eTag`, `expectedSha256`, `totalBytes`, and `downloadedBytes` in **Room**.
+- When process death occurs mid-download, `WorkManager` automatically reschedules the worker; `doWork()` reconciles the actual `.tmp` file length on disk (`min(roomBytes, file.length())`) before issuing the next `Range` request.
+- After the final byte is written and flushed (`fd.sync()`), validate file length and compute streaming **SHA-256**, then call `tempFile.renameTo(finalFile)` inside the same filesystem directory so incomplete files are never visible to readers.
+
+## Code example
+Below is the Room persistence model, HTTP `Range` + `If-Range` verification logic, throttled checkpoint streaming, and `CoroutineWorker` implementation:
+
+```kotlin
+import android.content.Context
+import androidx.room.Dao
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import kotlinx.coroutines.flow.Flow
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+
+enum class DownloadStatus { QUEUED, RUNNING, PAUSED, COMPLETED, FAILED, CANCELED }
+
+@Entity(tableName = "downloads")
+data class DownloadEntity(
+    @PrimaryKey val id: String,
+    val url: String,
+    val tempPath: String,
+    val finalPath: String,
+    val eTag: String? = null,
+    val expectedSha256: String? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val status: DownloadStatus = DownloadStatus.QUEUED
+)
+
+@Dao
+interface DownloadDao {
+    @Query("SELECT * FROM downloads WHERE id = :id")
+    suspend fun getById(id: String): DownloadEntity?
+
+    @Query("SELECT * FROM downloads WHERE status = :status")
+    suspend fun getByStatus(status: DownloadStatus): List<DownloadEntity>
+
+    @Query("SELECT * FROM downloads WHERE id = :id")
+    fun observeById(id: String): Flow<DownloadEntity?>
+
+    @Query("UPDATE downloads SET downloadedBytes = :bytes, totalBytes = :total, eTag = :eTag, status = :status WHERE id = :id")
+    suspend fun updateProgress(id: String, bytes: Long, total: Long, eTag: String?, status: DownloadStatus)
+
+    @Query("UPDATE downloads SET status = :status WHERE id = :id")
+    suspend fun updateStatus(id: String, status: DownloadStatus)
+}
+
+class DurableDownloadWorker(
+    appContext: Context,
+    params: WorkerParameters,
+    private val dao: DownloadDao,
+    private val httpClient: OkHttpClient
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val downloadId = inputData.getString("download_id") ?: return Result.failure()
+        val entity = dao.getById(downloadId) ?: return Result.failure()
+        if (entity.status == DownloadStatus.PAUSED || entity.status == DownloadStatus.CANCELED) {
+            return Result.success()
+        }
+
+        val tempFile = File(entity.tempPath).apply { parentFile?.mkdirs() }
+        // Reconcile DB offset against real flushed disk bytes after unexpected process death
+        var offset = if (tempFile.exists()) minOf(entity.downloadedBytes, tempFile.length()) else 0L
+
+        val reqBuilder = Request.Builder().url(entity.url)
+        if (offset > 0L) {
+            reqBuilder.header("Range", "bytes=$offset-")
+            entity.eTag?.let { reqBuilder.header("If-Range", it) }
+        }
+
+        return try {
+            httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                val isPartial = response.code == 206
+                if (!response.isSuccessful && response.code != 416) {
+                    return if (response.code in 500..599 || response.code == 429) Result.retry() else Result.failure()
+                }
+                if (response.code == 416 || !isPartial) {
+                    // Server ignored Range or ETag mismatch -> restart cleanly from byte 0
+                    offset = 0L
+                }
+
+                val body = response.body ?: return Result.retry()
+                val newETag = response.header("ETag") ?: entity.eTag
+                val totalBytes = if (isPartial) offset + body.contentLength() else body.contentLength()
+                dao.updateProgress(downloadId, offset, totalBytes, newETag, DownloadStatus.RUNNING)
+
+                FileOutputStream(tempFile, isPartial).use { out ->
+                    val buffer = ByteArray(16 * 1024)
+                    val stream = body.byteStream()
+                    var lastPersistMs = System.currentTimeMillis()
+                    while (!isStopped) {
+                        val read = stream.read(buffer)
+                        if (read == -1) break
+                        out.write(buffer, 0, read)
+                        offset += read
+
+                        val now = System.currentTimeMillis()
+                        if (now - lastPersistMs >= 500L) {
+                            out.flush()
+                            dao.updateProgress(downloadId, offset, totalBytes, newETag, DownloadStatus.RUNNING)
+                            lastPersistMs = now
+                        }
+                    }
+                    out.fd.sync()
+                }
+
+                if (isStopped) {
+                    dao.updateProgress(downloadId, offset, totalBytes, newETag, DownloadStatus.PAUSED)
+                    return Result.success()
+                }
+
+                // Validate SHA-256 before atomic move
+                entity.expectedSha256?.let { expected ->
+                    if (!sha256Matches(tempFile, expected)) {
+                        tempFile.delete()
+                        dao.updateStatus(downloadId, DownloadStatus.FAILED)
+                        return Result.failure()
+                    }
+                }
+
+                val finalFile = File(entity.finalPath).apply { parentFile?.mkdirs() }
+                if (!tempFile.renameTo(finalFile)) error("Atomic rename failed")
+                dao.updateProgress(downloadId, offset, totalBytes, newETag, DownloadStatus.COMPLETED)
+                Result.success()
+            }
+        } catch (_: java.io.IOException) {
+            dao.updateProgress(downloadId, offset, entity.totalBytes, entity.eTag, DownloadStatus.QUEUED)
+            Result.retry()
+        }
+    }
+
+    private fun sha256Matches(file: File, expectedHex: String): Boolean {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(16 * 1024)
+        file.inputStream().use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read == -1) break
+                digest.update(buf, 0, read)
+            }
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        return actual.equals(expectedHex, ignoreCase = true)
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Appending bytes blindly when the server returns `200 OK`:** Silently creates a corrupted file containing the beginning followed by the entire file again. Always verify HTTP `206` + `Content-Range` and enforce `If-Range` with `ETag`.
+- **Persisting progress on every buffer read:** Committing Room updates every `8 KB` saturates SQLite I/O; throttle progress updates every `500 ms` or `1%` delta and sync cleanly on pause/cancellation.
+- **Writing straight to the final destination file:** Leaves partial broken files exposed to `MediaStore`, PDF readers, or package installers; write to `.tmp` in private cache/files and atomically `renameTo()` only after size + checksum pass.
+- **Using an unbounded Foreground Service on Android 15+:** Exceeding the 6-hour cumulative `dataSync` FGS timeout crashes with `RemoteServiceException`; use WorkManager for durable bounded tasks and `JobScheduler` UIDT for multi-hour transfers.
+
+## Internals & performance
+- **Disk Offset Reconciliation:** After sudden battery loss or `SIGKILL` (`lmkd`), Room's last `500 ms` checkpoint may lag slightly behind bytes written by the kernel—or vice versa if OS buffered writes weren't `fsync()`'d. Computing `minOf(dbBytes, tempFile.length())` guarantees there is never a sparse zero-byte hole in the resumed file.
+- **Same-Filesystem Atomic Rename:** `File.renameTo()` is atomic on POSIX only when `.tmp` and destination reside on the **same filesystem mount** (e.g., both inside `filesDir`). Moving from `cacheDir` to external `MediaStore` requires streaming copy + `IS_PENDING = 0` atomic publish.
+- **Storage Pre-Flight Check:** Call `StorageManager.getAllocatableBytes(uuid)` before starting multi-hundred-megabyte downloads to fail fast with an actionable "Low storage" message instead of blowing disk mid-transfer.
+
+## Interview Q&A
+
+### Q61. Design a file downloader that survives process death.
+To design a downloader resilient to process death, background limits, and flaky networks, model each download as a **durable state machine** backed by persistent storage and OS-managed scheduling rather than in-memory coroutines:
+
+1. **Persistent Metadata & State Machine (Room):** Store `{id, url, tempPath, finalPath, eTag, totalBytes, downloadedBytes, expectedSha256, status}` across states `QUEUED -> RUNNING -> PAUSED -> COMPLETED | FAILED | CANCELED`.
+2. **Durable Background Execution (`WorkManager` / UIDT):** Schedule downloads via `WorkManager` (`OneTimeWorkRequest` with `NetworkType.CONNECTED` / `UNMETERED`, backoff policy, and `setForeground` for active notifications). For massive multi-hour user-triggered assets on Android 14–16 (avoiding Android 15's 6-hour `dataSync` FGS timeout), use `JobScheduler` **User-Initiated Data Transfer (UIDT)** jobs.
+3. **Safe Resume Protocol (`Range` + `If-Range`):** On restart after process death, reconcile `minOf(dbBytes, tempFile.length())`, send `Range: bytes=<offset>-` and `If-Range: <ETag>`. Only append if the server replies **`206 Partial Content`**; if it replies **`200 OK`**, truncate `.tmp` and restart safely from zero.
+4. **Throttled Progress & Atomic Completion:** Throttle Room + notification updates (~`500 ms`–`1s`), write to `.tmp` part files, verify byte length and streaming **SHA-256** checksum, and atomically commit via `renameTo()`.
+
+*Crucial caveat:* Never assume a CDN supports HTTP `Range` requests—verify `206 Partial Content` and `Content-Range` on every resume attempt.
+
+#### Simple Example
+```kotlin
+// Basic durable enqueue via WorkManager + Room check
+class SimpleDownloadStarter(private val workManager: androidx.work.WorkManager) {
+    fun enqueue(downloadId: String) {
+        val constraints = androidx.work.Constraints.Builder()
+            .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+            .build()
+        val request = androidx.work.OneTimeWorkRequestBuilder<DurableDownloadWorker>()
+            .setConstraints(constraints)
+            .setInputData(androidx.work.workDataOf("download_id" to downloadId))
+            .build()
+        workManager.enqueueUniqueWork(
+            "dl_$downloadId",
+            androidx.work.ExistingWorkPolicy.KEEP,
+            request
+        )
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Safe HTTP Range resume helper handling 206 Partial Content vs 200 OK fallback
+sealed interface ResumeMode {
+    data class Append(val startOffset: Long, val totalBytes: Long) : ResumeMode
+    data class RestartFromZero(val totalBytes: Long) : ResumeMode
+}
+
+fun negotiateResumeMode(
+    requestedOffset: Long,
+    responseCode: Int,
+    contentRangeHeader: String?,
+    contentLength: Long
+): ResumeMode {
+    if (responseCode == 206 && requestedOffset > 0L) {
+        // Parse "bytes <start>-<end>/<total>" to confirm server honored exact offset
+        val total = contentRangeHeader?.substringAfter('/')?.toLongOrNull() ?: (requestedOffset + contentLength)
+        val rangeStart = contentRangeHeader
+            ?.substringAfter("bytes ")
+            ?.substringBefore('-')
+            ?.toLongOrNull()
+        if (rangeStart == requestedOffset) {
+            return ResumeMode.Append(requestedOffset, total)
+        }
+    }
+    return ResumeMode.RestartFromZero(contentLength)
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Multi-chunk coordinator + Android 14+ UIDT fallback awareness + startup orphan recovery
+@Entity(tableName = "download_chunks", primaryKeys = ["downloadId", "chunkIndex"])
+data class DownloadChunkEntity(
+    val downloadId: String,
+    val chunkIndex: Int,
+    val startByte: Long,
+    val endByte: Long,
+    val writtenBytes: Long,
+    val partPath: String
+)
+
+class ChunkedDownloadCoordinator(
+    private val dao: DownloadDao,
+    private val chunkDao: ChunkDao
+) {
+    // Called inside Application.onCreate or WorkManagerInitializer after unexpected process kill
+    suspend fun recoverInterruptedDownloads(rescheduler: (String) -> Unit) {
+        val stuckJobs = dao.getByStatus(DownloadStatus.RUNNING)
+        for (job in stuckJobs) {
+            // Reconcile partial chunks against real disk sizes before requeuing
+            val chunks = chunkDao.getChunks(job.id)
+            for (chunk in chunks) {
+                val diskLen = File(chunk.partPath).takeIf { it.exists() }?.length() ?: 0L
+                val safeBytes = minOf(chunk.writtenBytes, diskLen)
+                if (safeBytes != chunk.writtenBytes) {
+                    chunkDao.updateChunkWritten(job.id, chunk.chunkIndex, safeBytes)
+                }
+            }
+            dao.updateStatus(job.id, DownloadStatus.QUEUED)
+            rescheduler(job.id)
+        }
+    }
+
+    fun planChunks(downloadId: String, totalBytes: Long, cacheDir: File, maxWorkers: Int = 3): List<DownloadChunkEntity> {
+        if (totalBytes < 10L * 1024 * 1024) {
+            return listOf(DownloadChunkEntity(downloadId, 0, 0L, totalBytes - 1, 0L, "$cacheDir/${downloadId}_0.part"))
+        }
+        val chunkSize = totalBytes / maxWorkers
+        return (0 until maxWorkers).map { idx ->
+            val start = idx * chunkSize
+            val end = if (idx == maxWorkers - 1) totalBytes - 1 else ((idx + 1) * chunkSize) - 1
+            DownloadChunkEntity(downloadId, idx, start, end, 0L, "$cacheDir/${downloadId}_$idx.part")
+        }
+    }
+}
+
+interface ChunkDao {
+    suspend fun getChunks(downloadId: String): List<DownloadChunkEntity>
+    suspend fun updateChunkWritten(downloadId: String, chunkIndex: Int, writtenBytes: Long)
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"I persist every download as a Room state machine (`QUEUED`, `RUNNING`, `PAUSED`, `COMPLETED`, `FAILED`) storing destination path, temp file path, `ETag`, byte offset, and expected SHA-256. WorkManager executes durable transfers—or `JobScheduler` UIDT jobs on Android 14+ for multi-hour transfers to avoid Android 15's 6-hour `dataSync` foreground timeout. On resume after process death, I reconcile the Room offset against actual `.tmp` file length, send `Range` plus `If-Range: ETag`, append only on `206 Partial Content`, fall back to byte zero on `200 OK`, and atomically rename after checksum verification."
+</Callout>
+
+## Quick revision
+- **Process death survival:** Persist metadata/offsets in Room and execute work via `WorkManager` (`ExistingWorkPolicy.KEEP`) or Android 14+ UIDT jobs.
+- **Strict resume check:** Pair `Range: bytes=offset-` with `If-Range: ETag` and verify `206 Partial Content` before appending.
+- **No corrupt files:** Stream into `.tmp` part files, reconcile `minOf(dbBytes, file.length())`, validate SHA-256, and `renameTo()` atomically.
+- **SQLite & UI hygiene:** Throttle progress checkpoints (~`500 ms`) and notification updates (~`1s`) instead of writing every buffer read.
+
+<QuickCheck
+  question={'A paused download resumes with Range: bytes=5242880- and If-Range: "v1". The server updated the file and returns HTTP 200 OK instead of 206. What must the downloader do?'}
+  options={[
+    "Append the response stream starting at byte 5,242,880 anyway",
+    "Abort permanently and delete the Room record",
+    "Truncate/delete the existing .tmp file, reset downloadedBytes to 0, and write the full 200 OK body from byte 0",
+    "Ignore the status code and rename the .tmp file to finalPath"
+  ]}
+  correctIndex={2}
+  explanation={'HTTP 200 OK means the server ignored the Range header or rejected If-Range because the resource changed. Appending a full 200 OK response after partial bytes corrupts the file; resetting the offset to 0 ensures file integrity.'}
+/>
+
+## References
+- [User-Initiated Data Transfer Jobs (`JobScheduler`) — Android Developers](https://developer.android.com/develop/background-work/background-tasks/awake/data-transfer)
+- [Foreground Service Timeouts (Android 15+) — Android Developers](https://developer.android.com/develop/background-work/services/fgs/timeout)
+- [WorkManager Expedited & Long-Running Workers — Android Developers](https://developer.android.com/develop/background-work/background-tasks/persistent)

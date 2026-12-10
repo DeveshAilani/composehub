@@ -1,0 +1,701 @@
+export const meta = {
+  slug: 'mc-core-problems-listing-cart-offline-tasks-chat',
+  title: 'Core Machine Coding Problems: Listing, Cart, Offline Cache, Tasks, Chat & Reusable Components',
+  module: '13-2-machine-coding-problems',
+  difficulty: 'advanced',
+  estimatedMinutes: 25,
+  tags: [
+    'machine-coding',
+    'product-listing',
+    'shopping-cart',
+    'offline-first',
+    'task-manager',
+    'live-chat',
+    'rate-limiter',
+    'MC-1',
+    'MC-2',
+    'MC-3',
+    'MC-4',
+    'MC-5',
+  ],
+  prerequisites: ['mc-approach-structure', 'coroutines-stateflow-sharedflow-channels'],
+  related: [
+    'mc-search-race-conditions-and-error-states',
+    'mc-payment-manager-and-lru-cache',
+    'offline-first-ssot-sync-caching',
+    'android-jetpack-lifecycle-viewmodel-paging',
+  ],
+  isImportant: true,
+  interviewQuestions: ['MC-1', 'MC-2', 'MC-3', 'MC-4', 'MC-5'],
+  interviewCount: 5,
+  guideGroup: 'GROUP 13',
+  guideTopic: '13.2',
+  order: 1,
+}
+
+# Core Machine Coding Problems: Listing, Cart, Offline Cache, Tasks, Chat & Reusable Components
+
+## Concept
+Almost every Android machine-coding prompt reduces to **one of five core state patterns**—or a focused library component like a rate limiter or LRU cache. Once you recognize whether a prompt tests **query-driven streams** (News, Search, Pagination), **domain state & invariants** (Shopping Cart, Todo/Notes), **Single Source of Truth caching** (Offline-First), or **real-time incremental streams** (Chat, File Downloader), you can select the exact Kotlin state model in under two minutes.
+
+<Callout type="memory" title="Memory Hook: Pattern-to-Problem Cheat Map">
+- **Listing / News / Gallery / Search:** `combine(query, sort)` + `debounce(300)` + `flatMapLatest` + stable Compose `key = { it.id }`.
+- **Shopping Cart / E-Commerce:** Immutable `CartState`, integer minor units (`pricePaise: Long`), coupon validation, checkout idempotency lock.
+- **Offline-First / Tasks / Notes:** Room `Flow<List<T>>` as Single Source of Truth + `@Transaction` upsert + optimistic undo/retry.
+- **Chat / File Downloader:** Incremental `StateFlow` reducer + `clientMessageId` deduplication + reconnect backoff / HTTP `Range`.
+</Callout>
+
+## Why
+Senior Android interviews evaluate **breadth of domain modeling** as much as Compose syntax. Knowing the invariants for each recurring prompt—why floating-point `Double` breaks cart totals, why offset pagination duplicates feed items, why chat needs `clientMessageId` idempotency, and why a rate limiter must use `System.nanoTime()` instead of wall-clock time—separates production-ready engineers from candidates copying tutorial templates.
+
+## How it works
+
+### 1. Core App Archetypes (News, Notes, Todo, E-Commerce, Search, Pagination, Offline, Downloader, Gallery, Chat)
+
+| Problem Archetype | Primary Architectural Challenge | Non-Negotiable Production Invariant |
+| :--- | :--- | :--- |
+| **News App** | Category tabs + pull-to-refresh + paging + bookmarks | Keep bookmarks persisted independently from feed cache TTL |
+| **Notes & Todo App** | Instant local CRUD + filtering + completion toggle | Optimistic UI backed by Room `Flow` + safe undo or rollback |
+| **E-Commerce & Cart** | Variant selection + coupons + totals + checkout lock | Money stored in integer minor units (`Long`); server validates final price |
+| **Search & Pagination** | Rapid keystrokes + infinite scroll triggers | `debounce` + `flatMapLatest` + single-flight `Mutex` for next-page loads |
+| **Offline-First App** | Stale cache display + background network refresh | Room is the Single Source of Truth; network errors emit banner, never wipe cache |
+| **File Downloader** | Progress throttling + pause/resume across restarts | Persist metadata in Room; resume via HTTP `Range` (`WorkManager` for durability) |
+| **Image Gallery** | Smooth 60/120fps grid scroll + memory limits | Stable grid `key`, `contentType`, `inSampleSize` decode, bounded `LruCache` |
+| **Chat App** | Out-of-order sockets + reconnects + optimistic bubbles | Deduplicate by `clientMessageId`; track `SENDING -> SENT -> FAILED` per message |
+
+### 2. Seven Additional Common Exercises (`doc-2.docx` Group 12A)
+Interviewers frequently substitute a standalone 45-minute SDK/utility round for a full UI app. Keep these seven designs sharp:
+
+1. **Token-Bucket Rate Limiter:** Track `tokens: Double` and `lastRefillNanos: Long` guarded by a coroutine `Mutex`. Always use **monotonic `System.nanoTime()`** (never `System.currentTimeMillis()`, which jumps backward on NTP or timezone changes).
+2. **LRU Cache:** Combine a `HashMap` for `O(1)` lookup with a doubly linked list (or synchronized `LinkedHashMap(capacity, 0.75f, true)`) for `O(1)` move-to-front and eviction; size Android bitmap caches by bytes via `LruCache.sizeOf`.
+3. **Deep-Link Handler:** Register deterministic URI route patterns mapped to typed sealed destinations; validate parameters safely (`toLongOrNull()`), store pending deep links across login flows (auth gate redirect-and-resume), and clear single-top back stacks cleanly.
+4. **Analytics Event Queue:** Buffer events in a bounded `Channel` or Room table, flush in batches (e.g., 20 events or every 30s) to preserve cellular radio battery, serialize payloads safely, and schedule `WorkManager` upload when offline.
+5. **Reusable UI Library:** Expose Material theme tokens (`Color`, `Typography`, `Spacing`), stateless slot-based Compose signatures (`leadingIcon`, `content`, `trailingAction`), trailing `modifier: Modifier = Modifier`, semantics (`contentDescription`), and snapshot tests.
+6. **Image Loader:** Orchestrate `Memory LruCache -> Disk Cache -> Deduplicated Fetcher -> Background Decoder (inSampleSize) -> Lifecycle Target`, canceling in-flight requests automatically when a Composable leaves composition.
+7. **Download Manager:** Persist `{downloadId, url, localUri, downloadedBytes, totalBytes, status}` in Room, throttle progress `StateFlow` updates (e.g., every 1% or 250ms) so Compose does not recompose 500 times per second, and support HTTP `Range` resume via `WorkManager`.
+
+## Code example
+Below is a production-safe **Token-Bucket Rate Limiter** (one of the most frequent 45-minute standalone exercises) demonstrating monotonic time, `Mutex` thread safety, and non-blocking `tryAcquire`:
+
+```kotlin
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.math.min
+
+class TokenBucketRateLimiter(
+    private val maxTokens: Double,
+    private val refillPerSecond: Double,
+    private val nanoClock: () -> Long = { System.nanoTime() },
+) {
+    private val mutex = Mutex()
+    private var availableTokens: Double = maxTokens
+    private var lastRefillNanos: Long = nanoClock()
+
+    suspend fun tryAcquire(cost: Double = 1.0): Boolean = mutex.withLock {
+        refill()
+        if (availableTokens >= cost) {
+            availableTokens -= cost
+            true
+        } else {
+            false
+        }
+    }
+
+    private fun refill() {
+        val now = nanoClock()
+        val elapsedSeconds = ((now - lastRefillNanos).coerceAtLeast(0L)) / 1_000_000_000.0
+        if (elapsedSeconds > 0.0) {
+            availableTokens = min(maxTokens, availableTokens + elapsedSeconds * refillPerSecond)
+            lastRefillNanos = now
+        }
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Using `Double` or `Float` for cart pricing and discounts:** IEEE-754 binary floats produce `$0.1 + $0.2 = $0.30000000000000004` bugs and rounding mismatches at checkout. Always compute money in integer minor units (`Long` paise/cents) or `BigDecimal`.
+- **Mistake — Reading `System.currentTimeMillis()` in rate limiters or cache TTLs:** Device clock changes break elapsed time math. Inject a monotonic `() -> Long` clock defaulting to `System.nanoTime()`.
+- **Best practice — Stable keys in every `LazyColumn` / `LazyVerticalGrid`:** Supply `key = { item.id }` and `contentType = { item.viewType }` so pagination inserts, task toggles, or incoming chat messages never misalign item state or drop animations.
+- **Best practice — Separate domain state from transient UI effects:** Keep snackbar/navigation triggers in one-off events or explicit message IDs rather than replaying toast errors on every screen rotation.
+
+## Internals & performance
+- **Compose recomposition under streaming updates (Chat / Downloads):** Emitting raw byte counts on every 8 KB socket read floods `StateFlow` collectors and triggers 120+ recompositions per second. Coalesce progress with `.sample(200)` or emit only when percentage changes.
+- **Room `@Transaction` and `Flow` distinctness:** Wrapping multi-row network sync deletes/inserts in `@Transaction` prevents half-written empty flickers in UI collectors, and applying `.distinctUntilChanged()` avoids redundant list diffs when unrelated Room tables write.
+
+## Interview Q&A
+
+### MC-1. Product listing with search, sorting and pagination
+**What it tests:** `StateFlow`, `Flow` operators (`combine`, `debounce`, `distinctUntilChanged`, `flatMapLatest`), repository abstraction, `LazyColumn` stable item keys, and request cancellation.
+
+**Architecture & trade-offs:** Treat `searchQuery` and `sortOption` as reactive `StateFlow` inputs combined into a query pipeline. Debounce only the text query (`300ms`) while letting sort changes execute immediately so tapping a sort chip feels instant. Guard pagination with an in-flight lock or single active `Job` so scrolling rapidly past the bottom threshold never fires duplicate page requests.
+
+#### Simple Example
+```kotlin
+// Basic ProductListing state and Compose LazyColumn with stable keys
+data class ProductItem(val id: String, val name: String, val pricePaise: Long)
+
+sealed interface ListingUiState {
+    data object Loading : ListingUiState
+    data class Content(val items: List<ProductItem>) : ListingUiState
+    data class Error(val message: String) : ListingUiState
+}
+
+@androidx.compose.runtime.Composable
+fun SimpleProductList(
+    items: List<ProductItem>,
+    onLoadMore: () -> Unit,
+) {
+    androidx.compose.foundation.lazy.LazyColumn {
+        items(items = items, key = { it.id }) { product ->
+            androidx.compose.material3.Text("${product.name} - Rs ${product.pricePaise / 100}")
+        }
+        item(key = "load_more") {
+            androidx.compose.material3.Button(onClick = onLoadMore) {
+                androidx.compose.material3.Text("Load More")
+            }
+        }
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Search (300ms debounce) + instant Sort + flatMapLatest canceling obsolete requests
+enum class ProductSort { RELEVANCE, PRICE_LOW_HIGH, PRICE_HIGH_LOW }
+
+interface CatalogRepository {
+    suspend fun search(query: String, sort: ProductSort, page: Int): List<ProductItem>
+}
+
+@OptIn(kotlinx.coroutines.FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class SearchListingViewModel(private val repo: CatalogRepository) : androidx.lifecycle.ViewModel() {
+    private val queryFlow = kotlinx.coroutines.flow.MutableStateFlow("")
+    private val sortFlow = kotlinx.coroutines.flow.MutableStateFlow(ProductSort.RELEVANCE)
+
+    val uiState: kotlinx.coroutines.flow.StateFlow<ListingUiState> =
+        kotlinx.coroutines.flow.combine(
+            queryFlow.kotlinx.coroutines.flow.debounce(300).kotlinx.coroutines.flow.distinctUntilChanged(),
+            sortFlow,
+        ) { q, s -> q.trim() to s }
+            .kotlinx.coroutines.flow.flatMapLatest { (q, s) ->
+                kotlinx.coroutines.flow.flow {
+                    emit(ListingUiState.Loading)
+                    try {
+                        emit(ListingUiState.Content(repo.search(q, s, page = 1)))
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        emit(ListingUiState.Error(t.message ?: "Search failed"))
+                    }
+                }
+            }
+            .kotlinx.coroutines.flow.stateIn(
+                scope = androidx.lifecycle.viewModelScope,
+                started = kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000),
+                initialValue = ListingUiState.Loading,
+            )
+
+    fun onQueryChanged(text: String) { queryFlow.value = text }
+    fun onSortChanged(sort: ProductSort) { sortFlow.value = sort }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production pagination coordinator prevents duplicate next-page fetches, tracks endReached,
+// and resets pagination cleanly whenever search query or sort epoch changes.
+data class PagedListingState(
+    val query: String = "",
+    val sort: ProductSort = ProductSort.RELEVANCE,
+    val items: List<ProductItem> = emptyList(),
+    val isInitialLoading: Boolean = true,
+    val isAppending: Boolean = false,
+    val endReached: Boolean = false,
+    val appendError: String? = null,
+    val nextPage: Int = 1,
+)
+
+class PagedCatalogController(
+    private val repo: CatalogRepository,
+    private val scope: kotlinx.coroutines.CoroutineScope,
+) {
+    private val _state = kotlinx.coroutines.flow.MutableStateFlow(PagedListingState())
+    val state: kotlinx.coroutines.flow.StateFlow<PagedListingState> = _state
+
+    private val pageMutex = kotlinx.coroutines.sync.Mutex()
+    private var queryGeneration = 0L
+    private var activeJob: kotlinx.coroutines.Job? = null
+
+    fun updateFilter(query: String, sort: ProductSort) {
+        activeJob?.cancel()
+        val epoch = ++queryGeneration
+        _state.value = PagedListingState(query = query, sort = sort, isInitialLoading = true)
+        activeJob = scope.launch { loadNextPageInternal(epoch) }
+    }
+
+    fun loadNextPage() {
+        val current = _state.value
+        if (current.isInitialLoading || current.isAppending || current.endReached) return
+        val epoch = queryGeneration
+        scope.launch { loadNextPageInternal(epoch) }
+    }
+
+    private suspend fun loadNextPageInternal(epoch: Long) = pageMutex.withLock {
+        val snap = _state.value
+        if (epoch != queryGeneration || snap.endReached) return@withLock
+        _state.value = snap.copy(isAppending = !snap.isInitialLoading, appendError = null)
+        try {
+            val fetched = repo.search(snap.query, snap.sort, snap.nextPage)
+            if (epoch != queryGeneration) return@withLock // Drop stale non-cooperative result
+            val merged = (snap.items + fetched).distinctBy { it.id }
+            _state.value = _state.value.copy(
+                items = merged,
+                isInitialLoading = false,
+                isAppending = false,
+                endReached = fetched.isEmpty(),
+                nextPage = snap.nextPage + 1,
+            )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            if (epoch == queryGeneration) {
+                _state.value = _state.value.copy(
+                    isInitialLoading = false,
+                    isAppending = false,
+                    appendError = t.message ?: "Failed to load more",
+                )
+            }
+        }
+    }
+}
+```
+
+---
+
+### MC-2. Shopping cart and checkout
+**What it tests:** Domain modeling, immutable state, business invariants (coupons, quantity bounds), exact integer money calculations, and duplicate-submit protection.
+
+**Architecture & trade-offs:** Store prices in `Long` minor units (`paise`/`cents`) and derive subtotal, discount, tax, and payable total deterministically inside a pure `CartPricingCalculator` rather than duplicating arithmetic in UI composables. Guard checkout submission with an explicit state machine plus a locally generated `idempotencyKey` so double-taps and network timeouts never place duplicate orders.
+
+#### Simple Example
+```kotlin
+// Pure immutable cart item and subtotal math using integer minor units (paise/cents)
+data class CartLine(val productId: String, val name: String, val unitPricePaise: Long, val quantity: Int)
+
+data class SimpleCart(val lines: List<CartLine> = emptyList()) {
+    val subtotalPaise: Long get() = lines.sumOf { it.unitPricePaise * it.quantity }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Coupon + quantity rules inside a pure domain reducer (easy to unit test without Android)
+sealed interface Coupon {
+    data class FlatOff(val discountPaise: Long, val minOrderPaise: Long) : Coupon
+    data class PercentOff(val percent: Int, val maxDiscountPaise: Long) : Coupon
+}
+
+data class CartPricing(
+    val subtotalPaise: Long,
+    val discountPaise: Long,
+    val totalPaise: Long,
+)
+
+class CartCalculator {
+    fun calculate(lines: List<CartLine>, coupon: Coupon?): CartPricing {
+        val subtotal = lines.sumOf { it.unitPricePaise * it.quantity.coerceAtLeast(0) }
+        val discount = when (coupon) {
+            null -> 0L
+            is Coupon.FlatOff -> if (subtotal >= coupon.minOrderPaise) minOf(coupon.discountPaise, subtotal) else 0L
+            is Coupon.PercentOff -> minOf((subtotal * coupon.percent) / 100L, coupon.maxDiscountPaise, subtotal)
+        }
+        return CartPricing(subtotalPaise = subtotal, discountPaise = discount, totalPaise = subtotal - discount)
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Cart + Checkout ViewModel: atomic CAS updates + persisted idempotencyKey + stock error handling
+sealed interface CheckoutStatus {
+    data object Idle : CheckoutStatus
+    data class Submitting(val idempotencyKey: String) : CheckoutStatus
+    data class PendingVerification(val orderId: String, val idempotencyKey: String) : CheckoutStatus
+    data class Confirmed(val orderId: String) : CheckoutStatus
+    data class Failed(val message: String, val retryable: Boolean) : CheckoutStatus
+}
+
+data class CartScreenState(
+    val lines: Map<String, CartLine> = emptyMap(),
+    val appliedCoupon: Coupon? = null,
+    val pricing: CartPricing = CartPricing(0, 0, 0),
+    val checkoutStatus: CheckoutStatus = CheckoutStatus.Idle,
+)
+
+interface CheckoutApi {
+    suspend fun placeOrder(lines: List<CartLine>, idempotencyKey: String): String
+}
+
+class CartViewModel(
+    private val savedStateHandle: androidx.lifecycle.SavedStateHandle,
+    private val calculator: CartCalculator,
+    private val checkoutApi: CheckoutApi,
+) : androidx.lifecycle.ViewModel() {
+
+    private val _state = kotlinx.coroutines.flow.MutableStateFlow(CartScreenState())
+    val state: kotlinx.coroutines.flow.StateFlow<CartScreenState> = _state
+
+    fun updateQuantity(productId: String, newQty: Int) {
+        _state.update { current ->
+            if (current.checkoutStatus is CheckoutStatus.Submitting) return@update current
+            val mutable = current.lines.toMutableMap()
+            if (newQty <= 0) mutable.remove(productId) else mutable[productId]?.let { mutable[productId] = it.copy(quantity = newQty) }
+            // Reset pending idempotency key when cart mutates so modified cart gets fresh checkout intent
+            savedStateHandle.remove<String>("checkout_idem_key")
+            current.copy(lines = mutable, pricing = calculator.calculate(mutable.values.toList(), current.appliedCoupon))
+        }
+    }
+
+    fun submitOrder() {
+        val current = _state.value
+        if (current.lines.isEmpty() || current.checkoutStatus is CheckoutStatus.Submitting) return
+        val key = savedStateHandle.get<String>("checkout_idem_key")
+            ?: java.util.UUID.randomUUID().toString().also { savedStateHandle["checkout_idem_key"] = it }
+
+        _state.update { it.copy(checkoutStatus = CheckoutStatus.Submitting(key)) }
+        androidx.lifecycle.viewModelScope.launch {
+            try {
+                val orderId = checkoutApi.placeOrder(current.lines.values.toList(), key)
+                savedStateHandle.remove<String>("checkout_idem_key")
+                _state.update { it.copy(lines = emptyMap(), checkoutStatus = CheckoutStatus.Confirmed(orderId)) }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (io: java.io.IOException) {
+                _state.update { it.copy(checkoutStatus = CheckoutStatus.PendingVerification("pending", key)) }
+            } catch (t: Throwable) {
+                _state.update { it.copy(checkoutStatus = CheckoutStatus.Failed(t.message ?: "Checkout error", retryable = false)) }
+            }
+        }
+    }
+}
+```
+
+---
+
+### MC-3. API-driven screen with offline caching
+**What it tests:** Retrofit + Room coordination, repository Single Source of Truth (SSOT) design, error mapping, and stale-while-revalidate synchronization.
+
+**Architecture & trade-offs:** Never drive the UI from raw API responses when offline support is required. Point the UI's `StateFlow` strictly at Room's reactive `Flow<List<Entity>>`, and execute network fetches purely to upsert fresh rows into Room inside a `@Transaction`. If the API fails while cached rows exist, surface a non-blocking banner (`isStale = true`) rather than replacing valid offline content with a full-screen error.
+
+#### Simple Example
+```kotlin
+// Basic Cache-then-Network fallback in a repository
+interface NewsDao {
+    fun observeArticles(): kotlinx.coroutines.flow.Flow<List<Article>>
+    suspend fun replaceAll(items: List<Article>)
+}
+
+class SimpleOfflineNewsRepo(
+    private val api: ArticleRepository,
+    private val dao: NewsDao,
+) {
+    fun observeFeed() = dao.observeArticles()
+
+    suspend fun sync(category: String) {
+        val fresh = api.fetchHeadlines(category)
+        dao.replaceAll(fresh)
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Expose both cached data and non-blocking sync status (Loading / OfflineWarning)
+sealed interface SyncBanner {
+    data object Idle : SyncBanner
+    data object Syncing : SyncBanner
+    data class StaleWarning(val message: String) : SyncBanner
+}
+
+data class FeedScreenState(
+    val articles: List<Article> = emptyList(),
+    val banner: SyncBanner = SyncBanner.Idle,
+    val isInitialError: Boolean = false,
+)
+```
+
+#### Complex / Production Example
+```kotlin
+// Production SSOT repository with TTL check, atomic Room swap, and graceful offline preservation
+class OfflineFirstFeedRepository(
+    private val api: ArticleRepository,
+    private val dao: NewsDao,
+    private val lastSyncStore: suspend (String) -> Long?,
+    private val saveSyncTime: suspend (String, Long) -> Unit,
+    private val clockMillis: () -> Long = { System.currentTimeMillis() },
+) {
+    fun observeAndRefresh(category: String, ttlMillis: Long = 5 * 60_000L): kotlinx.coroutines.flow.Flow<FeedScreenState> =
+        kotlinx.coroutines.flow.channelFlow {
+            var currentArticles: List<Article> = emptyList()
+            var banner: SyncBanner = SyncBanner.Idle
+            var fatalError = false
+
+            fun publish() {
+                trySend(FeedScreenState(currentArticles, banner, fatalError && currentArticles.isEmpty()))
+            }
+
+            launch {
+                dao.observeArticles().collect { cached ->
+                    currentArticles = cached
+                    publish()
+                }
+            }
+
+            val lastSynced = lastSyncStore(category) ?: 0L
+            if (clockMillis() - lastSynced >= ttlMillis) {
+                banner = SyncBanner.Syncing
+                publish()
+                try {
+                    val remote = api.fetchHeadlines(category)
+                    dao.replaceAll(remote) // Inside Room @Transaction in real DAO
+                    saveSyncTime(category, clockMillis())
+                    banner = SyncBanner.Idle
+                    fatalError = false
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    banner = SyncBanner.StaleWarning("Offline mode: showing saved articles")
+                    fatalError = true
+                }
+                publish()
+            }
+        }
+}
+```
+
+---
+
+### MC-4. Task manager
+**What it tests:** Full CRUD lifecycle, Room persistence across app restarts, validation, filtering (`All / Active / Completed`), optimistic updates, and unit testability.
+
+**Architecture & trade-offs:** Keep Room writes off the main thread and avoid validating form fields purely inside Compose click listeners. Validate titles in the `ViewModel` or domain validator, emit explicit validation feedback, and apply optimistic UI updates backed by Room (with rollback + error notification if a local write throws).
+
+#### Simple Example
+```kotlin
+// Minimal domain entity, filter enum, and pure validation rule
+enum class TaskFilter { ALL, ACTIVE, COMPLETED }
+
+data class TodoTask(val id: String, val title: String, val completed: Boolean, val updatedAtMillis: Long)
+
+fun validateTaskTitle(raw: String): String? =
+    raw.trim().takeIf { it.isNotEmpty() && it.length <= 120 }
+```
+
+#### Mid-Level Example
+```kotlin
+// Reactive Room + Filter pipeline combining DB Flow with UI filter StateFlow
+interface TodoDao {
+    fun observeAll(): kotlinx.coroutines.flow.Flow<List<TodoTask>>
+    suspend fun upsert(task: TodoTask)
+    suspend fun deleteById(id: String)
+}
+
+class TodoViewModel(private val dao: TodoDao) : androidx.lifecycle.ViewModel() {
+    private val filter = kotlinx.coroutines.flow.MutableStateFlow(TaskFilter.ALL)
+
+    val visibleTasks: kotlinx.coroutines.flow.StateFlow<List<TodoTask>> =
+        kotlinx.coroutines.flow.combine(dao.observeAll(), filter) { tasks, activeFilter ->
+            when (activeFilter) {
+                TaskFilter.ALL -> tasks
+                TaskFilter.ACTIVE -> tasks.filter { !it.completed }
+                TaskFilter.COMPLETED -> tasks.filter { it.completed }
+            }
+        }.kotlinx.coroutines.flow.stateIn(
+            androidx.lifecycle.viewModelScope,
+            kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000),
+            emptyList(),
+        )
+
+    fun setFilter(next: TaskFilter) { filter.value = next }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Task Manager supports optimistic delete with Undo snackbar & SavedStateHandle filter
+sealed interface TaskEffect {
+    data class ShowUndoDelete(val deletedTask: TodoTask) : TaskEffect
+    data class ShowError(val message: String) : TaskEffect
+}
+
+class ProductionTodoViewModel(
+    private val dao: TodoDao,
+    private val savedStateHandle: androidx.lifecycle.SavedStateHandle,
+) : androidx.lifecycle.ViewModel() {
+
+    private val effectsChannel = kotlinx.coroutines.channels.Channel<TaskEffect>(kotlinx.coroutines.channels.Channel.BUFFERED)
+    val effects = effectsChannel.kotlinx.coroutines.flow.receiveAsFlow()
+
+    val selectedFilter: kotlinx.coroutines.flow.StateFlow<TaskFilter> =
+        savedStateHandle.getStateFlow("todo_filter", TaskFilter.ALL)
+
+    fun addTask(rawTitle: String) {
+        val clean = validateTaskTitle(rawTitle)
+        if (clean == null) {
+            effectsChannel.trySend(TaskEffect.ShowError("Task title must be 1–120 characters"))
+            return
+        }
+        androidx.lifecycle.viewModelScope.launch {
+            dao.upsert(
+                TodoTask(
+                    id = java.util.UUID.randomUUID().toString(),
+                    title = clean,
+                    completed = false,
+                    updatedAtMillis = System.currentTimeMillis(),
+                )
+            )
+        }
+    }
+
+    fun deleteWithUndo(task: TodoTask) {
+        androidx.lifecycle.viewModelScope.launch {
+            dao.deleteById(task.id)
+            effectsChannel.trySend(TaskEffect.ShowUndoDelete(task))
+        }
+    }
+
+    fun undoDelete(task: TodoTask) {
+        androidx.lifecycle.viewModelScope.launch { dao.upsert(task) }
+    }
+}
+```
+
+---
+
+### MC-5. Chat or live search screen
+**What it tests:** Streaming APIs (`WebSocket` / SSE via `callbackFlow`), incremental state merging, concurrency, exponential reconnection backoff, and lifecycle-aware collection.
+
+**Architecture & trade-offs:** A chat socket must handle **optimistic sends**, **server echo deduplication** (matching `clientMessageId`), **out-of-order arrivals** (sorting or merging by `serverTimestamp` + tie-breaker ID), and **bounded exponential reconnect with jitter** when connectivity drops—while stopping socket connections cleanly when the screen goes to background (`WhileSubscribed(5_000)` or lifecycle observer).
+
+#### Simple Example
+```kotlin
+// Message status state machine for chat bubbles
+enum class DeliveryStatus { SENDING, SENT, FAILED }
+
+data class ChatMessage(
+    val clientId: String,
+    val serverId: String?,
+    val text: String,
+    val timestampMillis: Long,
+    val status: DeliveryStatus,
+)
+```
+
+#### Mid-Level Example
+```kotlin
+// Deduplicating incoming server messages against optimistic local messages by clientId
+class ChatMessageReducer {
+    fun mergeIncoming(current: List<ChatMessage>, incoming: ChatMessage): List<ChatMessage> {
+        val idx = current.indexOfFirst { it.clientId == incoming.clientId }
+        val updated = if (idx >= 0) {
+            current.toMutableList().apply { this[idx] = incoming.copy(status = DeliveryStatus.SENT) }
+        } else {
+            current + incoming
+        }
+        return updated.sortedBy { it.timestampMillis }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production WebSocket chat stream with callbackFlow, retryWhen exponential backoff + jitter,
+// optimistic send queue, and lifecycle-scoped sharing.
+sealed interface SocketEvent {
+    data object Connected : SocketEvent
+    data class MessageReceived(val message: ChatMessage) : SocketEvent
+    data class Disconnected(val cause: Throwable?) : SocketEvent
+}
+
+interface ChatSocketClient {
+    fun observeEvents(): kotlinx.coroutines.flow.Flow<SocketEvent>
+    suspend fun send(clientId: String, text: String)
+}
+
+class ResilientChatController(
+    private val socketClient: ChatSocketClient,
+    private val reducer: ChatMessageReducer,
+    private val scope: kotlinx.coroutines.CoroutineScope,
+) {
+    private val _messages = kotlinx.coroutines.flow.MutableStateFlow<List<ChatMessage>>(emptyList())
+    val messages: kotlinx.coroutines.flow.StateFlow<List<ChatMessage>> = _messages
+
+    private val _isConnected = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val isConnected: kotlinx.coroutines.flow.StateFlow<Boolean> = _isConnected
+
+    fun startSession(): kotlinx.coroutines.Job = scope.launch {
+        socketClient.observeEvents()
+            .kotlinx.coroutines.flow.retryWhen { cause, attempt ->
+                if (cause is kotlinx.coroutines.CancellationException) return@retryWhen false
+                _isConnected.value = false
+                val capMs = minOf(30_000L, 1_000L shl attempt.toInt().coerceAtMost(5))
+                kotlinx.coroutines.delay(kotlin.random.Random.nextLong(capMs / 2, capMs + 1))
+                true
+            }
+            .collect { event ->
+                when (event) {
+                    SocketEvent.Connected -> _isConnected.value = true
+                    is SocketEvent.MessageReceived -> _messages.update { reducer.mergeIncoming(it, event.message) }
+                    is SocketEvent.Disconnected -> _isConnected.value = false
+                }
+            }
+    }
+
+    fun sendMessage(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val clientId = java.util.UUID.randomUUID().toString()
+        val optimistic = ChatMessage(clientId, null, clean, System.currentTimeMillis(), DeliveryStatus.SENDING)
+        _messages.update { it + optimistic }
+
+        scope.launch {
+            try {
+                socketClient.send(clientId, clean)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _messages.update { list ->
+                    list.map { if (it.clientId == clientId) it.copy(status = DeliveryStatus.FAILED) else it }
+                }
+            }
+        }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"Most machine-coding prompts reduce to four state patterns: query-driven streams (Product Listing / Live Search using `debounce`, `flatMapLatest`, and stable `LazyColumn` keys), invariant-heavy state machines (Shopping Cart using integer minor units and idempotency keys), Single-Source-of-Truth Room pipelines (Offline-First / Task Manager), and incremental streaming reducers (Chat / Download Manager using `clientMessageId` deduplication and jittered reconnect backoff). Picking the right state model immediately lets me deliver clean, bug-free features inside 60 minutes."
+</Callout>
+
+## Quick revision
+- **Product listing (MC-1):** `debounce(300)` only on search input, `flatMapLatest` for cancellation, `Mutex`/epoch lock for pagination, stable `LazyColumn` keys.
+- **Shopping cart (MC-2):** `Long` minor units (`paise`/`cents`) for pricing, pure `CartCalculator`, idempotency key cleared only when cart changes or order confirms.
+- **Offline cache (MC-3) & Tasks (MC-4):** Room `Flow` as SSOT, `@Transaction` sync, stale-data warnings instead of destructive error screens, buffered effects for Undo.
+- **Chat / Live stream (MC-5) & Utilities:** `clientId` deduplication, jittered WebSocket `retryWhen`, monotonic `nanoTime()` for token-bucket rate limiters.
+
+<QuickCheck
+  question={'In a Shopping Cart machine-coding round, why should unit prices and totals be modeled as Long minor units (paise/cents) instead of Double?'}
+  options={[
+    "Long takes less memory than Int in Kotlin",
+    "Binary floating-point types introduce rounding drift (like 0.1 + 0.2 != 0.3), whereas integer minor units guarantee exact arithmetic for subtotal, coupons, and totals",
+    "Compose LazyColumn cannot display Double values",
+    "Retrofit refuses to serialize Double properties"
+  ]}
+  correctIndex={1}
+  explanation={'Floating-point representation cannot represent many decimal fractions exactly, causing cent mismatches during discounts and checkout validation. Integer minor units (or BigDecimal) keep financial math exact.'}
+/>
+
+## References
+- [Paging 3 & LazyPagingItems (`itemKey`) — Android Developers](https://developer.android.com/jetpack/compose/performance/best-practices#lazy-layouts)
+- [Offline-First Architecture — Android Developers](https://developer.android.com/topic/architecture/data-layer/offline-first)
+- [Kotlin Asynchronous Flow & Operators — Kotlin Docs](https://kotlinlang.org/docs/flow.html)

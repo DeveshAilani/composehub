@@ -1,0 +1,340 @@
+export const meta = {
+  slug: 'sd-scalable-checkout-and-mobile-systems',
+  title: 'Scalable Checkout & Payment Module + Additional Mobile System Design Blueprints',
+  module: '14-12-additional-problems',
+  difficulty: 'advanced',
+  estimatedMinutes: 22,
+  tags: ['checkout', 'payment-sdk', 'state-machine', 'media3', 'logging', 'feature-flags', 'notifications', 'Q62'],
+  prerequisites: ['sd-fundamentals-hld-lld', 'networking-payment-idempotency-resilience'],
+  related: [
+    'sd-analytics-sdk-design',
+    'sd-file-downloader-process-death',
+    'sd-networking-library-design',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q62'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 14',
+  guideTopic: '14.12',
+  order: 1,
+}
+
+# Scalable Checkout & Payment Module + Additional Mobile System Design Blueprints
+
+## Concept
+Designing a **scalable checkout and payment module** means isolating payment providers behind clean **adapter interfaces**, driving transactions through an explicit **orchestration state machine (`Pending / Success / Failure / Unknown`)**, enforcing **authoritative server-side price and status verification**, and persisting active transaction recovery state so UPI/3DS app switches or process death never charge twice or strand an order.
+
+Think of the checkout orchestrator like an airline ticketing counter connected to multiple banks: the counter agent (**Checkout Orchestrator**) locks the fare on the airline ledger first (**Server Price Check + Order Creation**), hands off the payment slip to whichever bank terminal the traveler chooses (**Provider Adapter**), and if the phone dies mid-OTP (**External App Switch / Process Death**), the counter never charges a second ticket without first asking the ledger whether the first transaction actually cleared!
+
+<Callout type="memory" title="Memory Hook: Checkout Module & Additional Designs (Q62)">
+- **Never Trust Client Totals:** Cart calculates preview totals locally, but the backend computes final prices, taxes, and promo rules when creating `orderId`.
+- **Provider Adapter Boundary:** Checkout UI and ViewModel depend on a domain `PaymentGatewayAdapter`—never directly on Razorpay, Stripe, PayU, or Juspay SDK types!
+- **Explicit 4-Outcome Model:** Always separate `Pending` and `Unknown` (timeout / killed app) from `Failed`—reconcile with backend before allowing retry.
+- **Stale Callback Guard:** Bind callbacks to the active `(orderId, attemptId)` token so late SDK callbacks from an abandoned attempt never mutate a fresh checkout.
+</Callout>
+
+## Why
+Hardcoding payment SDK callbacks directly inside `CheckoutActivity` or trusting client-computed cart totals breaks as soon as you add a second payment provider, launch UPI app redirects (which frequently trigger background `lmkd` process death on 4 GB phones), or hit `SocketTimeoutException` during gateway capture. Mastering this checkout architecture—alongside compact blueprints for Notification, Logging, Video/Music Streaming, Image Editor, and Feature Flag systems—prepares you for almost any Senior Android LLD/HLD round.
+
+<AndroidGuideDiagram
+  type="checkout-state-machine"
+  caption="Scalable Checkout State Machine: Cart -> Price Check -> Order Creation -> Payment Adapter -> Server Verification."
+/>
+
+## How it works
+
+### 1. Scalable Checkout & Payment Module (`Q62`)
+Divide checkout cleanly into four decoupled layers so UI screens stay thin and new payment providers plug in via `DIP`/`Strategy`:
+1. **Checkout Orchestration Layer (`CheckoutCoordinator` / UseCases):** Drives the canonical flow `Cart -> Server Price Validation -> Order Creation -> Payment Attempt -> Server Verification -> Final Order Status`.
+2. **Payment Provider Adapters (`PaymentGatewayAdapter`):** Wraps third-party SDKs (Razorpay, Stripe, Google Pay, UPI Intent, Juspay) behind one unified `suspend fun launchPayment(session): GatewayCallbackResult` contract—translating vendor error codes into domain outcomes without leaking vendor SDK types into `:feature:checkout`.
+3. **Persisted Transaction Store (Room / DataStore):** Writes `{orderId, attemptId, idempotencyKey, providerId, status}` *before* launching an external UPI app or 3DS WebView so recovery works seamlessly even if Android kills the shopping app while PhonePe/GPay is in the foreground!
+4. **Authoritative Backend Verification:** The client **never** declares an order paid solely from an SDK client callback. It sends/triggers backend verification (webhook + `GET /v1/orders/{orderId}/status`) before clearing the cart and showing confirmation. *(See also [Payment Idempotency & Resilience](/topics/networking-payment-idempotency-resilience) for full `Idempotency-Key` HTTP mechanics.)*
+
+### 2. Payment SDK & Extensible Provider Registry
+When supporting multiple gateways across regions or A/B rollouts:
+- Register each `PaymentProvider` via Hilt **`@IntoMap @StringKey("razorpay")`** (avoiding giant `when (provider)` god-classes!).
+- Isolate vendor-specific ActivityResult launchers inside a lifecycle-aware `PaymentLauncherHost` and enforce **attempt-ID matching** (`if (callback.attemptId != activeAttemptId) return`) to reject stale callbacks.
+
+### 3. Additional Mobile System Design Blueprints (`14.12`)
+Senior rounds often pivot from one core library to rapid HLD/LLD drills on common mobile infrastructure:
+
+- **Notification Library & Push Notification System:**
+  - **Channels & Grouping:** Manage versioned `NotificationChannel`s (`orders`, `promotions`, `silent_sync`), `NotificationCompat.MessagingStyle` / inbox summaries, and badge counters.
+  - **Push Delivery:** Use **FCM data-only messages** when localization, A/B layout, or deduplication against already-seen in-app messages is needed; store recent `notificationId`s in Room/DataStore so duplicate FCM replays don't buzz twice; route clicks through the central deep-link coordinator.
+- **Logging Library:**
+  - **Pipeline:** `Logger.d/w/e` -> synchronous **PII/Secret Redaction** + **Level Gate** (`DEBUG` disabled in release unless remote-toggled) -> lock-free **Ring Buffer** (last `500` breadcrumbs in RAM) + async background **Rotating File Sink** (`2 x 2 MB` log files flushed periodically so crashes preserve recent context without blocking Main).
+- **Video Streaming Application (`Media3`):**
+  - **Pipeline:** **HLS / DASH Adaptive Bitrate (ABR)** manifests + `Media3 ExoPlayer` (`DefaultTrackSelector` choosing resolution by measured bandwidth) + **Widevine DRM (`MediaDrm`)** license fetcher + **`SimpleCache`** disk caching + Picture-in-Picture (`Pip`) lifecycle + pre-buffer indicators.
+- **Music Player Application (`MediaSessionService`):**
+  - **Pipeline:** Background audio playback runs inside Media3 **`MediaSessionService`** (automatic lock-screen/WearOS/Android Auto controls & ongoing notification) + **`AudioManager` Audio Focus** ducking/pausing + **`ACTION_AUDIO_BECOMING_NOISY`** receiver pausing immediately when headphones unplug + offline encrypted track downloads via `DownloadManager` (`14.4`).
+- **Image Editing Library:**
+  - **Pipeline:** Maintain an **immutable Operation Graph (`EditState` command list: `[Crop, Rotate, Exposure, Filter]`)** rather than mutating pixels destructively at every slider drag! Preview edits at screen resolution on GPU (`RenderEffect` / OpenGL ES shaders / Vulkan) with an **Undo/Redo command stack**, and apply the final full-resolution export pipeline once in a `WorkManager` worker.
+- **Feature Flag Library:**
+  - **Pipeline:** Compile **safe hardcoded default values** into the APK, persist fetched flags in atomic DataStore/disk snapshots, evaluate rules cleanly (`userId` consistent murmur-hash bucketing for A/B splits), refresh via **stale-while-revalidate** on app startup without blocking cold launch, and support **atomic snapshot freeze per session** (so critical UI screens never flip layout mid-session unexpectedly!).
+- **Analytics SDK & Download Manager:** Covered in dedicated deep dives in **14.10 (`sd-analytics-sdk-design`)** and **14.4 (`sd-file-downloader-process-death`)**.
+
+## Code example
+Below is the decoupled Checkout Orchestrator + Adapter + Stale-Callback & Process-Death Recovery state machine (`Q62`):
+
+```kotlin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
+
+sealed interface CheckoutOutcome {
+    data object Idle : CheckoutOutcome
+    data class ValidatingCart(val cartId: String) : CheckoutOutcome
+    data class AwaitingGateway(val orderId: String, val attemptId: String, val providerId: String) : CheckoutOutcome
+    data class PendingVerification(val orderId: String, val attemptId: String) : CheckoutOutcome
+    data class VerifiedSuccess(val orderId: String, val receiptId: String) : CheckoutOutcome
+    data class Failed(val reason: String, val canRetry: Boolean) : CheckoutOutcome
+    data class UnknownNeedsStatusCheck(val orderId: String) : CheckoutOutcome
+}
+
+data class ActiveCheckoutRecord(
+    val orderId: String,
+    val attemptId: String,
+    val providerId: String,
+    val idempotencyKey: String,
+    val state: String // "AWAITING_GATEWAY" | "PENDING_VERIFICATION"
+)
+
+sealed interface GatewayCallback {
+    data class Completed(val attemptId: String, val gatewayToken: String) : GatewayCallback
+    data class Cancelled(val attemptId: String) : GatewayCallback
+    data class Failed(val attemptId: String, val message: String) : GatewayCallback
+    data class Ambiguous(val attemptId: String) : GatewayCallback
+}
+
+interface PaymentGatewayAdapter {
+    val providerId: String
+    suspend fun initiate(orderId: String, attemptId: String, gatewaySessionToken: String): GatewayCallback
+}
+
+interface CheckoutApi {
+    suspend fun createVerifiedOrder(cartId: String, idempotencyKey: String): OrderCreationDto
+    suspend fun verifyPaymentStatus(orderId: String): OrderStatusDto
+}
+
+data class OrderCreationDto(val orderId: String, val verifiedAmountPaise: Long, val gatewaySessionToken: String)
+data class OrderStatusDto(val status: String, val receiptId: String?)
+
+interface CheckoutPersistence {
+    suspend fun saveActiveAttempt(record: ActiveCheckoutRecord)
+    suspend fun loadActiveAttempt(): ActiveCheckoutRecord?
+    suspend fun clearActiveAttempt(orderId: String)
+}
+
+class ScalableCheckoutOrchestrator(
+    private val api: CheckoutApi,
+    private val persistence: CheckoutPersistence,
+    private val adapters: Map<String, PaymentGatewayAdapter>
+) {
+    private val _outcome = MutableStateFlow<CheckoutOutcome>(CheckoutOutcome.Idle)
+    val outcome: StateFlow<CheckoutOutcome> = _outcome.asStateFlow()
+
+    private var currentAttemptId: String? = null
+
+    // Call on Checkout Screen launch to recover from external UPI redirect / process death
+    suspend fun recoverIfInterrupted() {
+        val saved = persistence.loadActiveAttempt() ?: return
+        currentAttemptId = saved.attemptId
+        reconcileWithBackend(saved.orderId, saved.attemptId)
+    }
+
+    suspend fun startCheckout(cartId: String, providerId: String) {
+        val adapter = adapters[providerId]
+            ?: run {
+                _outcome.value = CheckoutOutcome.Failed("Unsupported payment method", canRetry = false)
+                return
+            }
+
+        _outcome.value = CheckoutOutcome.ValidatingCart(cartId)
+        val idempotencyKey = UUID.randomUUID().toString()
+        val attemptId = UUID.randomUUID().toString()
+        currentAttemptId = attemptId
+
+        // 1. Server validates prices & promos and creates authoritative order
+        val order = api.createVerifiedOrder(cartId, idempotencyKey)
+
+        // 2. Persist active transaction BEFORE leaving app (e.g., UPI / 3DS redirect)
+        persistence.saveActiveAttempt(
+            ActiveCheckoutRecord(order.orderId, attemptId, providerId, idempotencyKey, "AWAITING_GATEWAY")
+        )
+        _outcome.value = CheckoutOutcome.AwaitingGateway(order.orderId, attemptId, providerId)
+
+        // 3. Invoke provider SDK behind adapter boundary
+        val callback = adapter.initiate(order.orderId, attemptId, order.gatewaySessionToken)
+        handleGatewayCallback(order.orderId, callback)
+    }
+
+    suspend fun handleGatewayCallback(orderId: String, callback: GatewayCallback) {
+        // Guard against stale callbacks belonging to an older/abandoned attempt
+        val callbackAttemptId = when (callback) {
+            is GatewayCallback.Completed -> callback.attemptId
+            is GatewayCallback.Cancelled -> callback.attemptId
+            is GatewayCallback.Failed -> callback.attemptId
+            is GatewayCallback.Ambiguous -> callback.attemptId
+        }
+        if (callbackAttemptId != currentAttemptId) return
+
+        when (callback) {
+            is GatewayCallback.Completed, is GatewayCallback.Ambiguous -> {
+                reconcileWithBackend(orderId, callbackAttemptId)
+            }
+            is GatewayCallback.Cancelled -> {
+                persistence.clearActiveAttempt(orderId)
+                _outcome.value = CheckoutOutcome.Failed("Payment cancelled by user", canRetry = true)
+            }
+            is GatewayCallback.Failed -> {
+                // Verify with backend before finalizing failure if bank status may still settle
+                reconcileWithBackend(orderId, callbackAttemptId)
+            }
+        }
+    }
+
+    private suspend fun reconcileWithBackend(orderId: String, attemptId: String) {
+        _outcome.value = CheckoutOutcome.PendingVerification(orderId, attemptId)
+        runCatching { api.verifyPaymentStatus(orderId) }.fold(
+            onSuccess = { status ->
+                when (status.status) {
+                    "PAID" -> {
+                        persistence.clearActiveAttempt(orderId)
+                        _outcome.value = CheckoutOutcome.VerifiedSuccess(orderId, status.receiptId.orEmpty())
+                    }
+                    "FAILED" -> {
+                        persistence.clearActiveAttempt(orderId)
+                        _outcome.value = CheckoutOutcome.Failed("Payment declined", canRetry = true)
+                    }
+                    else -> _outcome.value = CheckoutOutcome.UnknownNeedsStatusCheck(orderId)
+                }
+            },
+            onFailure = {
+                _outcome.value = CheckoutOutcome.UnknownNeedsStatusCheck(orderId)
+            }
+        )
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Letting the Cart UI pass total price (`amount = 1499`) directly into the payment SDK:** Attackers or stale local promo caches can manipulate prices; the backend must validate cart items and return an authoritative `orderId` + signed gateway token.
+- **Trusting a client payment SDK `onSuccess` callback without backend verification:** Interrupted callbacks or forged responses bypass fraud checks; always query authoritative server verification (powered by signed webhooks) before confirming the order.
+- **Losing state when launching external UPI apps (`PhonePe`/`GPay`):** On low-memory devices, Android frequently kills your app while the UPI app sits in foreground; persist `ActiveCheckoutRecord` before switching apps and reconcile automatically on restart.
+- **Accepting late SDK callbacks without checking `attemptId`:** A slow callback from attempt #1 arriving after the user started attempt #2 corrupts the active transaction UI.
+
+## Internals & performance
+- **PCI-DSS & PII Hygiene:** Never log PANs, CVVs, UPI VPAs, or raw gateway tokens in Crashlytics or local rolling log buffers; scrub structured log maps automatically and collect card details only inside certified payment SDK UI or tokenized iframes.
+- **Adapter Registry Modularity:** Placing each `PaymentGatewayAdapter` implementation in its own dynamic/feature Gradle module (`:payments:razorpay`, `:payments:stripe`) keeps build times fast and trims unused vendor code per flavor.
+
+## Interview Q&A
+
+### Q62. Design a scalable checkout/payment module.
+A scalable mobile checkout module separates **cart presentation**, **checkout orchestration**, **payment provider adapters**, and **authoritative backend verification**:
+
+1. **Flow & Architecture:** `Cart -> Server Price Validation & Order Creation -> Payment Adapter Invocation -> Authoritative Server Verification -> Final Order Status`.
+2. **Provider Adapter Isolation:** Wrap every third-party SDK (Stripe, Razorpay, Google Pay, UPI) behind a domain `PaymentGatewayAdapter` registered via DI multibindings so UI/domain code remains completely provider-agnostic.
+3. **Explicit State Machine (`Pending`, `Success`, `Failure`, `Unknown`):** Never conflate an ambiguous network timeout or external redirect loss with a clean `Failure`.
+4. **Process Death, Redirects & Stale Callback Guards:** Persist `{orderId, attemptId, idempotencyKey}` before launching external UPI apps or 3DS sheets, verify `callback.attemptId == currentAttemptId`, and reconcile with the backend status endpoint on resume before allowing a second payment.
+5. **Observability Without PII:** Emit structured latency/dropoff telemetry per step (`order_created`, `gateway_opened`, `verify_pending`, `paid`) while scrubbing card/VPA secrets.
+
+*E-commerce example:* In a shopping flow like Lenskart, the Cart UI owns item selection only—it never computes authoritative payable totals, binds directly to a payment vendor SDK, or marks an order paid locally.
+
+#### Simple Example
+```kotlin
+// Adapter interface isolating vendor-specific SDKs from Checkout UI
+interface SimpleGateway {
+    suspend fun pay(orderId: String, sessionToken: String): String // Returns verification reference
+}
+
+class StripeGatewayAdapter : SimpleGateway {
+    override suspend fun pay(orderId: String, sessionToken: String): String {
+        // Maps Stripe PaymentSheetResult into domain outcome without leaking Stripe classes
+        return "stripe_ref_$orderId"
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// ViewModel preventing double-submission and preserving active orderId across rotation/process death
+class CheckoutViewModel(
+    private val savedStateHandle: androidx.lifecycle.SavedStateHandle,
+    private val orchestrator: ScalableCheckoutOrchestrator
+) : androidx.lifecycle.ViewModel() {
+
+    val uiState = orchestrator.outcome
+
+    fun restorePendingOrderIfAny() {
+        // On ViewModel init after UPI app switch or process death, reconcile saved intent
+        val pendingOrderId = savedStateHandle.get<String>("active_order_id") ?: return
+        // Trigger backend status verification before enabling Pay again
+    }
+
+    fun onPayClicked(cartId: String, providerId: String) {
+        if (uiState.value is CheckoutOutcome.AwaitingGateway ||
+            uiState.value is CheckoutOutcome.PendingVerification) return
+        // Launch orchestrator.startCheckout(cartId, providerId) in viewModelScope
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production reconciliation & multi-provider router with exponential polling and stale-callback defense
+class ProductionPaymentRouter(
+    private val adapters: Map<String, PaymentGatewayAdapter>,
+    private val api: CheckoutApi,
+    private val persistence: CheckoutPersistence
+) {
+    suspend fun verifyWithBoundedPolling(orderId: String): CheckoutOutcome {
+        val backoffMs = longArrayOf(1_000L, 2_000L, 4_000L)
+        for (waitMs in backoffMs) {
+            val res = runCatching { api.verifyPaymentStatus(orderId) }.getOrNull()
+            when (res?.status) {
+                "PAID" -> {
+                    persistence.clearActiveAttempt(orderId)
+                    return CheckoutOutcome.VerifiedSuccess(orderId, res.receiptId.orEmpty())
+                }
+                "FAILED" -> {
+                    persistence.clearActiveAttempt(orderId)
+                    return CheckoutOutcome.Failed("Transaction declined by bank", canRetry = true)
+                }
+            }
+            kotlinx.coroutines.delay(waitMs)
+        }
+        // Webhook may settle asynchronously; leave order in reconcilable Unknown state
+        return CheckoutOutcome.UnknownNeedsStatusCheck(orderId)
+    }
+
+    fun resolveAdapter(providerId: String): PaymentGatewayAdapter =
+        adapters[providerId] ?: error("Missing adapter registration for $providerId")
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"I divide checkout into an orchestration state machine, pluggable `PaymentGatewayAdapter`s, and a persisted transaction recovery store. Cart items hit the backend first to validate prices and create an authoritative `orderId` with an `idempotencyKey`. Before launching a UPI or 3DS payment SDK, I persist `{orderId, attemptId}` locally so external-app process death triggers automatic backend verification on relaunch, and every callback is checked against `currentAttemptId` to discard stale responses. I model `Pending` and `Unknown` explicitly—never letting the UI mark an order paid without backend confirmation."
+</Callout>
+
+## Quick revision
+- **Checkout Layering:** Cart UI -> Orchestrator State Machine -> `PaymentGatewayAdapter`s -> Authoritative Backend Verification.
+- **Process Death & Stale Callbacks:** Persist active `{orderId, attemptId}` before external UPI/3DS switches and match `attemptId` on callback.
+- **Additional LLD Blueprints:** Keep Notification channels deduplicated, Logging in memory ring buffers + rotating files, Video on `Media3` ABR, Music on `MediaSessionService`, Image Edits as non-destructive command graphs, and Feature Flags as atomic snapshot swaps.
+
+<QuickCheck
+  question={'A user leaves your shopping app to authorize a UPI payment in another app, and Android kills your app process in the background. When the user returns, what should happen?'}
+  options={[
+    "Start a brand-new checkout order immediately so the user can retry quickly",
+    "Show Order Failed because the in-memory callback was lost",
+    "Restore the persisted active orderId/attemptId from local storage and query the backend status endpoint before permitting a retry",
+    "Clear the cart automatically assuming the UPI app succeeded"
+  ]}
+  correctIndex={2}
+  explanation={'Because Android may kill your process during an external UPI or browser redirect, persisting active transaction metadata before launching the gateway lets the app reconcile authoritative server status on recovery and prevent double charges.'}
+/>
+
+## References
+- [Stripe Android Payment Flow & Server Verification](https://stripe.com/docs/payments/accept-a-payment?platform=android)
+- [Media3 `MediaSessionService` Audio Architecture — Android Developers](https://developer.android.com/media/media3/session/background-playback)
+- [Managing Notification Channels — Android Developers](https://developer.android.com/develop/ui/views/notifications/channels)

@@ -1,0 +1,430 @@
+export const meta = {
+  slug: 'sd-image-loading-library-coil',
+  title: 'Designing an Image Loading Library for Android (Coil-Style Pipeline)',
+  module: '14-3-image-loading-library',
+  difficulty: 'advanced',
+  estimatedMinutes: 20,
+  tags: ['image-loader', 'coil', 'lrucache', 'bitmap', 'insamplesize', 'hardware-bitmap', 'lifecycle', 'Q60'],
+  prerequisites: ['sd-fundamentals-hld-lld', 'mem-bitmap-collections-tuning'],
+  related: [
+    'sd-caching-library-design',
+    'sd-networking-library-design',
+    'networking-retrofit-coil',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q60'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 14',
+  guideTopic: '14.3',
+  order: 1,
+}
+
+# Designing an Image Loading Library for Android (Coil-Style Pipeline)
+
+## Concept
+An **Android image-loading library** (like Coil 3 or Glide) takes a lightweight UI request (`url` + target view/composable size), avoids redundant network or decode work, fetches and downsamples bytes off the main thread, caches both encoded bytes and decoded bitmaps safely, and cancels work the moment the UI scrolls off-screen.
+
+Think of it like a restaurant kitchen with a pass-through counter: orders for the same dish at the same table size share one cooking batch (**request deduplication**), ready plates sit under the heat lamp (**L1 Memory `LruCache`**), raw ingredients live in the walk-in pantry (**L2 Disk Cache**), and if a customer walks out (**lifecycle cancellation**), the chef drops the ticket before plating.
+
+<Callout type="memory" title="Memory Hook: Image Loader Architecture (Q60)">
+- **Cache Key Formula:** `key = normalizedUrl + targetWidthPx + targetHeightPx + scale + transformKeys + allowHardware`. Missing `transformKeys` or size corrupts cached outputs!
+- **Two-Tier Cache + Active WeakRefs:** L1 byte-weighted `LruCache` (`15–25%` of heap) + WeakReference map for actively displayed bitmaps + L2 journaled `DiskLruCache` for raw encoded bytes.
+- **Target Size Before Decode:** Resolve `ImageView` / Composable constraints first, then decode with `inSampleSize` or `ImageDecoder` + `Bitmap.Config.HARDWARE` when mutable pixels aren't needed.
+- **Lifecycle & Recycler Cancellation:** Bind requests to `ViewTreeLifecycleOwner` / Compose `RememberObserver` so scrolled-away items cancel `Job`s and HTTP streams immediately.
+</Callout>
+
+## Why
+Unoptimized image loading is the #1 cause of `OutOfMemoryError` crashes and `LazyColumn`/`RecyclerView` scroll jank on Android. A single unscaled `4000x3000` photo takes `48 MB` in native RAM even inside an `80 dp` avatar slot, and fast flinging triggers dozens of duplicate requests unless deduplicated, prioritized, and canceled cleanly.
+
+## How it works
+
+### 1. Requirements Analysis
+Clarify functional and non-functional constraints before sketching classes:
+- **Inputs & Formats:** HTTP/HTTPS URLs, `content://` URIs, `file://`, resources; JPEG, PNG, WebP, GIF/AVIF.
+- **UI Targets:** Legacy `ImageView`, Jetpack Compose `AsyncImage`, and programmatic `Drawable`/`Bitmap` preloading.
+- **Constraints:** Main-thread never blocks, strict memory budget (`maxSizePercent`), lifecycle-safe cancellation, placeholder/error fallback, and custom transformations.
+
+### 2. Image Request Pipeline
+A modern Coil-style pipeline chains modular stages via an interceptor pattern:
+1. **Target & Size Resolution:** Wait until view/layout constraints (`widthPx`, `heightPx`) are known (via `ViewTreeObserver.OnPreDrawListener` or Compose `Constraints`) unless explicitly overridden.
+2. **Request Manager & Deduplication:** Compute the canonical `MemoryCache.Key` and coalesce identical in-flight requests into a single shared `Deferred<ImageResult>`.
+3. **L1 Memory Cache Lookup:** Instant main-thread hit if a matching bitmap exists and is valid.
+4. **L2 Disk Cache Lookup:** On L1 miss, check journaled disk cache on a background I/O thread for encoded bytes (`Okio` / `DiskLruCache`).
+5. **Network Fetcher (`Call.Factory`):** On disk miss, stream bytes from OkHttp/Ktor and tee/write encoded bytes atomically into L2 Disk Cache.
+6. **Decoder & Transformations:** Decode downsampled pixels (`inSampleSize` / `ImageDecoder`) on a bounded CPU decode dispatcher, apply ordered `Transformation`s, insert into L1 Memory Cache, and post to Main thread with optional crossfade.
+
+<AndroidGuideDiagram
+  type="image-loader-pipeline"
+  caption="Image Loader Request Pipeline: Request deduplication -> L1 Memory LruCache -> L2 Disk Cache -> Network + Downsampling."
+/>
+
+### 3. Memory Cache (`LruCache` + Weak Reference Active Cache)
+- **Byte-Weighted `LruCache`:** Never size an image cache by item count (`50 bitmaps` could be `5 MB` or `500 MB`). Override `sizeOf(key, bitmap)` to return **`bitmap.allocationByteCount`**, capped at ~`15–25%` of `ActivityManager.getMemoryClass()`.
+- **Weak Reference Active Cache (Glide/Coil pattern):** When an entry is evicted from `LruCache` while an `ImageView` is still displaying it—or when a bitmap is actively on-screen—keep a `WeakReference<Bitmap>` map. If another card requests the same key before GC collects it, promote it back into L1 without re-decoding from disk.
+- **Memory Pressure Trim:** Hook `ComponentCallbacks2.onTrimMemory(level)` (`TRIM_MEMORY_RUNNING_LOW`, `TRIM_MEMORY_UI_HIDDEN`) to evict half or all of L1 RAM cleanly.
+
+### 4. Disk Cache (Journaled LRU / OkHttp Cache)
+- Store **encoded original bytes** (JPEG/WebP/PNG), not uncompressed raw bitmaps—an image that is `120 KB` on disk expands to `12 MB` uncompressed!
+- Use an **`Okio`-backed journaled `DiskLruCache`** (write to `.tmp` entry, `flush()`, then atomically commit in journal on success; clean orphan `.tmp` files on startup) so process death never leaves half-written corrupt images.
+- Keep cache policy configurable (`ENABLED`, `READ_ONLY`, `WRITE_ONLY`, `DISABLED`).
+
+### 5. LRU Cache Internals
+An `LruCache` combines a **`HashMap<K, Node>`** (`O(1)` lookup) with a **doubly linked list** (or `LinkedHashMap(accessOrder = true)` in Java/Kotlin) protected by a lock:
+- **`get(key)`:** Moves node to head/tail (most recently used) in `O(1)`.
+- **`put(key, bitmap)`:** Adds its `allocationByteCount` to `currentSize`; while `currentSize > maxSize`, pops the least-recently-used tail node until back under budget.
+
+### 6. Bitmap Decoding (`inSampleSize`, `ImageDecoder`, Hardware Bitmaps)
+- **`BitmapFactory` (API < 28 / fallback):** Two-pass decode—set `inJustDecodeBounds = true` to inspect `outWidth`/`outHeight` with zero pixel allocation, calculate power-of-2 `inSampleSize`, then decode with `inJustDecodeBounds = false`.
+- **`ImageDecoder` (API 28+):** Supports `setTargetSize(w, h)` directly in native C++ decoding without manual power-of-2 rounding and decodes animated WebP/GIF via `AnimatedImageDrawable`.
+- **Hardware Bitmaps (`Bitmap.Config.HARDWARE`, API 26+):** Stores pixels directly in GPU-backed **`GraphicBuffer`** memory—avoiding duplicate Java/CPU copies and making frame upload zero-copy. Disable automatically (`.allowHardware(false)`) whenever a software transformation needs `Canvas(bitmap)`, pixel inspection (`Palette`), or legacy shared-element transitions.
+
+### 7. Image Transformations (`Transformation.key` in Cache Key)
+If a screen displays a product photo both as a square card and as a `CircleCrop` + `Blur(radius=12)` avatar, sharing the raw URL as cache key causes visual corruption.
+- Every `Transformation` must provide a deterministic **`cacheKey`** (e.g., `"circle_crop"`, `"rounded_16dp"`).
+- The `ImageRequest` appends all ordered transformation keys plus target pixel dimensions into `MemoryCache.Key` so transformed variants never collide.
+
+### 8. Request Prioritization
+Not all image loads have equal urgency:
+- **Hero / visible viewport items:** `Priority.HIGH`.
+- **Off-screen `RecyclerView` / Stories prefetch:** `Priority.LOW` (or gated behind a bounded `Semaphore`).
+- Priority queues or dispatcher lanes ensure a carousel prefetch never starves the hero product image the user is staring at right now.
+
+### 9. Request Cancellation & Lifecycle Awareness
+- **Views (`ViewTarget`):** Attach a tag (`R.id.image_request_job`) to the `ImageView`. If a recycled `ViewHolder` binds a **new** URL onto the same `ImageView`, immediately cancel the previous `Job`! Also subscribe to `ViewTreeLifecycleOwner` (`onStop`/`onDestroy`) and `View.OnAttachStateChangeListener` (`onViewDetachedFromWindow`).
+- **Jetpack Compose (`RememberObserver`):** `AsyncImage` / `rememberAsyncImagePainter` uses `RememberObserver.onForgotten()` / `onAbandoned()` to cancel the active coroutine `Job` the instant a composable leaves composition—automatically propagating cancellation down to OkHttp `Call.cancel()`.
+
+### 10. Thread Management (Bounded Decode vs Network Dispatchers)
+Separate thread pools by bottleneck type:
+- **Network Fetchers:** Share OkHttp's bounded dispatcher (`maxRequests = 64`, `maxRequestsPerHost = 5`) on `Dispatchers.IO`.
+- **Bitmap Decoding & Transformations:** CPU + memory-intensive! Running 20 parallel 4K bitmap decodes on `Dispatchers.IO` causes huge native memory spikes and GC thrashing. Restrict decode/transform work with **`Dispatchers.Default.limitedParallelism(2)`** (or CPU-core-bound pool) so native memory peaks remain predictable.
+
+## Code example
+Below is a clean, extensible core image-loader design illustrating request keys, byte-weighted `LruCache`, single-flight coalescing, bounded decode parallelism, and lifecycle cancellation:
+
+```kotlin
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import android.widget.ImageView
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.InputStream
+
+interface BitmapTransformation {
+    val cacheKey: String
+    fun transform(input: Bitmap): Bitmap
+}
+
+data class ImageCacheKey(
+    val url: String,
+    val widthPx: Int,
+    val heightPx: Int,
+    val transformKeys: List<String>
+)
+
+class ByteWeightedMemoryCache(maxBytes: Int) {
+    private val lru = object : LruCache<ImageCacheKey, Bitmap>(maxBytes) {
+        override fun sizeOf(key: ImageCacheKey, value: Bitmap): Int = value.allocationByteCount
+    }
+
+    fun get(key: ImageCacheKey): Bitmap? = lru.get(key)
+    fun put(key: ImageCacheKey, bitmap: Bitmap) {
+        if (bitmap.allocationByteCount <= lru.maxSize()) {
+            lru.put(key, bitmap)
+        }
+    }
+    fun trimToHalf() = lru.trimToSize(lru.maxSize() / 2)
+}
+
+class MiniImageLoader(
+    private val memoryCache: ByteWeightedMemoryCache,
+    private val fetchStream: suspend (String) -> InputStream,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val decodeDispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(2)
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mutex = Mutex()
+    private val inFlight = mutableMapOf<ImageCacheKey, Deferred<Bitmap>>()
+
+    fun loadInto(
+        imageView: ImageView,
+        url: String,
+        widthPx: Int,
+        heightPx: Int,
+        transformations: List<BitmapTransformation> = emptyList()
+    ): Job {
+        // Cancel previous request attached to this recycled ImageView
+        (imageView.getTag(TAG_JOB_KEY) as? Job)?.cancel()
+
+        val key = ImageCacheKey(url, widthPx, heightPx, transformations.map { it.cacheKey })
+        memoryCache.get(key)?.let { cached ->
+            imageView.setImageBitmap(cached)
+            return Job().apply { complete() }
+        }
+
+        val job = scope.launch {
+            val bitmap = loadBitmap(key, transformations)
+            imageView.setImageBitmap(bitmap)
+        }
+        imageView.setTag(TAG_JOB_KEY, job)
+
+        // Cancel on lifecycle stop/destroy automatically
+        imageView.findViewTreeLifecycleOwner()?.lifecycle?.addObserver(
+            object : DefaultLifecycleObserver {
+                override fun onDestroy(owner: LifecycleOwner) {
+                    job.cancel()
+                    owner.lifecycle.removeObserver(this)
+                }
+            }
+        )
+        return job
+    }
+
+    private suspend fun loadBitmap(
+        key: ImageCacheKey,
+        transformations: List<BitmapTransformation>
+    ): Bitmap {
+        val deferred = mutex.withLock {
+            inFlight[key] ?: scope.async {
+                val rawBytes = withContext(ioDispatcher) { fetchStream(key.url).use { it.readBytes() } }
+                val decoded = withContext(decodeDispatcher) {
+                    var bmp = decodeSampled(rawBytes, key.widthPx, key.heightPx)
+                    for (t in transformations) bmp = t.transform(bmp)
+                    bmp
+                }
+                memoryCache.put(key, decoded)
+                decoded
+            }.also { inFlight[key] = it }
+        }
+        return try {
+            deferred.await()
+        } finally {
+            mutex.withLock { if (inFlight[key] === deferred) inFlight.remove(key) }
+        }
+    }
+
+    private fun decodeSampled(bytes: ByteArray, reqW: Int, reqH: Int): Bitmap {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        var sample = 1
+        while (opts.outHeight / (sample * 2) >= reqH && opts.outWidth / (sample * 2) >= reqW) {
+            sample *= 2
+        }
+        opts.inJustDecodeBounds = false
+        opts.inSampleSize = sample
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    companion object {
+        private const val TAG_JOB_KEY = 0x7F0A1001
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Using raw URL as the memory cache key:** Breaks whenever different screens show the same URL at different sizes or with circular/blur transforms; always hash URL + target pixel size + transform keys + config.
+- **Unbounded decode threads:** Decoding 15 images concurrently triggers native RAM spikes and OOMs even on 6 GB devices; bound decode workers separately from network I/O.
+- **Applying `Canvas` transformations directly onto `Bitmap.Config.HARDWARE`:** Hardware bitmaps are immutable GPU textures and throw `IllegalStateException` on software pixel access; pass `.allowHardware(false)` when software transforms or `Palette` reads are configured.
+- **Skipping `in-flight` request cancellation on `ViewHolder` reuse:** Causes stale images to flash into the wrong list item ("image flickering" bug) when fast scrolling completes an old network call after recycling.
+
+## Internals & performance
+- **Memory Accounting:** On Android 8.0+ (API 26+), bitmap pixel buffers live in **native memory** (`GraphicBuffer` or native heap), not the ART Java heap—meaning Java heap profilers miss bitmap bloat unless you inspect native/graphics PSS in Android Studio Memory Profiler or `dumpsys meminfo`.
+- **Active WeakRef vs `LruCache` Eviction:** Keeping a weak reference map for images currently bound to views ensures an eviction under pressure never forces duplicate disk decodes while the image is still visible, and naturally drops once detached and GC'd.
+- **HTTP/2 Multiplexing + Okio Zero-Copy:** Sharing a single OkHttp client lets image loads reuse TLS sockets and avoids extra TCP handshakes during rapid feed scrolling.
+
+## Interview Q&A
+
+### Q60. Design an image-loading library for Android.
+To design a production-grade image loader (like Coil 3 or Glide), start by clarifying **requirements** (image sources, formats including animated WebP/GIF, target size constraints, transformations, offline disk caching, memory caps, and Compose/View lifecycle integration).
+
+Organize the architecture into a clean **modular interceptor pipeline**:
+1. **UI API & Target Adapter:** Accepts requests for `ImageView`, Compose `AsyncImage`, or background preloads, resolving target pixel bounds before decoding.
+2. **Request Manager (Deduplication & Lifecycle Cancellation):** Generates a composite cache key (`url + targetSize + transformKeys + bitmapConfig`), deduplicates equivalent in-flight `Deferred` loads, and cancels obsolete jobs via `RememberObserver` or `ViewTreeLifecycleOwner` / view tags when recycled.
+3. **Two-Tier Cache + Active Weak Cache:** L1 byte-weighted `LruCache` (`15–25%` memory budget, trimmed on `onTrimMemory`) backed by a `WeakReference` active map, plus L2 journaled `DiskLruCache` caching compressed original bytes atomically via `.tmp` rename.
+4. **Dispatcher Isolation & Decoding Engine:** Separates network I/O (`OkHttp` `Call.Factory`) from a **bounded decode dispatcher** (`limitedParallelism`) running two-pass `inSampleSize` / `ImageDecoder` + `Bitmap.Config.HARDWARE` (unless CPU transforms require mutable software bitmaps).
+
+*Trade-off note:* In a real product, I would adopt **Coil 3** (Kotlin Multiplatform, coroutine-native, Ktor/OkHttp pluggable) rather than maintaining a custom decoder stack unless specialized codecs or strict zero-dependency SDK constraints dictate otherwise.
+
+#### Simple Example
+```kotlin
+// Minimal cache-first loader with inSampleSize downsampling
+class SimpleImageFetcher(private val cache: LruCache<String, Bitmap>) {
+    suspend fun fetch(url: String, reqW: Int, reqH: Int, download: suspend (String) -> ByteArray): Bitmap {
+        val key = "$url:${reqW}x$reqH"
+        cache.get(key)?.let { return it }
+
+        val bytes = withContext(Dispatchers.IO) { download(url) }
+        return withContext(Dispatchers.Default) {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            var sample = 1
+            while (opts.outWidth / (sample * 2) >= reqW && opts.outHeight / (sample * 2) >= reqH) sample *= 2
+            opts.inJustDecodeBounds = false
+            opts.inSampleSize = sample
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts).also { cache.put(key, it) }
+        }
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Compose integration: lifecycle-safe request lifecycle via DisposableEffect / RememberObserver + key-aware caching
+@Composable
+fun ProductAsyncImage(
+    url: String,
+    loader: MiniImageLoader,
+    contentDescription: String?,
+    modifier: Modifier = Modifier
+) {
+    var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
+    val density = LocalDensity.current
+    val targetPx = with(density) { 120.dp.roundToPx() }
+
+    DisposableEffect(url, targetPx) {
+        val job = loader.loadIntoAsync(url, targetPx, targetPx) { decoded -> bitmap = decoded }
+        onDispose { job.cancel() } // Immediately cancels decode & HTTP call when scrolled off LazyColumn
+    }
+
+    bitmap?.let {
+        Image(bitmap = it.asImageBitmap(), contentDescription = contentDescription, modifier = modifier)
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production pipeline: single-flight coalescing + disk journal fallback + hardware config guard + trim listener
+class ProductionImageEngine(
+    private val l1Cache: LruCache<ImageCacheKey, Bitmap>,
+    private val activeWeakRefs: MutableMap<ImageCacheKey, java.lang.ref.WeakReference<Bitmap>>,
+    private val diskCache: DiskByteCache,
+    private val okHttpClient: okhttp3.Call.Factory
+) : android.content.ComponentCallbacks2 {
+
+    private val decodeDispatcher = Dispatchers.Default.limitedParallelism(2)
+    private val coalescerMutex = Mutex()
+    private val inFlight = mutableMapOf<ImageCacheKey, Deferred<Bitmap>>()
+
+    suspend fun execute(
+        url: String,
+        widthPx: Int,
+        heightPx: Int,
+        allowHardware: Boolean,
+        transforms: List<BitmapTransformation>
+    ): Bitmap = coroutineScope {
+        val useHardware = allowHardware && transforms.isEmpty() // Guard: CPU transforms cannot edit HARDWARE bitmaps
+        val key = ImageCacheKey(url, widthPx, heightPx, transforms.map { it.cacheKey } + "hw=$useHardware")
+
+        // 1. Check L1 LRU -> fallback to Active WeakRef cache
+        l1Cache.get(key)?.let { return@coroutineScope it }
+        activeWeakRefs[key]?.get()?.let { active ->
+            l1Cache.put(key, active)
+            return@coroutineScope active
+        }
+
+        // 2. Coalesce duplicate concurrent fetches for the same ImageCacheKey
+        val deferred = coalescerMutex.withLock {
+            inFlight[key] ?: async {
+                val bytes = diskCache.readOrFetch(url) {
+                    val req = okhttp3.Request.Builder().url(url).build()
+                    withContext(Dispatchers.IO) {
+                        okHttpClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                            resp.body.bytes()
+                        }
+                    }
+                }
+                withContext(decodeDispatcher) {
+                    decodeAndTransform(bytes, widthPx, heightPx, useHardware, transforms)
+                }.also { bmp ->
+                    l1Cache.put(key, bmp)
+                    activeWeakRefs[key] = java.lang.ref.WeakReference(bmp)
+                }
+            }.also { inFlight[key] = it }
+        }
+
+        try {
+            deferred.await()
+        } finally {
+            coalescerMutex.withLock { if (inFlight[key] === deferred) inFlight.remove(key) }
+        }
+    }
+
+    private fun decodeAndTransform(
+        bytes: ByteArray,
+        w: Int,
+        h: Int,
+        useHardware: Boolean,
+        transforms: List<BitmapTransformation>
+    ): Bitmap {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        var sample = 1
+        while (opts.outWidth / (sample * 2) >= w && opts.outHeight / (sample * 2) >= h) sample *= 2
+        opts.inJustDecodeBounds = false
+        opts.inSampleSize = sample
+        if (useHardware && android.os.Build.VERSION.SDK_INT >= 26) {
+            opts.inPreferredConfig = Bitmap.Config.HARDWARE
+        }
+        var current = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        for (t in transforms) current = t.transform(current)
+        return current
+    }
+
+    override fun onTrimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            l1Cache.evictAll()
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            l1Cache.trimToSize(l1Cache.maxSize() / 2)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) = Unit
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() = l1Cache.evictAll()
+}
+
+interface DiskByteCache {
+    suspend fun readOrFetch(url: String, networkFetch: suspend () -> ByteArray): ByteArray
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"I design an Android image loader as an interceptor pipeline: UI target bounds resolve first, a Request Manager builds a cache key combining URL, pixel dimensions, transforms, and hardware config, and deduplicates matching in-flight requests. Lookups check a byte-weighted L1 `LruCache` plus an active `WeakReference` map, fall back to a journaled L2 `DiskLruCache` of encoded bytes, and fetch via OkHttp into a bounded decode dispatcher using `inSampleSize` or `ImageDecoder` and `HARDWARE` bitmaps when safe. Every request binds to `RememberObserver` or `ViewTreeLifecycleOwner` so recycled views cancel immediately."
+</Callout>
+
+## Quick revision
+- **Cache key completeness:** Always include normalized URL, pixel bounds, scale, transform keys, and `allowHardware` flag.
+- **L1 & L2 split:** Store decoded bitmaps in byte-weighted RAM `LruCache` (`allocationByteCount`) + active weak refs; store compressed bytes in atomic disk cache.
+- **Bounded decode pool:** Isolate CPU/memory-heavy bitmap decoding (`limitedParallelism`) from network I/O (`OkHttp`).
+- **Cancellation:** Cancel obsolete jobs on ViewHolder rebind, lifecycle teardown, or Compose `RememberObserver.onForgotten()`.
+
+<QuickCheck
+  question={'Why must a BitmapTransformation cacheKey be included inside the MemoryCache key of an image loader?'}
+  options={[
+    "Because BitmapFactory cannot decode PNGs without a transformation key",
+    "Because two views loading the same URL with different transforms (e.g., original vs circle crop) would otherwise overwrite or return the wrong variant",
+    "Because OkHttp rejects requests without a transform header",
+    "Because LruCache only accepts String keys"
+  ]}
+  correctIndex={1}
+  explanation={'A cache key must capture every input affecting the final pixels. Without transform keys and target size, a full-bleed banner and a circular thumbnail sharing one URL would collide in memory cache.'}
+/>
+
+## References
+- [Coil 3 Architecture & Image Pipeline](https://coil-kt.github.io/coil/)
+- [Load Large Bitmaps Efficiently — Android Developers](https://developer.android.com/topic/performance/graphics/load-bitmap)
+- [Managing Bitmap Memory — Android Developers](https://developer.android.com/topic/performance/graphics/manage-memory)

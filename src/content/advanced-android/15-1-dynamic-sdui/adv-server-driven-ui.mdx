@@ -1,0 +1,362 @@
+export const meta = {
+  slug: 'adv-server-driven-ui',
+  title: 'Server-Driven UI (SDUI): Versioned Schemas, Component Registry & Safe Fallbacks',
+  module: '15-1-dynamic-sdui',
+  difficulty: 'advanced',
+  estimatedMinutes: 20,
+  tags: ['sdui', 'server-driven-ui', 'compose', 'kotlinx-serialization', 'versioning', 'navigation', 'q63'],
+  prerequisites: ['compose-basics', 'navigation', 'offline-first-ssot-sync-caching'],
+  related: ['adv-realtime-systems-sync-scaling', 'adv-native-kmp-flutter-react-native'],
+  isImportant: true,
+  interviewQuestions: ['Q63'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 15',
+  guideTopic: '15.1',
+  order: 1,
+}
+
+# Server-Driven UI (SDUI): Versioned Schemas, Component Registry & Safe Fallbacks
+
+## Concept
+Traditional Android screens hardcode their layout order at compile time: moving a promotional banner above a product grid requires a code edit, QA cycle, and a 7-day Play Store rollout. **Server-Driven UI (SDUI)** turns your app into a safe **UI interpreter**: the backend sends a versioned JSON tree describing which registered components to show, in what order, and which actions they trigger, while the Android client renders native Jetpack Compose widgets from a strict **Component Registry**. Think of it like a stage director reading from an approved cue sheet—the server reorders scenes anytime, but only using props and actors the client already knows how to perform safely.
+
+<Callout type="memory" title="Memory Hook: SDUI Production Pillars">
+- **Declarative, never executable:** SDUI describes data and component IDs (`"promo_banner"`), never arbitrary server-pushed code, scripts, or bytecode.
+- **Registry + Fallback:** Every unknown `type` maps via a `defaultDeserializer` to an `UnknownNode` that renders `Empty` (0dp) and emits telemetry instead of crashing.
+- **Forward-compatible contracts:** Negotiate `schemaVersion` and `minAppVersion`, ignore unknown JSON keys, and supply safe defaults for missing optional fields.
+- **Zero trust on money & rules:** Keep layout configuration separate from **server-authoritative** pricing, eligibility, and checkout validation.
+</Callout>
+
+## Why
+Consumer apps (e-commerce homepages, fintech onboarding, food delivery feeds, checkout upsells) need rapid A/B experimentation, regional holiday layouts, and instant kill-switches for broken promotions without waiting for users on older APKs to update. On a multi-million-DAU app, shipping an unversioned JSON payload breaks older clients with deserialization exceptions, while hardcoding every variant bloats the APK. A disciplined SDUI architecture unlocks instant layout agility while preserving native 60/120fps Compose scrolling, offline cold-start speed, and strict security boundaries.
+
+## How it works
+
+### 1. Dynamic UI Fundamentals & SDUI Architecture
+Instead of shipping raw HTML/WebViews or downloading executable scripts (which violate Play Store policies and introduce security holes), SDUI splits responsibilities cleanly across four layers:
+
+```text
+Backend BFF (Schema + Business Rules)
+   │  Returns JSON ScreenResponse (schemaVersion, ttlSeconds, rootNode, analytics)
+   ▼
+Network + Cache Layer (OkHttp ETag + Room/DataStore Last-Known-Good Snapshot)
+   │  Validates schemaVersion; falls back to cached or bundled asset on failure
+   ▼
+Polymorphic Parser (kotlinx.serialization + defaultDeserializer -> UnknownNode)
+   │  Produces immutable Kotlin UI tree with safe defaults for missing optional fields
+   ▼
+Compose Component Registry (Map<KClass, NodeRenderer> + ActionDispatcher Allowlist)
+   └─ Renders native Composables with stable keys; skips UnknownNode gracefully
+```
+
+### 2. JSON-Based UI (`kotlinx.serialization` & Polymorphic Discriminators)
+A dynamic layout tree relies on **polymorphic JSON** where a single array (`children`) holds heterogeneous widgets identified by a discriminator key such as `"type"`.
+- Annotate the base contract with `@JsonClassDiscriminator("type")` (or configure `classDiscriminator = "type"` in `Json { ... }`).
+- Give every node a stable `id` (used for Compose `LazyColumn` item keys and analytics), optional `analyticsToken`, and typed `data` properties.
+- **Crucial `kotlinx.serialization` trap:** A closed `sealed interface` uses `SealedClassSerializer`, which rejects unknown subtypes even if you register a fallback in `SerializersModule` in older setups unless handled carefully. Defining an open `interface SduiNode` registered in `SerializersModule { polymorphic(SduiNode::class) { ... defaultDeserializer { UnknownNode.serializer() } } }`—or writing a custom `JsonContentPolymorphicSerializer`—guarantees unknown server types map cleanly to `UnknownNode`.
+
+### 3. Dynamic Component Rendering & Component Registry
+Rather than writing a giant `when (node)` block inside a single screen file, register each node renderer inside a **Component Registry** (`Map<KClass<out SduiNode>, ComponentRenderer<*>>` injected via Hilt `@IntoMap`).
+- Feature modules contribute their own `@Composable` renderers without creating circular dependencies.
+- Look up `registry[node::class]`: if present, render the native Composable; if missing (or `node is UnknownNode`), render nothing (`Spacer(Modifier)` / zero-height slot) and log a non-fatal warning.
+- Inside scrollable feeds, feed top-level sections into `LazyColumn` with `items(nodes, key = { it.id }, contentType = { it.typeKey })` so Compose reuses compositions efficiently across identical widget types.
+
+### 4. UI Configuration & Separating Layout from Business Rules
+A screen payload carries two distinct kinds of data:
+1. **UI Configuration:** Spacing tokens (`"spacing": "compact"`), theme overrides (`"surface": "promo_accent"`), section ordering, copy text, and image URLs.
+2. **Authoritative Business State:** Final item price, coupon eligibility, credit limits, and KYC verification status.
+
+Never trust client-side UI metadata for authorization or pricing. Even if the server renders a `"promo_banner"` button claiming "Apply 50% VIP Discount", clicking that button invokes an authenticated checkout/cart endpoint where the backend recalculates totals and eligibility independently.
+
+### 5. Versioning (`schemaVersion`, `minAppVersion`) & Backward Compatibility
+Every SDUI client sends capability headers on fetch, such as `X-App-Version: 5.14.0`, `X-Sdui-Schema-Version: 3`, and optionally `X-Supported-Components` (or the backend maps `minAppVersion` internally from a version capability matrix):
+- **Additive changes (non-breaking):** Backend adds a new optional field (e.g., `"badgeText": "NEW"`) or a brand-new component type (`"type": "video_hero"`). Older clients decode payloads using `Json { ignoreUnknownKeys = true; coerceInputValues = true }`, populate safe defaults (`badgeText: String? = null`), and skip `"video_hero"` via `UnknownNode`.
+- **Breaking changes (major bump):** If a required structural contract changes, the backend checks `X-Sdui-Schema-Version` and continues serving the `v2` layout shape to older apps while serving `v3` to upgraded clients.
+- **Hard floor (`minAppVersion`):** If a screen requires a mandatory capability older builds lack (e.g., a new compliance flow), the response includes `minAppVersion`; clients below that floor render a native fallback banner or gentle force-update prompt instead of a broken half-empty screen.
+
+### 6. Error Handling & Partial Degradation
+Network payloads fail in three places—transport, JSON parsing, and runtime rendering:
+- **Per-node isolation:** If one child node inside a 10-card carousel contains malformed optional fields or an unrecognized enum, decode that node to `UnknownNode` (using `Json { coerceInputValues = true }` or a defensive `JsonElement` wrapper per item) so the remaining 9 cards still render!
+- **Telemetry & kill-switch metrics:** Track `sdui_unknown_component_count` and `sdui_schema_parse_failure` tagged with `screenId`, `componentType`, and `appVersion`. High failure rates trigger an instant backend rollback of the offending config.
+
+### 7. Caching UI Configuration (Last-Known-Good Snapshot)
+Waiting for an SDUI JSON fetch on cold start causes a blank shimmer every launch:
+1. **Bundled seed JSON (`assets/sdui/home_default.json`):** Ships inside the APK so first-time offline launches still show a usable home skeleton.
+2. **Persistent LKG Cache (Room / Proto DataStore):** Persist the latest **validated** JSON response along with `etag`, `fetchedAtMillis`, and `ttlSeconds` (stale-while-revalidate).
+3. **Cache invalidation on app upgrade:** Key or purge cached SDUI payloads on `versionCode` change (or let a schema version mismatch discard stale cache) so newly added native components aren't hidden by old cached `v1` schemas.
+
+### 8. Server-Driven Navigation & Action Descriptors
+SDUI buttons shouldn't contain raw Android `Intent` class names or unvalidated deep links. Instead, attach **declarative Action Descriptors**:
+- Examples: `{"action": "navigate", "route": "product_detail", "params": {"sku": "LK-902"}}`, `{"action": "open_web", "url": "https://..."}`, `{"action": "refresh_screen"}`.
+- The client passes every `SduiAction` through a central `ActionDispatcher` that checks an **allowlist** of supported routes and trusted HTTPS domains, mapping `"product_detail"` to your type-safe Compose Navigation destination (`ProductDetailRoute(sku)`). Unrecognized actions become no-ops with analytics tracking rather than throwing `IllegalArgumentException` inside `NavController`.
+
+## Code example
+```kotlin
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonClassDiscriminator
+import kotlinx.serialization.modules.SerializersModule
+import kotlinx.serialization.modules.polymorphic
+import kotlinx.serialization.modules.subclass
+
+@Serializable
+data class SduiScreenPayload(
+    val schemaVersion: Int,
+    val screenId: String,
+    val ttlSeconds: Long = 300,
+    val sections: List<SduiNode>
+)
+
+@OptIn(ExperimentalSerializationApi::class)
+@JsonClassDiscriminator("type")
+interface SduiNode {
+    val id: String
+}
+
+@Serializable
+@SerialName("promo_banner")
+data class PromoBannerNode(
+    override val id: String,
+    val title: String,
+    val subtitle: String? = null, // Safe optional default
+    val action: SduiAction? = null
+) : SduiNode
+
+@Serializable
+@SerialName("product_row")
+data class ProductRowNode(
+    override val id: String,
+    val sku: String,
+    val displayTitle: String,
+    val displayPriceLabel: String // Display only; checkout recalculates server-side
+) : SduiNode
+
+@Serializable
+data class UnknownNode(
+    override val id: String = "unknown"
+) : SduiNode
+
+@OptIn(ExperimentalSerializationApi::class)
+@JsonClassDiscriminator("kind")
+interface SduiAction
+
+@Serializable
+@SerialName("navigate")
+data class NavigateAction(
+    val destination: String,
+    val argId: String? = null
+) : SduiAction
+
+@Serializable
+data object UnknownAction : SduiAction
+
+@OptIn(ExperimentalSerializationApi::class)
+val sduiJson = Json {
+    ignoreUnknownKeys = true
+    coerceInputValues = true
+    serializersModule = SerializersModule {
+        polymorphic(SduiNode::class) {
+            subclass(PromoBannerNode::class)
+            subclass(ProductRowNode::class)
+            defaultDeserializer { UnknownNode.serializer() }
+        }
+        polymorphic(SduiAction::class) {
+            subclass(NavigateAction::class)
+            defaultDeserializer { UnknownAction.serializer() }
+        }
+    }
+}
+
+typealias NodeRenderer<T> = @Composable (node: T, onAction: (SduiAction) -> Unit) -> Unit
+
+class SduiRegistry(
+    private val renderers: Map<Class<out SduiNode>, NodeRenderer<SduiNode>>
+) {
+    @Composable
+    fun Render(node: SduiNode, onAction: (SduiAction) -> Unit) {
+        if (node is UnknownNode) return // Graceful 0dp fallback
+        val renderer = renderers[node::class.java] ?: return
+        renderer(node, onAction)
+    }
+}
+
+@Composable
+fun SduiScreen(
+    sections: List<SduiNode>,
+    registry: SduiRegistry,
+    onAction: (SduiAction) -> Unit
+) {
+    LazyColumn(modifier = Modifier.fillMaxWidth()) {
+        items(
+            items = sections,
+            key = { it.id },
+            contentType = { it::class }
+        ) { node ->
+            registry.Render(node = node, onAction = onAction)
+        }
+    }
+}
+
+@Composable
+fun PromoBannerView(node: PromoBannerNode, onAction: (SduiAction) -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(text = node.title, style = MaterialTheme.typography.titleMedium)
+            node.subtitle?.let { Text(text = it, style = MaterialTheme.typography.bodyMedium) }
+            node.action?.let { action ->
+                Button(onClick = { onAction(action) }, modifier = Modifier.padding(top = 8.dp)) {
+                    Text("Explore")
+                }
+            }
+        }
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Using `sealed interface` without checking fallback serialization behavior:** In `kotlinx.serialization`, closed `sealed` hierarchies rely on `SealedClassSerializer`, which throws `SerializationException` on unrecognized discriminator values instead of hitting `polymorphic` `defaultDeserializer` cleanly. Use an open `interface` + `SerializersModule` (or `JsonContentPolymorphicSerializer`) for SDUI nodes.
+- **Allowing one bad widget JSON to fail the whole screen:** Parse or validate dynamic section lists defensively (or wrap item deserialization in a custom `ListSerializer` that maps corrupt elements to `UnknownNode`) so a single typo in a seasonal promo card doesn't break checkout or home discovery.
+- **Evaluating arbitrary expressions or pushing code from the server:** Never parse JS scripts, dynamic Dalvik bytecode, or unvalidated `Intent` URIs from JSON—this creates XSS/RCE attack surfaces and violates Google Play policies. Keep components strictly declarative and actions strictly allowlisted.
+- **Letting client SDUI payload dictate prices or permissions:** A tampered proxy response could alter `"priceLabel": "$1"`. Always verify prices, discounts, and eligibility on the backend when executing the checkout/mutation API.
+- **Forgetting `key` and `contentType` in Compose `LazyColumn`:** Dynamic lists reorder frequently across A/B tests; missing `key = { it.id }` triggers full item recomposition and broken scroll positions.
+
+## Internals & performance
+- **Pre-parsing off the Main Thread:** Deserializing deep recursive JSON trees and computing design-token mappings on `Dispatchers.Default` prevents frame drops during cold start or pull-to-refresh.
+- **Compose Stability & Composition Reuse:** Marking SDUI node models `@Immutable` (with `kotlinx.collections.immutable.ImmutableList` for nested children) lets the Compose compiler skip unchanged subtrees when only one banner updates via WebSocket or refresh, while `contentType = { it::class }` reuses slot tables across sibling cards of the same component type.
+- **Payload Size & HTTP Compression:** Large nested SDUI JSON trees compress well (often 75–85% reduction) with `Accept-Encoding: gzip` and conditional `ETag` (`304 Not Modified`), avoiding unnecessary Room writes and Compose recompositions when layouts haven't changed.
+
+## Interview Q&A
+
+### Q63. How would you design a dynamic UI driven by the server?
+To design a production-grade Server-Driven UI (SDUI) system for Android, I treat the app as a **safe native interpreter** over a **strictly versioned component contract**—never an arbitrary code runner.
+
+1. **Versioned Polymorphic Schema:** Define an explicit schema version (`schemaVersion`, `minAppVersion`) and a closed catalog of known component types (`promo_banner`, `carousel`, `product_row`) identified by a JSON discriminator (`"type"`). Every node carries a stable `id`, optional display fields with safe defaults, and declarative action descriptors.
+2. **Safe Deserialization & Registry Pattern:** Deserialize via `kotlinx.serialization` with `ignoreUnknownKeys = true`, `coerceInputValues = true`, and a `defaultDeserializer` fallback mapping any unknown future `type` to `UnknownNode`. Map recognized nodes through an injected **Component Registry** (`Map<Class<out SduiNode>, NodeRenderer>`) to native Jetpack Compose widgets—rendering `0dp`/nothing for `UnknownNode` while emitting analytics telemetry.
+3. **Action Allowlist for Navigation:** Map server action objects (`navigate`, `open_web`, `api_trigger`) through a typed `ActionDispatcher` allowlist into type-safe Compose Navigation routes, rejecting unknown destinations or untrusted URLs.
+4. **Resilience, Caching & Fault Isolation:** Persist the last-known-good (LKG) validated configuration in Room/DataStore alongside `ETag` and `ttlSeconds`, backed by a bundled seed JSON for offline first-launch. Isolate per-item parse failures so one malformed card never drops the whole screen.
+5. **Security & Business Trust Boundary:** Strictly separate **layout configuration** (order, copy, theme tokens) from **authoritative business logic** (final cart price, eligibility, payment authorization). The backend always recomputes and validates transactional rules independently.
+
+#### Simple Example
+```kotlin
+// Minimal schema + fallback mapping for an SDUI section list
+@Serializable
+data class SimpleCard(val id: String, val type: String, val title: String = "")
+
+@Composable
+fun RenderSimpleSection(item: SimpleCard) {
+    when (item.type) {
+        "banner" -> Text(text = item.title, modifier = Modifier.padding(16.dp))
+        else -> Unit // Unknown component type: skip gracefully instead of crashing
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Polymorphic decoding with safe fallback + Compose LazyColumn keys + allowlisted navigation
+fun handleSduiAction(action: SduiAction, navController: NavController) {
+    when (action) {
+        is NavigateAction -> when (action.destination) {
+            "product_detail" -> action.argId?.let { sku ->
+                navController.navigate("product/$sku")
+            }
+            "cart" -> navController.navigate("cart")
+            else -> logIgnoredAction(action.destination) // Allowlist check prevents crash
+        }
+        is UnknownAction -> logIgnoredAction("unknown")
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Fault-tolerant list serializer + LKG cache + schema version negotiation + telemetry
+class SduiRepository(
+    private val api: SduiApi,
+    private val cacheDao: SduiCacheDao,
+    private val bundledSeedProvider: () -> String,
+    private val telemetry: TelemetryLogger,
+    private val appSchemaVersion: Int = 3
+) {
+    suspend fun loadScreen(screenId: String): Result<SduiScreenPayload> {
+        val cached = cacheDao.getValidSnapshot(screenId, expectedSchema = appSchemaVersion)
+        return try {
+            val response = api.fetchScreen(
+                screenId = screenId,
+                schemaVersion = appSchemaVersion,
+                ifNoneMatch = cached?.etag
+            )
+            if (response.code() == 304 && cached != null) {
+                return Result.success(decodeSafely(cached.rawJson, screenId))
+            }
+            val rawBody = response.body()?.string()
+                ?: error("Empty SDUI body for $screenId")
+            val parsed = decodeSafely(rawBody, screenId)
+            // Persist only after successful schema validation
+            cacheDao.upsertSnapshot(
+                screenId = screenId,
+                schemaVersion = parsed.schemaVersion,
+                etag = response.headers()["ETag"],
+                rawJson = rawBody
+            )
+            Result.success(parsed)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            telemetry.recordNonFatal("sdui_fetch_failed", screenId, e)
+            val fallbackJson = cached?.rawJson ?: bundledSeedProvider()
+            Result.success(decodeSafely(fallbackJson, screenId))
+        }
+    }
+
+    private fun decodeSafely(rawJson: String, screenId: String): SduiScreenPayload {
+        val payload = sduiJson.decodeFromString<SduiScreenPayload>(rawJson)
+        val unknownCount = payload.sections.count { it is UnknownNode }
+        if (unknownCount > 0) {
+            telemetry.incrementCounter("sdui_unknown_components", screenId, unknownCount)
+        }
+        return payload
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"I design Server-Driven UI as a constrained native interpreter rather than arbitrary code execution. The client negotiates a `schemaVersion` with the backend and deserializes a polymorphic JSON tree using `kotlinx.serialization` with `ignoreUnknownKeys`, safe field defaults, and a `defaultDeserializer` that maps any unrecognized component type to an `UnknownNode` no-op instead of crashing. Known components render through an injected Compose Component Registry with stable `LazyColumn` keys, actions go through a strict navigation allowlist, and the last-known-good validated config is cached locally with `ETag` and bundled seed fallback. Crucially, SDUI controls layout and presentation only—pricing, eligibility, and payment rules remain strictly server-authoritative."
+</Callout>
+
+## Quick revision
+- **Architecture:** Versioned polymorphic JSON + Compose Component Registry + allowlisted `ActionDispatcher`.
+- **Forward compatibility:** Use open `interface` polymorphism with `defaultDeserializer`, `ignoreUnknownKeys = true`, `coerceInputValues = true`, and safe defaults.
+- **Fault isolation & caching:** Cache only validated LKG snapshots in Room/DataStore alongside a bundled APK seed; monitor `UnknownNode` telemetry rates.
+- **Security boundary:** Never execute server scripts or trust UI config values for pricing, discounts, or authorization.
+
+<QuickCheck
+  question={'Why is persisting the raw SDUI JSON into your local cache only AFTER successful schema decoding safer than caching directly in an OkHttp HTTP cache?'}
+  options={[
+    "OkHttp cannot cache GET requests over HTTPS",
+    "Validating before persisting guarantees a corrupt or incompatible server payload never overwrites your Last-Known-Good fallback snapshot",
+    "Room automatically converts JSON strings into Jetpack Compose layouts",
+    "kotlinx.serialization throws OutOfMemoryError if OkHttp cache is enabled"
+  ]}
+  correctIndex={1}
+  explanation={'If a bad backend deploy ships malformed JSON, HTTP-level caching can overwrite your good snapshot with the broken payload. Validating the decoded SduiScreenPayload first protects the Last-Known-Good fallback.'}
+/>
+
+## References
+- [Kotlinx Serialization Polymorphism Guide](https://kotlinlang.org/docs/serialization.html#polymorphism)
+- [Jetpack Compose Lists and Keys Performance](https://developer.android.com/develop/ui/compose/lists)
+- [Android App Architecture — Data Layer & Caching](https://developer.android.com/topic/architecture/data-layer)

@@ -1,0 +1,228 @@
+export const meta = {
+  slug: 'sd-networking-library-design',
+  title: 'Designing an Android Networking Library: DSL, Interceptor Chain, Pools & Converters',
+  module: '14-5-networking-library',
+  difficulty: 'advanced',
+  estimatedMinutes: 16,
+  tags: ['networking', 'retrofit', 'okhttp', 'interceptors', 'connection-pool', 'serialization', 'cancellation'],
+  prerequisites: ['sd-fundamentals-hld-lld', 'okhttp-interceptors-pool-pinning'],
+  related: [
+    'sd-caching-library-design',
+    'networking-retrofit-coil',
+    'networking-payment-idempotency-resilience',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 14',
+  guideTopic: '14.5',
+  order: 1,
+}
+
+# Designing an Android Networking Library: DSL, Interceptor Chain, Pools & Converters
+
+## Concept
+Designing an **Android networking library** (combining Retrofit's declarative API surface with OkHttp's transport engine) means separating **how features describe an endpoint** from **how sockets, retries, headers, serialization, and cancellation execute reliably over unstable mobile links**.
+
+Think of it like a city courier hub: feature screens write clean address labels (**API Client & Request Builder DSL**), envelopes pass down a conveyor belt of inspection stations (**Interceptor Chain** adding auth tokens, gzip, and HTTP caching), reusable delivery trucks sit warmed up in a loading bay (**Connection Pool**), and if the customer hangs up mid-order (**Coroutine Cancellation**), the dispatcher pulls the envelope off the belt before it leaves the building.
+
+<Callout type="memory" title="Memory Hook: Networking SDK Design">
+- **Declarative API Layer:** Build an immutable `RequestSpec` via Kotlin DSL or dynamic `Proxy` / KSP-generated interface adapters—never hardcode URLs inside ViewModels.
+- **Chain of Responsibility (`Interceptor`):** Order matters—Auth/Logging at application level, Retry/Follow-Up next, Cache lookup before opening sockets, Wire I/O last.
+- **Socket Reuse = Latency Win:** Share one singleton HTTP client + `ConnectionPool` so TLS handshakes (`~150–300 ms`) happen once, not per screen.
+- **Cooperative Cancellation:** Bridge `suspendCancellableCoroutine` `invokeOnCancellation` directly to `Call.cancel()` so exiting a screen aborts HTTP/2 streams immediately.
+</Callout>
+
+## Why
+Apps that instantiate fresh HTTP clients per repository, scatter raw `JSONObject` parsing across activities, or ignore retry vs idempotency rules suffer sluggish cold-latency spikes, duplicated charges, memory leaks, and battery drain. Even when adopting Retrofit + OkHttp/Ktor in production, understanding how to architect a clean internal network SDK—or wrap third-party transports behind stable domain abstractions—is essential for Senior/Lead Android roles.
+
+## How it works
+
+### 1. Requirements Analysis
+- **Functional:** Clean request building (`GET`/`POST`/headers/query/multipart), synchronous + `suspend` + streaming responses, pluggable JSON/Protobuf converters, custom interceptors, and transparent token refresh.
+- **Non-Functional:** Low cold-start cost, HTTP/2 multiplexing, strict timeouts, bounded thread pools, thread-safe cancellation, and testable mock transport (`MockWebServer` or fake engines).
+
+### 2. Request Builder (Immutable DSL)
+Expose an immutable `NetworkRequest` data class assembled via a fluent **Builder / Kotlin DSL** (`url`, `method`, `headers`, `queryParams`, `body`, `timeoutOverride`, `retryPolicy`, `tag`). Immutability ensures interceptors cloning and mutating headers (like attaching `Authorization`) never race with parallel retries.
+
+### 3. API Client (`Proxy` vs KSP Codegen)
+Offer two ways to turn service interfaces into executable calls:
+- **Runtime Dynamic `Proxy` (Retrofit-style):** `Proxy.newProxyInstance` intercepts interface method invocations, caches parsed `@GET`/`@POST` annotations in a `ConcurrentHashMap<Method, ServiceMethod>`, and binds runtime arguments into a `RequestSpec`. Trade-off: slight reflection startup cost on first call; zero build-time setup.
+- **Compile-Time Codegen (KSP / Ktorfit-style):** Generates concrete `class UserApiImpl : UserApi` at compile time—zero runtime reflection, friendly to R8 shrinking and Kotlin Multiplatform.
+
+### 4. Interceptors (`Chain` of Responsibility)
+Structure the request pipeline around a recursive `Interceptor` interface (`fun intercept(chain: Chain): NetworkResponse`):
+1. **Application Interceptors:** Observe the logical request once—attach common headers (`Accept-Language`, `X-App-Version`), inject auth tokens, and log logical timing.
+2. **Retry & Redirect Interceptor:** Handles `3xx` redirects and safe transient retries without re-running application logging on every hop.
+3. **Cache Interceptor:** Checks local HTTP cache (`Cache-Control`, `ETag` `304 Not Modified`) *before* touching DNS or TCP.
+4. **Network / Wire Interceptor:** Sees exact wire headers (`Accept-Encoding: gzip`, cookies) and invokes the socket transport (`CallServer`).
+
+### 5. Connection Management
+Opening a fresh TCP + TLS 1.3 handshake over cellular adds `150–400 ms` of latency and wakes the radio heavily:
+- Maintain a **Connection Pool** keyed by `(host, port, tlsConfig)` with configurable `maxIdleConnections` and `keepAliveDuration` (e.g., 5 connections, 5 minutes).
+- Prefer **HTTP/2** multiplexing so concurrent API requests share a single encrypted TCP connection.
+- Evict stale idle sockets silently when the OS shifts from Wi-Fi to cellular (`NetworkCallback`).
+
+### 6. Retry Mechanism (Idempotency + Jitter)
+Separate **connection-level retries** from **application-level retries**:
+- Retry `IOException` / `502` / `503` / `504` / `429` (respecting `Retry-After`) *only* for **idempotent HTTP methods** (`GET`, `HEAD`, `PUT`, `DELETE`) or requests carrying an explicit `Idempotency-Key` header.
+- Apply **exponential backoff with jitter** (`min(cap, base * 2^attempt) * random(0.5..1.0)`) and honor a strict `maxRetries` ceiling (`2–3`).
+
+### 7. Timeout Handling
+Configure distinct, non-infinite timeouts at each transport boundary:
+- **`connectTimeout` (`10s`):** Establishing TCP + TLS handshake.
+- **`readTimeout` (`15–30s`):** Maximum idle gap between consecutive incoming bytes (prevents hung sockets on dead NAT tunnels).
+- **`writeTimeout` (`15–30s`):** Maximum stall while pushing request body bytes.
+- **`callTimeout` (`45–60s`):** End-to-end ceiling covering DNS, redirects, retries, and body stream—essential so a stalled retry chain doesn't hang a ViewModel forever.
+
+### 8. Serialization (`Converter` Abstraction)
+Decouple transport bytes from Kotlin models via a **`Converter.Factory`** SPI (`requestBodyConverter`, `responseBodyConverter`):
+- Stream directly from `BufferedSource` (`kotlinx.serialization` `decodeFromSource` or Moshi `JsonReader`) instead of reading a giant `String` onto the Java heap first.
+- Enforce explicit default/unknown-key policies (`ignoreUnknownKeys = true`, `coerceInputValues = true`) so minor backend additive schema rollouts never crash older APKs.
+
+### 9. Typed Error Handling
+Never leak raw `SocketTimeoutException` or `HttpException` directly into Compose UI. Map transport and converter outcomes into a domain-friendly sealed hierarchy:
+- `NetworkResult.Success(data, headers)`
+- `NetworkResult.HttpError(code, parsedErrorBody, isRetryable)` (`401`, `403`, `404`, `422`, `429`, `5xx`)
+- `NetworkResult.NetworkFailure(cause)` (offline, timeout, DNS failure)
+- `NetworkResult.SerializationFailure(cause)` (contract mismatch—log non-fatally!)
+
+### 10. Request Cancellation (`Call.cancel` -> Structured Concurrency)
+Tie every in-flight network call to the caller's `CoroutineContext` using **`suspendCancellableCoroutine`**:
+- Inside `continuation.invokeOnCancellation { call.cancel() }`, closing the underlying HTTP/2 stream (`RST_STREAM`) frees server sockets and client dispatcher slots immediately when the user navigates away.
+- Support optional **request tagging** (`tag = "feed_page"`) to cancel groups of obsolete requests explicitly when a user switches accounts or tabs.
+
+## Code example
+Below is a clean miniature networking SDK illustrating immutable requests, an interceptor chain, `Converter` abstraction, cooperative cancellation, and typed errors:
+
+```kotlin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.IOException
+import kotlin.coroutines.resume
+
+data class NetRequest(
+    val url: String,
+    val method: String = "GET",
+    val headers: Map<String, String> = emptyMap(),
+    val bodyBytes: ByteArray? = null,
+    val isIdempotent: Boolean = method in setOf("GET", "HEAD", "PUT", "DELETE")
+)
+
+data class NetResponse(
+    val code: Int,
+    val headers: Map<String, String>,
+    val bodyBytes: ByteArray
+)
+
+sealed interface NetworkResult<out T> {
+    data class Success<T>(val value: T) : NetworkResult<T>
+    data class HttpError(val code: Int, val rawBody: String) : NetworkResult<Nothing>
+    data class TransportError(val exception: IOException) : NetworkResult<Nothing>
+    data class ParseError(val exception: Throwable) : NetworkResult<Nothing>
+}
+
+interface NetInterceptor {
+    fun intercept(chain: Chain): NetResponse
+    interface Chain {
+        fun request(): NetRequest
+        fun proceed(request: NetRequest): NetResponse
+    }
+}
+
+interface BodyConverter<T> {
+    fun decode(bytes: ByteArray): T
+}
+
+interface CancellableCall {
+    fun enqueue(onResponse: (NetResponse) -> Unit, onFailure: (IOException) -> Unit)
+    fun cancel()
+}
+
+class RealInterceptorChain(
+    private val interceptors: List<NetInterceptor>,
+    private val index: Int,
+    private val currentRequest: NetRequest
+) : NetInterceptor.Chain {
+    override fun request(): NetRequest = currentRequest
+    override fun proceed(request: NetRequest): NetResponse {
+        check(index < interceptors.size) { "Terminal transport interceptor missing" }
+        val next = RealInterceptorChain(interceptors, index + 1, request)
+        return interceptors[index].intercept(next)
+    }
+}
+
+class AuthHeaderInterceptor(private val tokenProvider: () -> String?) : NetInterceptor {
+    override fun intercept(chain: NetInterceptor.Chain): NetResponse {
+        val token = tokenProvider() ?: return chain.proceed(chain.request())
+        val updated = chain.request().copy(
+            headers = chain.request().headers + ("Authorization" to "Bearer $token")
+        )
+        return chain.proceed(updated)
+    }
+}
+
+// Bridges asynchronous Call cancellation directly to Kotlin structured concurrency
+suspend fun <T> executeCancellable(
+    callFactory: () -> CancellableCall,
+    converter: BodyConverter<T>
+): NetworkResult<T> {
+    return try {
+        val response = suspendCancellableCoroutine { cont ->
+            val call = callFactory()
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(
+                onResponse = { if (cont.isActive) cont.resume(it) },
+                onFailure = { err ->
+                    if (cont.isActive) cont.resumeWith(Result.failure(err))
+                }
+            )
+        }
+        if (response.code in 200..299) {
+            runCatching { converter.decode(response.bodyBytes) }.fold(
+                onSuccess = { NetworkResult.Success(it) },
+                onFailure = { NetworkResult.ParseError(it) }
+            )
+        } else {
+            NetworkResult.HttpError(response.code, response.bodyBytes.decodeToString())
+        }
+    } catch (c: CancellationException) {
+        throw c // Never swallow coroutine cancellation!
+    } catch (io: IOException) {
+        NetworkResult.TransportError(io)
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Creating multiple `OkHttpClient` instances per feature module:** Splits connection pools, TLS session caches, and disk caches—always share one root singleton transport and customize via `.newBuilder()`.
+- **Swallowing `CancellationException` inside generic `catch (Throwable)` blocks:** Breaks structured concurrency when a ViewModel exits and emits phantom errors; always rethrow `CancellationException`.
+- **Setting infinite or huge `callTimeout`s without bounded `readTimeout`:** Lets half-open cellular sockets block worker threads for minutes; pair a tight `readTimeout` (`15–20s`) with a global `callTimeout`.
+- **Retrying `POST` mutations blindly inside a transport interceptor:** Triggers duplicate orders or payments; gate automatic retries strictly by HTTP idempotency (`GET`/`HEAD`) or explicit `Idempotency-Key` headers.
+
+## Internals & performance
+- **`RealInterceptorChain` Execution Stack:** Each `chain.proceed(request)` advances the index and recurses down the stack; wrapping work before `proceed()` mutates the outgoing request, while code after `proceed()` inspects or retries the incoming response—remember not to mutate the `Chain` index twice unless the interceptor explicitly owns retries (`RetryAndFollowUpInterceptor`).
+- **Dispatcher Thread & Host Limits:** OkHttp bounds `maxRequests = 64` and `maxRequestsPerHost = 5` internally; pairing Retrofit `suspend` functions with `enqueue()` (async non-blocking callbacks) avoids pinning `Dispatchers.IO` threads while waiting on network RTT.
+- **DNS & Socket Profiling:** Enabling `EventListener` (sampling 1–5% in production) reveals exact DNS, TCP, TLS, and response-body timings so bottlenecks show up in telemetry rather than guesswork.
+
+## Quick revision
+- **Architecture layers:** Declarative API (`Proxy` or KSP codegen) → `Interceptor` chain → Connection pool & timeouts → Streaming `Converter` → Typed `NetworkResult`.
+- **Latency & efficiency:** Reuse one shared client/connection pool for HTTP/2 multiplexing and stream JSON directly from `BufferedSource`.
+- **Resilience & cancellation:** Retry only idempotent calls with exponential backoff + jitter, and cancel `Call`s via `invokeOnCancellation`.
+
+<QuickCheck
+  question={'Why should feature modules share a single root OkHttpClient instance (customizing via newBuilder()) instead of calling OkHttpClient() inside every module?'}
+  options={[
+    "Because OkHttp throws SecurityException if instantiated twice",
+    "Because newBuilder() shares the underlying ConnectionPool, thread Dispatcher, and disk cache while allowing per-feature interceptors or timeouts",
+    "Because newBuilder() automatically disables TLS certificate validation",
+    "Because Retrofit cannot compile with two OkHttp dependencies"
+  ]}
+  correctIndex={1}
+  explanation={'Creating separate OkHttpClient() instances creates separate ConnectionPools, Dispatcher thread pools, and caches—forcing extra TCP/TLS handshakes and memory overhead. Calling client.newBuilder() shares core pools cleanly.'}
+/>
+
+## References
+- [OkHttp Interceptors & Connection Architecture](https://square.github.io/okhttp/features/interceptors/)
+- [Retrofit Documentation — Converters & Customizing](https://square.github.io/retrofit/)
+- [Minimize Network Battery Impact — Android Developers](https://developer.android.com/develop/connectivity/network-ops/managing)

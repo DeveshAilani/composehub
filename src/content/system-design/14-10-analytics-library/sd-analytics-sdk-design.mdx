@@ -1,0 +1,438 @@
+export const meta = {
+  slug: 'sd-analytics-sdk-design',
+  title: 'Designing an Android Analytics SDK: Non-Blocking Queue, Batching, Privacy & Deduplication',
+  module: '14-10-analytics-library',
+  difficulty: 'advanced',
+  estimatedMinutes: 20,
+  tags: ['analytics-sdk', 'batching', 'room-queue', 'deduplication', 'pii', 'workmanager', 'lifecycle', 'Q64'],
+  prerequisites: ['sd-fundamentals-hld-lld', 'workmanager-architecture-internals-chaining'],
+  related: [
+    'sd-networking-library-design',
+    'sd-caching-library-design',
+    'offline-first-ssot-sync-caching',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q64'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 14',
+  guideTopic: '14.10',
+  order: 1,
+}
+
+# Designing an Android Analytics SDK: Non-Blocking Queue, Batching, Privacy & Deduplication
+
+## Concept
+An **Android analytics SDK** captures thousands of tiny user and lifecycle signals (`screen_view`, `checkout_clicked`, `api_latency`) with **zero impact on UI frame times**, stores them safely across offline tunnels and process kills, compresses and batches uploads to save battery, enforces consent/PII rules, and avoids double-counting when retries happen.
+
+Think of the SDK like a sealed airport mail chute: dropping a postcard (**`track(event)`**) takes a fraction of a millisecond on the main thread and hands off immediately to a sorting room (**single-writer coroutine + Room queue**), where letters are scrubbed for forbidden secrets (**PII filter**), bundled into bags (**size + timer batching**), and flown out in bulk flights (**WorkManager / HTTPS Gzip**)—with unique barcode stamps (**`eventId` UUID**) so a duplicate flight never counts the same postcard twice.
+
+<Callout type="memory" title="Memory Hook: Analytics SDK Pillars (Q64)">
+- **Zero Main-Thread I/O:** `track()` validates synchronously in memory and posts onto a bounded **`Channel`** / single-writer coroutine (`limitedParallelism(1)`); it **never** opens SQLite or OkHttp on Main!
+- **Batching Triggers:** Flush when **buffer count >= N (e.g., 25 events)** OR **flush interval elapsed (e.g., 30s)** OR **`ProcessLifecycleOwner.ON_STOP`** fires.
+- **Bounded Offline Storage:** Cap the Room queue (e.g., `5,000` events / `10 MB`); evict lowest-priority or oldest events (`FIFO`) so analytics never fill user disk!
+- **At-Least-Once Delivery + Dedup:** Assign every event a UUID `eventId` + schema `version` on creation so backend ingestion deduplicates retry batches safely.
+</Callout>
+
+## Why
+Poorly built telemetry code is a top source of hidden `StrictMode` violations, main-thread ANRs (from synchronous `SharedPreferences` or SQLite inserts inside `onClick`), runaway cellular radio drain (sending 1 HTTP POST per scroll event), and compliance breaches (accidentally uploading passwords, credit card tokens, or opt-out user data). Senior/Lead engineers design telemetry SDKs to be **invisible, bounded, privacy-safe, and reliable**.
+
+## How it works
+
+### 1. Requirements Analysis
+Clarify SDK constraints before designing components:
+- **Functional:** Simple `track(name, props)`, `identify(userId)`, `flush()`, automatic session/screen metadata enrichment, offline persistence, consent toggle (`optOut`), and configurable sampling/priorities.
+- **Non-Functional:** `< 0.5 ms` caller latency on `track()`, strict memory and storage caps, thread safety across arbitrary caller threads, Gzipped batch network efficiency, and minimal APK size (`< 150 KB`, zero heavy runtime dependencies).
+
+### 2. Event Tracking Non-Blocking API
+The public `AnalyticsClient.track(event)` API is called from Main UI taps, Compose `LaunchedEffect`, background OkHttp interceptors, and C++ workers alike:
+- Perform lightweight schema validation, consent check (`if (!consentGranted) return`), and PII scrubbing synchronously.
+- Stamp `eventId = UUID.randomUUID().toString()`, `clientTsMs`, `sessionId`, and `schemaVersion`.
+- Enqueue onto a bounded in-memory `Channel` (`trySend`) using a **non-blocking drop/fallback policy** so a jammed disk never blocks UI interactions!
+
+### 3. Event Queue (Single-Writer Coroutine + Room Persistence)
+- A **single consumer coroutine** (or Room-backed actor on `Dispatchers.IO.limitedParallelism(1)`) pulls buffered events in small groups (`10–25` items) and persists them to SQLite in a single `@Transaction`—avoiding both SQLite write-lock contention across threads and per-event `fsync()` overhead.
+- Use **Room** (or lightweight SQLiteOpenHelper in a standalone SDK to minimize transitive dependencies) as the durable queue surviving process death.
+
+### 4. Event Batching (Size, Timer & Background Flush)
+Cellular LTE/5G radios stay in high-power tail mode for `5–15 seconds` after every isolated HTTP call. Batch uploads dramatically cut battery drain:
+- **Count Threshold:** Trigger upload once `pendingCount >= 25` (or `~64 KB` payload).
+- **Time Window:** Flush every `30–60 seconds` while foregrounded so dashboards remain fresh even at low traffic.
+- **Lifecycle Flush:** Observe **`ProcessLifecycleOwner.get().lifecycle`** (`ON_STOP`) to enqueue an expedited/connected **`WorkManager`** upload when the user backgrounds the app, maximizing timely delivery before OS process kill.
+
+### 5. Offline Event Storage (Bounded Quota & Eviction)
+If a user stays offline for 3 weeks, an uncapped event table could consume gigabytes and cause `SQLiteFullException`:
+- Enforce a hard row/byte cap (e.g., **max `5,000` rows or `10 MB`**).
+- When full, evict **low-priority (`LOW`) telemetry first**, then oldest **`NORMAL`** events (`FIFO`), preserving `CRITICAL` events (checkout success, crash breadcrumbs) longest—and track a `dropped_events_count` metric!
+
+### 6. Retry Mechanism
+- Batch upload endpoint returns `200/202` → delete that exact batch (`WHERE id IN (:batchIds)`) from SQLite.
+- Transient failure (`IOException`, `429`, `502`, `503`, `504`) → keep batch marked `PENDING` with incremented `attemptCount` and schedule **exponential backoff with jitter** via `WorkManager` (`Result.retry()`).
+- Permanent client rejection (`400 Bad Request` / `413 Payload Too Large`) → split oversized batches or drop malformed events (`dead-letter` count) so one poisoned event never blocks the entire queue forever (**head-of-line poison pill**!).
+
+### 7. Event Delivery & Backend Deduplication
+Mobile uploads guarantee **at-least-once delivery** (network drops can occur after server ingestion and before client receives HTTP `200`).
+- Attach `eventId` (UUID generated once at creation) + `batchId` inside every JSON/Protobuf record.
+- The backend ingestion pipeline deduplicates by `eventId` within its sliding window (Redis/Kafka/ClickHouse) so retries never inflate conversion metrics.
+
+### 8. Prioritization
+Tag events with explicit priority tiers:
+- **`HIGH / CRITICAL`:** Payment completed, sign-up, fatal errors—flush immediately (bypassing long timers, optionally small batch `1–5`).
+- **`NORMAL`:** Button clicks, screen views—standard `25`-event / `30s` batching.
+- **`LOW`:** Scroll impressions, debug timings—dropped first when offline quota fills, uploaded primarily on unmetered or batched cycles.
+
+### 9. Data Serialization, Schema Versioning & PII Scrubbing
+- **Serialization:** Use compact `kotlinx.serialization` / Protobuf plus **Gzip** compression (`Content-Encoding: gzip`) on batch HTTP bodies—reducing JSON payload size by `70–85%`.
+- **Schema Versioning:** Every event carries `schemaVersion: Int` and consistent top-level envelope (`appVersion`, `osVersion`, `deviceTier`, `sessionId`) so downstream ETL pipelines handle mixed app versions cleanly.
+- **Privacy, Consent & PII Scrubbing:**
+  - Provide `setOptOut(true)` which immediately cancels uploads and wipes pending local queues (`DELETE FROM analytics_events`).
+  - Run an allowlist/redaction filter over event properties before persistence so keys matching `password`, `token`, `cvv`, `otp`, `email`, or `phone` are stripped or hashed—never hitting flash storage!
+
+## Code example
+Below is a clean, production-grade Android analytics core demonstrating non-blocking `Channel` ingestion, PII scrubbing, bounded Room queue with priority eviction, batching, and poison-pill resilience:
+
+```kotlin
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.room.Dao
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Transaction
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+enum class EventPriority(val rank: Int) { LOW(0), NORMAL(1), CRITICAL(2) }
+
+data class AnalyticsEvent(
+    val eventId: String = UUID.randomUUID().toString(),
+    val name: String,
+    val properties: Map<String, String> = emptyMap(),
+    val priority: EventPriority = EventPriority.NORMAL,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val schemaVersion: Int = 1
+)
+
+@Entity(
+    tableName = "analytics_events",
+    indices = [Index(value = ["priorityRank", "timestampMs"])]
+)
+data class StoredEventEntity(
+    @PrimaryKey val eventId: String,
+    val name: String,
+    val payloadJson: String,
+    val priorityRank: Int,
+    val timestampMs: Long,
+    val attemptCount: Int = 0
+)
+
+@Dao
+interface AnalyticsDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAll(events: List<StoredEventEntity>)
+
+    @Query("SELECT COUNT(*) FROM analytics_events")
+    suspend fun count(): Int
+
+    // Evict lowest priority oldest events first when queue exceeds quota
+    @Query(
+        """
+        DELETE FROM analytics_events WHERE eventId IN (
+            SELECT eventId FROM analytics_events
+            ORDER BY priorityRank ASC, timestampMs ASC
+            LIMIT :deleteCount
+        )
+        """
+    )
+    suspend fun evictLowestPriority(deleteCount: Int): Int
+
+    @Query("SELECT * FROM analytics_events ORDER BY priorityRank DESC, timestampMs ASC LIMIT :batchSize")
+    suspend fun nextBatch(batchSize: Int): List<StoredEventEntity>
+
+    @Query("DELETE FROM analytics_events WHERE eventId IN (:ids)")
+    suspend fun deleteBatch(ids: List<String>)
+
+    @Query("DELETE FROM analytics_events")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun enqueueWithQuota(events: List<StoredEventEntity>, maxRows: Int = 5_000): Int {
+        insertAll(events)
+        val total = count()
+        return if (total > maxRows) evictLowestPriority(total - maxRows) else 0
+    }
+}
+
+object PiiScrubber {
+    private val blockedKeys = setOf("password", "token", "otp", "cvv", "ssn", "authorization", "email", "phone")
+
+    fun sanitize(props: Map<String, String>): Map<String, String> =
+        props.filterKeys { key -> blockedKeys.none { banned -> key.contains(banned, ignoreCase = true) } }
+}
+
+interface BatchUploader {
+    /** Returns 2xx on success, 4xx on permanent bad payload, throws IOException on transient failure */
+    suspend fun uploadGzipBatch(events: List<StoredEventEntity>): Int
+}
+
+class AnalyticsEngine(
+    private val dao: AnalyticsDao,
+    private val uploader: BatchUploader,
+    private val batchSize: Int = 25,
+    private val flushIntervalMs: Long = 30_000L
+) : DefaultLifecycleObserver {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val consentEnabled = AtomicBoolean(true)
+    private val droppedCount = AtomicLong(0L)
+
+    // Bounded non-blocking channel guarantees track() never freezes caller or Main thread
+    private val intakeChannel = Channel<StoredEventEntity>(
+        capacity = 512,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    ) { droppedCount.incrementAndGet() }
+
+    init {
+        startIngestionLoop()
+        startPeriodicFlushLoop()
+    }
+
+    fun track(event: AnalyticsEvent) {
+        if (!consentEnabled.get()) return
+        val cleanProps = PiiScrubber.sanitize(event.properties)
+        val serialized = """{"eventId":"${event.eventId}","name":"${event.name}","schema":${event.schemaVersion},"props":$cleanProps}"""
+        val entity = StoredEventEntity(
+            eventId = event.eventId,
+            name = event.name,
+            payloadJson = serialized,
+            priorityRank = event.priority.rank,
+            timestampMs = event.timestampMs
+        )
+        intakeChannel.trySend(entity) // O(1) lock-free/non-blocking handoff
+    }
+
+    private fun startIngestionLoop() {
+        scope.launch {
+            val buffer = mutableListOf<StoredEventEntity>()
+            for (first in intakeChannel) {
+                buffer += first
+                while (buffer.size < 16) {
+                    val next = intakeChannel.tryReceive().getOrNull() ?: break
+                    buffer += next
+                }
+                val evicted = dao.enqueueWithQuota(buffer)
+                if (evicted > 0) droppedCount.addAndGet(evicted.toLong())
+                val hasCritical = buffer.any { it.priorityRank == EventPriority.CRITICAL.rank }
+                buffer.clear()
+                if (hasCritical || dao.count() >= batchSize) {
+                    flushOnce()
+                }
+            }
+        }
+    }
+
+    private fun startPeriodicFlushLoop() {
+        scope.launch {
+            while (isActive) {
+                delay(flushIntervalMs)
+                flushOnce()
+            }
+        }
+    }
+
+    suspend fun flushOnce() {
+        if (!consentEnabled.get()) return
+        while (true) {
+            val batch = dao.nextBatch(batchSize)
+            if (batch.isEmpty()) break
+            try {
+                val status = uploader.uploadGzipBatch(batch)
+                when {
+                    status in 200..299 -> dao.deleteBatch(batch.map { it.eventId })
+                    status in 400..499 && status != 429 -> {
+                        // Drop permanent poison-pill batch so queue never stalls indefinitely
+                        droppedCount.addAndGet(batch.size.toLong())
+                        dao.deleteBatch(batch.map { it.eventId })
+                    }
+                    else -> break // 429 / 5xx -> stop draining now; retry with backoff
+                }
+            } catch (_: java.io.IOException) {
+                break // Offline or socket drop -> WorkManager handles retry later
+            }
+        }
+    }
+
+    fun setOptOut(optOut: Boolean) {
+        consentEnabled.set(!optOut)
+        if (optOut) scope.launch { dao.clearAll() }
+    }
+
+    override fun onStop(owner: LifecycleOwner) {
+        scope.launch { flushOnce() } // Trigger flush when app goes to background
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Writing to SQLite or SharedPreferences directly on the caller's thread inside `track()`:** Triggers StrictMode disk-write violations and UI jank on fast Compose clicks; hand off immediately via a bounded `Channel` to a single-writer background coroutine.
+- **Unbounded offline queues:** Offline devices accumulate tens of thousands of scroll impressions until SQLite blows storage; enforce row/byte quotas evicting `LOW` priority events first.
+- **Leaving poison-pill `400`/`413` batches stuck at the head of the queue:** One malformed event blocks every subsequent valid batch forever; split oversized batches or drop permanently rejected `4xx` (`!= 429`) payloads while incrementing observability counters.
+- **Logging raw PII or omitting user consent toggles:** Always sanitize disallowed keys before hitting SQLite and wipe buffered data cleanly when a user revokes analytics consent.
+
+## Internals & performance
+- **Single-Writer SQLite Throughput:** Batching 10–16 buffered events from `intakeChannel` into one SQLite `@Transaction` reduces flash `fsync()` calls by over 10× compared to per-event inserts.
+- **Observability Metrics Inside the SDK:** An enterprise analytics SDK emits periodic health telemetry (`dropped_events`, `queue_depth`, `upload_failure_rate`, `avg_batch_latency_ms`) so engineers detect broken pipelines or poison pills early in production.
+- **Gzip Streaming:** Compress serialized batch payloads with `GzipSink` (`Okio`) right inside the network request body without materializing intermediate byte arrays twice.
+
+## Interview Q&A
+
+### Q64. How would you design an analytics SDK?
+An analytics SDK must guarantee **zero UI thread latency**, **thread safety**, **bounded offline durability**, **battery-friendly batching**, and **strict privacy compliance**:
+
+1. **Non-Blocking Event API & Validation:** `track(name, props)` validates consent, scrubs PII keys, stamps a UUID `eventId` + `schemaVersion` + `sessionId`, and performs a non-blocking `trySend()` into a bounded `Channel` (never blocking Main thread).
+2. **Single-Writer Persistent Queue:** A dedicated background coroutine (`limitedParallelism(1)`) drains small chunks into a **Room / SQLite** queue inside single transactions—surviving crashes and process death while capping total rows/bytes (evicting `LOW` priority before `CRITICAL`).
+3. **Smart Batching & Lifecycle Triggers:** Upload batches via Gzipped HTTPS when **`count >= 25`**, **periodic timer (`30s`)** expires, a **`CRITICAL` event** arrives, or **`ProcessLifecycleOwner` transitions to `ON_STOP`** (delegating offline catch-up to `WorkManager`).
+4. **Resilience, Retries & Deduplication:** Retry `IOException`/`429`/`5xx` with exponential backoff + jitter; discard permanent `4xx` poison pills cleanly; and rely on client-assigned `eventId` UUIDs so backend ingestion deduplicates at-least-once retries.
+5. **Observability:** Measure `dropped_events`, `queue_size`, `upload_failures`, and processing latency without leaking sensitive user inputs.
+
+#### Simple Example
+```kotlin
+// Non-blocking in-memory Channel queue isolating UI clicks from I/O
+class SimpleTracker(scope: CoroutineScope, private val sendBatch: suspend (List<String>) -> Unit) {
+    private val channel = Channel<String>(capacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            val batch = mutableListOf<String>()
+            for (event in channel) {
+                batch += event
+                if (batch.size >= 10) {
+                    sendBatch(batch.toList())
+                    batch.clear()
+                }
+            }
+        }
+    }
+
+    fun track(eventName: String) {
+        channel.trySend(eventName) // Returns immediately on Main thread
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// ProcessLifecycleOwner + WorkManager background catch-up trigger when app goes background
+class LifecycleFlushBridge(
+    private val engine: AnalyticsEngine,
+    private val workManager: androidx.work.WorkManager
+) : DefaultLifecycleObserver {
+
+    override fun onStop(owner: LifecycleOwner) {
+        // Trigger immediate non-blocking flush; also enqueue WorkManager fallback if offline
+        val req = androidx.work.OneTimeWorkRequestBuilder<AnalyticsUploadWorker>()
+            .setConstraints(
+                androidx.work.Constraints.Builder()
+                    .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                    .build()
+            )
+            .build()
+        workManager.enqueueUniqueWork("analytics_flush", androidx.work.ExistingWorkPolicy.KEEP, req)
+    }
+}
+
+abstract class AnalyticsUploadWorker(
+    ctx: android.content.Context,
+    params: androidx.work.WorkerParameters
+) : androidx.work.CoroutineWorker(ctx, params)
+```
+
+#### Complex / Production Example
+```kotlin
+// Production batch dispatcher: handles 413 Payload Too Large bisection, PII guard,
+// priority eviction, and SDK health metrics without dropping critical revenue events.
+class ProductionAnalyticsPipeline(
+    private val dao: AnalyticsDao,
+    private val uploader: BatchUploader
+) {
+    private var totalDropped = 0L
+    private var uploadFailures = 0L
+
+    suspend fun drainSafely(initialBatchSize: Int = 25): Boolean {
+        var currentSize = initialBatchSize
+        while (true) {
+            val batch = dao.nextBatch(currentSize)
+            if (batch.isEmpty()) return true
+
+            try {
+                val code = uploader.uploadGzipBatch(batch)
+                when {
+                    code in 200..299 -> {
+                        dao.deleteBatch(batch.map { it.eventId })
+                        currentSize = initialBatchSize
+                    }
+                    code == 413 && batch.size > 1 -> {
+                        // Oversized payload: bisect batch size instead of dropping critical data
+                        currentSize = (batch.size / 2).coerceAtLeast(1)
+                    }
+                    code in 400..499 && code != 429 -> {
+                        // Permanent schema rejection / single oversized item -> quarantine & continue
+                        totalDropped += batch.size
+                        dao.deleteBatch(batch.map { it.eventId })
+                    }
+                    else -> {
+                        uploadFailures++
+                        return false // Defer to WorkManager exponential backoff
+                    }
+                }
+            } catch (_: java.io.IOException) {
+                uploadFailures++
+                return false
+            }
+        }
+    }
+
+    fun healthSnapshot(): Map<String, Long> = mapOf(
+        "dropped_events" to totalDropped,
+        "upload_failures" to uploadFailures
+    )
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"I keep `track()` completely non-blocking on the caller thread: it checks user consent, scrubs PII keys, stamps a UUID `eventId` and schema version, and pushes into a bounded `Channel`. A single-writer coroutine drains chunks into a size-capped Room queue (evicting `LOW` priority before `CRITICAL`), batches uploads by count (`25`), timer (`30s`), or `ProcessLifecycleOwner` background transition, and delegates offline retries to `WorkManager` with exponential backoff. `eventId` lets the backend deduplicate retries, while `4xx` poison pills are quarantined so one bad event never stalls the queue."
+</Callout>
+
+## Quick revision
+- **Caller Latency:** Never touch SQLite or network on the caller thread; ingest through a bounded `Channel` (`DROP_OLDEST`).
+- **Batching & Battery:** Trigger uploads by batch size, timer, `CRITICAL` priority, and `ProcessLifecycleOwner` `ON_STOP` + `WorkManager`.
+- **Quota & Reliability:** Bound offline disk rows by priority eviction, isolate `4xx` poison pills, and deduplicate via client-generated `eventId` UUIDs.
+- **Privacy:** Scrub sensitive keys *before* persisting locally and purge all stored events immediately on opt-out.
+
+<QuickCheck
+  question={'Why does an Analytics SDK assign a UUID eventId at event creation time on the client rather than waiting for the server to assign an ID on upload?'}
+  options={[
+    "Because Room requires every primary key to be a random UUID",
+    "Because network timeouts or app restarts can cause the same batch to be retried; a stable client-generated eventId lets the backend deduplicate repeated deliveries",
+    "Because UUIDs make Gzip compression faster",
+    "Because Android blocks integer primary keys inside WorkManager"
+  ]}
+  correctIndex={1}
+  explanation={'Mobile batch uploads provide at-least-once delivery. If a batch arrives at the server but the HTTP 200 ACK drops, the client retries the same rows; client-generated eventIds make backend ingestion idempotent.'}
+/>
+
+## References
+- [WorkManager Persistent Work & Backoff — Android Developers](https://developer.android.com/develop/background-work/background-tasks/persistent)
+- [ProcessLifecycleOwner — Android Developers](https://developer.android.com/reference/androidx/lifecycle/ProcessLifecycleOwner)
+- [StrictMode Thread & Disk Checks — Android Developers](https://developer.android.com/reference/android/os/StrictMode)

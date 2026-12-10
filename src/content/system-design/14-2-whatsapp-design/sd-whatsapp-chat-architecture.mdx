@@ -1,0 +1,239 @@
+export const meta = {
+  slug: 'sd-whatsapp-chat-architecture',
+  title: 'Designing WhatsApp for Android: WebSockets, Ordering, Offline Outbox & Encryption',
+  module: '14-2-whatsapp-design',
+  difficulty: 'advanced',
+  estimatedMinutes: 18,
+  tags: ['whatsapp', 'chat', 'websocket', 'outbox', 'sender-keys', 'sqlcipher', 'fts', 'ordering'],
+  prerequisites: ['sd-fundamentals-hld-lld', 'websockets-realtime-heartbeats-reconnection'],
+  related: [
+    'offline-first-ssot-sync-caching',
+    'sd-caching-library-design',
+    'sd-file-downloader-process-death',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 14',
+  guideTopic: '14.2',
+  order: 1,
+}
+
+# Designing WhatsApp for Android: WebSockets, Ordering, Offline Outbox & Encryption
+
+## Concept
+**Designing a mobile chat client** like WhatsApp means building a real-time messaging engine that feels instantaneous when online, keeps every message readable and searchable offline, and never loses or scrambles conversations across dropped tunnels or app restarts.
+
+Think of the Android app like a post office with a locked local ledger and a dedicated courier radio: outgoing letters are immediately recorded in the local **Room ledger** (`Pending`), pushed over an active **WebSocket** when the radio is up, retried durably from an **outbox** if the tunnel drops, and cryptographically signed so neither the carrier nor an eavesdropper can forge or read contents.
+
+<Callout type="memory" title="Memory Hook: WhatsApp Android Architecture Pillars">
+- **UI observes Room only (SSOT):** Compose/RecyclerView renders from local SQLite (`SQLCipher`), never directly from WebSocket frames.
+- **Idempotency & Ordering:** Every outgoing message carries a client `clientMsgId` (UUID) + monotonic `clientSeq`; the server assigns the canonical `serverSeq` / timestamp.
+- **State Machine:** `PENDING -> SENT (1 grey check) -> DELIVERED (2 grey checks) -> READ (2 blue checks)`—transitions are strictly monotonic (`max(old, new)`).
+- **Group E2EE Scaling:** Pairwise **Double Ratchet** for 1-to-1; **Signal Sender Keys** (`O(1)` client encryption + server fan-out) for groups.
+</Callout>
+
+## Why
+Messaging apps expose every flaw in mobile engineering: duplicate sends during spotty LTE switches, out-of-order bubbles when replies arrive before slow retries, killed background sockets under Doze mode, and multi-megabyte media stalls blocking short text packets. Senior interviewers use chat design to test how you combine **persistent connections**, **local transactional outboxes**, **end-to-end encryption**, and **media offloading**.
+
+## How it works
+
+### 1. Functional Requirements
+Core client capabilities to clarify up front:
+- **1-to-1 and Group Text/Media Chat:** Send/receive text, images, video, and voice notes with local instant echo.
+- **Delivery & Read Receipts:** `Pending`, `Sent`, `Delivered`, `Read`, plus optional privacy toggle for read receipts.
+- **Offline Support & Full-Text Search:** Read history, compose offline messages, and search tens of thousands of messages locally without network access.
+- **End-to-End Encryption (E2EE):** Only sender and intended recipients decrypt message payloads.
+
+### 2. Chat Architecture (Android Client + Sync Engine)
+Divide the Android client into four clean layers:
+1. **UI Layer:** Collects paginated Room `Flow<PagingData<Message>>` and sends `SendMessage` intents.
+2. **Local Store (Room + `SQLCipher` + `FTS4`/`FTS5`):** Single source of truth for `conversations`, `messages`, `outbox_jobs`, and `media_attachments`.
+3. **Sync & Transport Engine:** Manages the active **WebSocket** session (foreground / active chat), **FCM high-priority push wakeups** (when app is backgrounded or Dozed), and a **WorkManager** outbox drainer for guaranteed delivery.
+4. **Crypto & Media Layer:** Encrypts payloads before queuing and streams encrypted media blobs to/from object storage (S3/CDN) via HTTPS, keeping the WebSocket free for lightweight JSON/Protobuf control frames.
+
+### 3. One-to-One Chat
+In a 1-to-1 chat, Alice and Bob establish a pairwise **Signal Protocol** session (X3DH key agreement + **Double Ratchet**). Each message advances a cryptographic ratchet so compromising one key never exposes past messages (**forward secrecy**) or future messages after a DH step (**post-compromise security**).
+
+### 4. Group Chat (Client Fan-Out vs Signal Sender Keys)
+Encrypting a message separately for 256 group members on a budget phone (`O(N)` client encryption + `O(N)` upload bandwidth) drains battery and stalls the socket. Instead, modern E2EE groups use **Signal Sender Keys**:
+- Each member generates a **Sender Key** (`32-byte Chain Key` + `EdDSA/Curve25519 Signature Key Pair`) and distributes it once to every group member over existing secure **1-to-1 Signal sessions**.
+- When sending a message, the client derives a single `MessageKey` via a symmetric hash ratchet (`HKDF(ChainKey)`), encrypts the message **once**, signs the ciphertext, and sends **one payload** to the server (**`O(1)` client work**).
+- The chat server performs **server-side fan-out** to all members.
+- **Member removal rule:** Whenever someone leaves or is removed from a group, remaining members immediately rotate and redistribute fresh Sender Keys so the removed user cannot decrypt future messages.
+
+### 5. WebSocket Communication (Persistent Connection)
+When the app is in the foreground, maintain a single multiplexed **OkHttp WebSocket** (using compact Protobuf frames instead of verbose JSON):
+- **Heartbeat & Dead-Socket Detection:** Configure `pingInterval` (`15–30s`) to keep NAT mappings open and detect half-open cellular sockets quickly.
+- **Background Handoff:** Do **not** keep an immortal `ForegroundService` open just to hold an idle chat WebSocket—Android OS kills or penalizes battery drain. Close the socket shortly after going to background and rely on **FCM high-priority data messages** to wake the app (`WorkManager` expedited job or short sync) when new messages arrive.
+
+### 6. Message Delivery (`Sent -> Delivered -> Read` State Machine)
+Model delivery status explicitly so backward transitions from out-of-order network packets are impossible:
+- `LOCAL_PENDING` (clock icon): Saved in Room; waiting for socket/outbox transmission.
+- `SENT` (single grey tick): Server received, persisted, and returned `MSG_ACK`.
+- `DELIVERED` (double grey ticks): Recipient device received the ciphertext and sent a `DELIVERY_RECEIPT` back.
+- `READ` (double blue ticks): Recipient scrolled the message into the visible viewport and read receipts are enabled.
+- **Monotonic Guard:** Always apply `newStatus = maxOf(currentStatus, incomingStatus)` by rank so a delayed `SENT` ack never overwrites an already recorded `DELIVERED` or `READ` state.
+
+### 7. Message Acknowledgement (`ACK` Idempotency)
+Networks drop between the server persisting a message and the client receiving `MSG_ACK`.
+- The client generates a UUID **`clientMsgId`** before inserting into Room.
+- Every retry sends the **same `clientMsgId`**.
+- The server enforces a unique constraint or deduplication cache on `(senderId, clientMsgId)` and responds with `MSG_ACK(clientMsgId, serverMsgId, serverSeq)`—never inserting duplicate chat bubbles.
+
+### 8. Message Ordering (Server Timestamps + Client Monotonic Sequence IDs)
+Phone clocks can be hours fast or slow (manual timezone edits or NTP drift). Ordering messages by `System.currentTimeMillis()` scrambles conversations.
+- **While offline/pending:** Assign each outgoing draft a locally monotonic **`clientSeq`** per chat so your own queued messages stay ordered beneath the last synced `serverSeq`.
+- **Canonical order:** Once acknowledged, the server stamps an authoritative per-conversation monotonic **`serverSeq`** (or Lamport/snowflake ID + server timestamp). Room queries order synced rows by `serverSeq ASC` and place un-acked pending rows after them sorted by `clientSeq ASC`.
+
+### 9. Read Receipts
+- Track the highest visible `serverSeq` when a conversation screen is `RESUMED` and user focus is active.
+- **Batch receipts:** Instead of firing a socket packet for every single message while scrolling fast, coalesce read markers (`MarkReadUpTo(conversationId, maxServerSeq)`) over a `300–500 ms` debounce window.
+
+### 10. Offline Messages (Room Outbox + WorkManager)
+1. User taps Send offline → inside a single Room `@Transaction`, insert into `messages` (`status = LOCAL_PENDING`) **and** `outbox` (`clientMsgId`, `payloadBytes`, `createdAt`).
+2. If WebSocket is connected, the active transport drains the outbox immediately.
+3. If offline or the app is killed before transmission, enqueue a **`WorkManager`** `OneTimeWorkRequest` with `NetworkType.CONNECTED` and exponential backoff so pending messages drain automatically when connectivity returns—even across device reboot.
+
+### 11. Media Upload and Download (Presigned URLs + Chunked Resume + Local Thumbnail)
+Never push multi-megabyte photos or videos through the chat WebSocket—large frames cause **head-of-line blocking** that delays text chats.
+- **Upload Pipeline:**
+  1. Generate a tiny blurred **thumbnail (`< 2 KB`)** and compress media locally on a background worker (`Worker` / `CoroutineDispatcher`).
+  2. Generate a random symmetric **`mediaKey`** (`AES-256-GCM`) and encrypt the media file locally into a `.enc` temp file.
+  3. Request a **presigned HTTPS upload URL** from the backend and upload the encrypted blob directly to object storage (supporting **chunked multipart / `Content-Range` resume** on failure).
+  4. Send a lightweight chat message over WebSocket containing only `{mediaUrl, sha256, mediaKey, inlineThumbnailBytes}`.
+- **Download Pipeline:** Cache downloaded media in disk storage keyed by `mediaId`, decrypt on demand, and respect user auto-download rules (Wi-Fi vs metered cellular via `ConnectivityManager`).
+
+### 12. Message Persistence (`SQLCipher` / Room + FTS)
+- Encrypt the local Room database using **`SQLCipher`** (`SupportOpenHelperFactory`), storing the DB passphrase wrapped via **Android Keystore (`EncryptedSharedPreferences` / Tink AEAD)** so rooted backups or raw file extraction cannot read message history.
+- Add a Room **`@Fts4`** virtual table (`messages_fts`) mirroring message text bodies so keyword search across 50,000+ local messages runs in milliseconds via SQLite `MATCH` queries.
+
+## Code example
+Below is the Room state machine, monotonic status update, and transactional outbox repository pattern for resilient WhatsApp-style messaging:
+
+```kotlin
+import androidx.room.Dao
+import androidx.room.Entity
+import androidx.room.Fts4
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Transaction
+
+enum class DeliveryStatus(val rank: Int) {
+    LOCAL_PENDING(0),
+    SENT(1),
+    DELIVERED(2),
+    READ(3),
+    FAILED(4)
+}
+
+@Entity(
+    tableName = "messages",
+    indices = [
+        Index(value = ["chatId", "serverSeq", "clientSeq"]),
+        Index(value = ["clientMsgId"], unique = true)
+    ]
+)
+data class MessageEntity(
+    @PrimaryKey val clientMsgId: String,
+    val serverMsgId: String? = null,
+    val chatId: String,
+    val senderId: String,
+    val body: String,
+    val serverSeq: Long? = null, // Null until server ACKs
+    val clientSeq: Long,
+    val statusRank: Int = DeliveryStatus.LOCAL_PENDING.rank,
+    val createdAtMs: Long
+)
+
+@Fts4(contentEntity = MessageEntity::class)
+@Entity(tableName = "messages_fts")
+data class MessageFtsEntity(val body: String)
+
+@Entity(tableName = "chat_outbox")
+data class ChatOutboxEntity(
+    @PrimaryKey val clientMsgId: String,
+    val chatId: String,
+    val encryptedPayload: ByteArray,
+    val retryCount: Int = 0,
+    val createdAtMs: Long
+)
+
+@Dao
+interface ChatDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMessage(msg: MessageEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun enqueueOutbox(job: ChatOutboxEntity)
+
+    // Monotonic guard: never regress DELIVERED or READ back to SENT on late ACKs
+    @Query(
+        """
+        UPDATE messages
+        SET serverMsgId = :serverMsgId,
+            serverSeq = :serverSeq,
+            statusRank = CASE WHEN statusRank < :newRank THEN :newRank ELSE statusRank END
+        WHERE clientMsgId = :clientMsgId
+        """
+    )
+    suspend fun markServerAck(
+        clientMsgId: String,
+        serverMsgId: String,
+        serverSeq: Long,
+        newRank: Int = DeliveryStatus.SENT.rank
+    )
+
+    @Query("DELETE FROM chat_outbox WHERE clientMsgId = :clientMsgId")
+    suspend fun removeOutbox(clientMsgId: String)
+
+    @Transaction
+    suspend fun queueOutgoingMessage(msg: MessageEntity, outbox: ChatOutboxEntity) {
+        insertMessage(msg)
+        enqueueOutbox(outbox)
+    }
+
+    @Transaction
+    suspend fun handleServerAck(clientMsgId: String, serverMsgId: String, serverSeq: Long) {
+        markServerAck(clientMsgId, serverMsgId, serverSeq)
+        removeOutbox(clientMsgId)
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Ordering messages by device clock (`System.currentTimeMillis()`):** Clock drift puts replies above questions; always sort synced messages by authoritative `serverSeq` and anchor unsynced drafts via `clientSeq`.
+- **Sending image/video bytes inside WebSocket frames:** Blocks heartbeat pings and text messages on slow uplinks; offload encrypted media to object storage via HTTPS presigned URLs and transmit only metadata + decryption key over the WebSocket.
+- **Keeping an idle Foreground Service open 24/7 for chat:** Wastes battery and violates Play/Android 14+ background policies; maintain a WebSocket while active and rely on FCM high-priority push notifications to wake sync when backgrounded.
+- **Allowing `SENT` receipts to overwrite `DELIVERED`/`READ`:** Late server acks arrive out of order over multi-hop networks; enforce monotonic rank comparison in SQL/domain code.
+
+## Internals & performance
+- **SQLite WAL + FTS Overhead:** Running `SQLCipher` adds ~5–15% CPU overhead per encrypted SQLite page, and `FTS4` increases insert write amplification. Wrap batch history imports (`syncBatch`) inside a single `@Transaction` so SQLite flushes one WAL commit instead of hundreds of `fsync()` calls.
+- **WebSocket Frame Compression & Backpressure:** Use **Protobuf** binary frames + per-message deflate or compact headers; bound the outbound send queue and coalesce typing indicators (`isTyping`) every 3–5 seconds so noisy events never flood cellular buffers.
+- **Media Storage Eviction:** Media attachments dominate disk usage; keep thumbnails inside an internal cache while writing downloadable media to scoped storage with configurable auto-download rules (`Wi-Fi only` vs `Cellular`).
+
+## Quick revision
+- **SSOT & Outbox:** Insert outgoing messages into `messages` + `chat_outbox` inside one Room `@Transaction`, then drain via active WebSocket or `WorkManager`.
+- **Idempotency & Ordering:** Reuse `clientMsgId` (UUID) across retries; order synced history by server-assigned `serverSeq`.
+- **Status Monotonicity:** Guard `LOCAL_PENDING -> SENT -> DELIVERED -> READ` with rank comparisons so out-of-order ACKs never regress UI ticks.
+- **Group E2EE & Media:** Use Signal **Sender Keys** (`O(1)` encrypt + server fan-out, rotated on member exit) and offload encrypted media to presigned HTTPS storage.
+
+<QuickCheck
+  question={'Why does WhatsApp use Signal Sender Keys for group chats instead of encrypting separately with every member using pairwise Double Ratchet sessions?'}
+  options={[
+    "Because Double Ratchet does not support symmetric encryption",
+    "Sender Keys let the client encrypt and sign a group message once (O(1)) while the server fans it out, avoiding O(N) client encryption and upload bandwidth",
+    "Sender Keys eliminate the need to rotate keys when a member leaves the group",
+    "Sender Keys allow the server to read plaintext messages for full-text search"
+  ]}
+  correctIndex={1}
+  explanation={'Pairwise fan-out forces a phone to encrypt and upload N-1 separate ciphertexts per group message. With Sender Keys, each sender distributes their Chain Key once over pairwise sessions and thereafter encrypts/uploads a single payload (rotated when membership changes).'}
+/>
+
+## References
+- [Signal Protocol Specifications — Group Messaging & Double Ratchet](https://signal.org/docs/)
+- [Full-Text Search with Room (`@Fts4`) — Android Developers](https://developer.android.com/training/data-storage/room/defining-data#fts)
+- [Firebase Cloud Messaging High-Priority Messages — Android](https://firebase.google.com/docs/cloud-messaging/android/message-priority)

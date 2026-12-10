@@ -491,3 +491,23 @@ Use this file to persist context across tasks. Always read this before making up
 - **Goal**: Restore linear history atop `origin/main` (`c1ad9d8`, undoing local amend `fc17dd2` cleanly via `git reset --soft c1ad9d8`), create a new commit using `Devesh Ailani <devesh.ailani@gmail.com>` covering `docs/android-interview-topic-wise-guide.md` and Phases `0–4` (`13/19` Groups, `174` lessons, `82` Qs, Star badge UI & validator), and push to `origin/main`.
 - **Included Changes**: `GEMINI.md`, `docs/android-interview-topic-wise-guide.md`, `.agents/`, `src/`.
 - **Pending**: Phase `5` (Wave 4: `GROUP 13, 14, 15, 19`), Phase `6` (Wave 5: `GROUP 17, 18`), and Phase `7` (Final full audit, build, browser QA).
+
+## 2026-12-10 — Complete Phase 5 (Wave 4: GROUP 13, 14, 15, 19)
+- **Goal**: Author all Wave 4 tracks (`GROUP 13` Machine Coding, `GROUP 14` Android System Design, `GROUP 15` Advanced Android Engineering, `GROUP 19` AI for Android Developers) with 2025/2026 accuracy, zero off-guide Q&As, ★ metadata, interactive diagrams, and Simple/Mid-Level/Complex examples.
+- **Files Created**:
+  - `src/content/machine-coding/` (`4` modules, `5` ★ lessons covering `Q65, Q85–Q89`, `MC-1..5`, and `MC-PRACTICE` `60–90` min Product Listing spec).
+  - `src/content/system-design/` (`13` modules, `13` lessons, `4` ★ starred covering `Q60–Q62, Q64`, `<AndroidGuideDiagram type="image-loader-pipeline" />`, `<AndroidGuideDiagram type="checkout-state-machine" />`, WhatsApp, Stories, Nearby/Live Location, App Links).
+  - `src/content/advanced-android/` (`4` modules, `4` lessons, `1` ★ starred covering `Q63` SDUI, Native/KMP vs Flutter Impeller vs RN New Architecture, Real-time WebSockets, Maven Central via Sonatype Central Portal & Binary Compatibility Validator).
+  - `src/content/ai-for-android/` (`3` modules, `5` ★ lessons covering all `14` questions `Q71–Q84`, Gemini Nano/AICore & ML Kit GenAI APIs, BFF + SSE Flow streaming `<AndroidGuideDiagram type="ai-bff-streaming" />`, Tool Calling, Evals, AI Coding Agents & Enterprise Security).
+- **Verification**:
+  - All `17/17` implemented subject `startSlug` pointers in `src/utils/subjects.ts` verified `OK`.
+  - `verify_topics.mjs`: Passed (`201` unique slugs, `0` errors).
+  - `audit_guide_alignment.mjs --groups 01..16,19`: **100% PASSED** across `17/19` Groups (`110` modules, `201` lessons, `71` ★ starred, `113` unique guide items, `0` errors).
+  - Full `audit_guide_alignment.mjs`: `113 / 134` (`84.3%`) covered; remaining `21` items belong strictly to **Phase 6** (`GROUP 17` DSA & `GROUP 18` Career).
+  - `npm run lint`: Passed (`0` errors, `11` warnings); `npm run build`: Passed (`2,403` modules, `1.75s`); `npm run dev` running on `http://localhost:5173/`.
+- **Pending**: Phase `6` (Wave 5: `GROUP 17` DSA, `GROUP 18` Career) and Phase `7` (Final 19-Group audit, build & live browser QA).
+
+## 2026-12-10 — Commit & Push Phase 5 (Wave 4: GROUP 13, 14, 15, 19)
+- **Goal**: Commit all Phase 5 tracks (`27` new lessons across Machine Coding, System Design, Advanced Android, AI for Android) plus `.agents/memory/MEMORY.md` as a new commit authored/committed by `Devesh Ailani <devesh.ailani@gmail.com>` and push to `origin/main`.
+- **Included Changes**: `src/content/machine-coding/`, `src/content/system-design/`, `src/content/advanced-android/`, `src/content/ai-for-android/`, `.agents/memory/MEMORY.md`.
+- **Pending**: Phase `6` (Wave 5: `GROUP 17, 18`) and Phase `7` (Final 19-Group audit, build & live browser QA).

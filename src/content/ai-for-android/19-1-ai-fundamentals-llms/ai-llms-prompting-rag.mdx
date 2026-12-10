@@ -1,0 +1,302 @@
+export const meta = {
+  slug: 'ai-llms-prompting-rag',
+  title: 'AI Fundamentals, LLMs & Prompt Engineering Constraints',
+  module: '19-1-ai-fundamentals-llms',
+  difficulty: 'intermediate',
+  estimatedMinutes: 15,
+  tags: ['llm', 'transformers', 'tokens', 'generative-ai', 'prompt-engineering', 'structured-output', 'Q71', 'Q72', 'Q73'],
+  prerequisites: [],
+  related: ['ai-rag-finetuning-hallucinations', 'ai-bff-architecture-streaming-flow', 'ai-coding-assistants-agents-security'],
+  isImportant: true,
+  interviewQuestions: ['Q71', 'Q72', 'Q73'],
+  interviewCount: 3,
+  guideGroup: 'GROUP 19',
+  guideTopic: '19.1',
+  order: 1,
+}
+
+# AI Fundamentals, LLMs & Prompt Engineering Constraints
+
+## Concept
+A **Large Language Model (LLM)** does not look up facts in a database or execute deterministic business logic—it predicts the **next token** (word piece) one step at a time from probability distributions learned during training. Think of it as an ultra-capable autocomplete engine that reads your entire prompt window as context and writes the statistically strongest continuation, which is why **explicit constraints** and **schema validation** decide whether an AI feature helps users or silently breaks production.
+
+<Callout type="memory" title="Memory Hook: LLM & Prompting Core">
+- **Autoregressive prediction:** LLMs generate output token by token, conditioned on the system prompt, user input, and tokens generated so far.
+- **Concentric taxonomy:** AI (broad goal) contains ML (learning from data), which contains Deep Learning (multilayer neural nets), which contains Generative AI (transformers/diffusion creating new text, code, or media).
+- **Prompt = contract:** Good engineering prompts define repository/module scope, API compatibility, error handling, tests, negative constraints ("do not refactor unrelated files"), and verification steps.
+- **Never trust raw output:** Probabilistic text must pass JSON schema decoding and deterministic app checks before triggering any state change.
+</Callout>
+
+## Why
+Senior and Lead Android engineers are increasingly asked to integrate AI features—like conversational search, review summarization, and smart support triage—and to ship faster using AI coding workflows. Without understanding **token budgets**, **context-window limits**, **non-determinism**, and **strict prompt boundaries**, teams leak latency, blow up API bills, accept subtly broken generated Kotlin code, or let unvalidated model text drive checkout and navigation flows.
+
+## How it works
+
+### 1. Large Language Models (LLMs) and Token Prediction
+Modern LLMs (such as Gemini, Claude, and GPT families) are built on the **Transformer architecture**, primarily decoder-only stacks:
+1. **Subword Tokenization:** Text is split into integer token IDs (roughly 3–4 English characters per token, using BPE or SentencePiece) before entering the model. Both input prompt tokens and output completion tokens consume the **context window** and determine latency and cost.
+2. **Embeddings & Self-Attention:** Each token maps to a high-dimensional vector, and **self-attention layers** weigh how every earlier token relates to the current position—resolving pronouns, Kotlin variable scope, or user intent across long prompts.
+3. **Next-Token Probability & Sampling:** The final layer outputs logits over the vocabulary. Decoding controls shape creativity vs repeatability:
+   - **`temperature` (`0.0` to `1.0+`):** Near `0.0` makes output deterministic (best for JSON extraction and code edits); higher values flatten probabilities for creative writing.
+   - **`top_p` (nucleus sampling):** Restricts sampling to the smallest token set whose cumulative probability reaches `p`.
+   - **Structured Outputs / JSON Mode:** Constrained decoding forces token probabilities to zero whenever a token would violate a supplied **JSON Schema**, turning free-form prose into parseable payloads.
+4. **Inherent Limits:** LLMs have a fixed **training cutoff**, finite **context windows** (where attention quality degrades in the middle of huge prompts, known as "lost in the middle"), stochastic variance across identical calls, and **no built-in source of truth** for live prices, inventory, or user permissions.
+
+### 2. AI vs Machine Learning vs Deep Learning vs Generative AI
+Understanding this nested hierarchy keeps system-design discussions grounded—because not every smart Android feature needs a heavyweight LLM:
+- **Artificial Intelligence (AI):** The broadest umbrella—any technique enabling machines to mimic intelligent decisions, including rule engines, A* pathfinding, and ML models.
+- **Machine Learning (ML):** Algorithms that learn statistical patterns from training data rather than hand-coded `if/else` rules (e.g., linear regression, gradient-boosted trees for fraud scoring or churn prediction).
+- **Deep Learning (DL):** A subset of ML using multi-layer neural networks (CNNs for camera barcode/document scanning, RNNs, and Transformers) that learn hierarchical representations directly from raw pixels, audio, or text.
+- **Generative AI (GenAI):** Deep-learning models trained to synthesize *new* content (text, Kotlin code, images, speech) rather than merely classifying or scoring existing inputs. **LLMs** are transformer-based Generative AI models specialized for sequential tokens.
+
+*Android engineering trade-off:* If you only need OCR receipt scanning or on-device face detection, deterministic ML Kit Vision models run in milliseconds with zero hallucination risk—use GenAI only when open-ended synthesis or language reasoning is genuinely required.
+
+### 3. Prompt Engineering and Code-Generation Constraints
+A **prompt** is the structured specification sent to the model: **system instructions + context + constraints + expected output format**.
+- **For in-app AI features:** Separate trusted **system instructions** from untrusted **user input**, attach explicit JSON schemas, specify fallback behavior ("respond with `status = UNKNOWN` if context lacks the answer"), and cap `maxOutputTokens`.
+- **For Android code generation & engineering tasks:** Vague prompts ("Fix my payment code") trigger broad rewrites, invented APIs, or broken Gradle setups. High-signal prompts specify:
+  1. **Exact scope:** Repository, Gradle module (`:feature:checkout`), and target files.
+  2. **Problem & expected behavior:** Stack trace, reproduction condition, and invariants.
+  3. **Compatibility constraints:** Public API signatures, Kotlin version, minSdk, and Compose stability rules.
+  4. **Error handling & testing requirements:** Preserve `CancellationException`, handle timeouts, and add unit tests (`runTest` / Turbine).
+  5. **Negative constraints:** Explicitly state what *not* to do (e.g., "Do not refactor unrelated classes, change DI bindings, or run Gradle builds").
+  6. **Verification criteria:** How correctness will be checked (diff inspection, targeted unit tests).
+
+## Code example
+```kotlin
+import kotlinx.serialization.Serializable
+
+// Strongly typed contract expected from constrained LLM JSON output
+@Serializable
+data class SupportIntentDto(
+    val category: String,          // e.g., "ORDER_STATUS", "PRESCRIPTION_HELP", "UNKNOWN"
+    val confidenceScore: Double,
+    val missingFields: List<String>,
+    val safeReplyDraft: String
+)
+
+data class LlmRequestPayload(
+    val systemPrompt: String,
+    val userMessage: String,
+    val temperature: Double = 0.1,  // Low temperature for predictable classification
+    val maxOutputTokens: Int = 256
+)
+
+fun buildSupportTriageRequest(sanitizedUserMessage: String): LlmRequestPayload {
+    val systemInstructions = """
+        You are an Android customer-support classifier for an eyewear store.
+        Classify the user's message strictly into JSON matching SupportIntentDto.
+        Rules:
+        - Allowed categories: ORDER_STATUS, RETURN_POLICY, PRESCRIPTION_HELP, UNKNOWN.
+        - Never invent order numbers, prices, delivery dates, or refund approvals.
+        - If required info is absent, set category to UNKNOWN and list missingFields.
+    """.trimIndent()
+
+    return LlmRequestPayload(
+        systemPrompt = systemInstructions,
+        userMessage = sanitizedUserMessage,
+        temperature = 0.0,
+        maxOutputTokens = 256
+    )
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Treating prompts like deterministic business rules:** Even at `temperature = 0.0`, hardware/batching non-determinism and adversarial user text can alter outputs. Always enforce **server-side schema parsing** and **business-rule validation**.
+- **Mistake — Stuffing the entire codebase or huge logs into one prompt:** Bloats token cost, pushes latency into seconds, and triggers attention degradation ("lost in the middle"). Pass **targeted file excerpts**, exact call paths, and distilled logs.
+- **Best practice — Use negative constraints in coding prompts:** Tell assistants explicitly not to alter public interfaces, rename modules, or touch unrelated files.
+- **Best practice — Separate classification from execution:** Let the LLM parse natural language into a typed intent (`SupportIntentDto`), then let deterministic Kotlin/backend code decide the action.
+
+## Internals & performance
+- **KV-Cache & Two-Phase Inference:** LLM inference has two distinct latency stages: **Prefill** (processing all input tokens in parallel, creating the Key-Value attention cache—determines **Time To First Token / TTFT**) and **Decode** (generating one token per forward pass sequentially—memory-bandwidth bound). Long system prompts inflate TTFT unless providers cache shared prompt prefixes (**Prompt Caching**).
+- **Token Economics on Mobile:** Verbose few-shot examples repeated on every mobile chat turn multiply cost linearly. Keeping system instructions concise and capping `maxOutputTokens` directly improves both battery/radio time and p95 latency.
+
+## Interview Q&A
+
+### Q71. What is an LLM, and how does it work?
+A **Large Language Model (LLM)** is a neural network—typically a **Transformer** trained on massive corpora—that learns statistical relationships across language, code, and structured patterns. At inference time, it tokenizes your prompt into subword IDs, applies **self-attention** across the context window, and generates output **autoregressively**, predicting one token at a time conditioned on the prompt and previously emitted tokens.
+
+In Android apps, LLMs power natural-language search, chat support, review summarization, and structured intent extraction. However, because generation is **probabilistic rather than factual lookup**, key production limits include **hallucinations**, **prefill/decode latency**, **token/context limits**, **output variance**, and **data privacy risks**—so I never let raw model output trigger business-critical mutations without schema and backend validation.
+
+#### Simple Example
+```kotlin
+// Minimal representation of next-token generation parameters sent to a backend LLM gateway
+data class CompletionConfig(
+    val prompt: String,
+    val temperature: Double = 0.2, // Low randomness for consistent extraction
+    val maxTokens: Int = 150       // Caps decode time and token cost
+)
+```
+
+#### Mid-Level Example
+```kotlin
+// Android ViewModel delegating natural-language review summary to a backend repository
+// and validating length/empty states before rendering UI
+sealed interface SummaryUiState {
+    data object Idle : SummaryUiState
+    data object Loading : SummaryUiState
+    data class Ready(val bullets: List<String>) : SummaryUiState
+    data class Error(val message: String) : SummaryUiState
+}
+
+interface ReviewAiRepository {
+    suspend fun summarizeProductReviews(productId: String): Result<List<String>>
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production token-budget guard + strict JSON decoding before driving Android UI state
+import kotlinx.serialization.json.Json
+
+class SafeIntentParser(private val json: Json) {
+    private val maxCharsForContext = 2_400 // Keeps prompt safely within token budget & low TTFT
+
+    fun prepareBoundedInput(rawTranscript: String): String =
+        rawTranscript.trim().take(maxCharsForContext)
+
+    fun parseOrFallback(rawModelJson: String): SupportIntentDto {
+        return runCatching {
+            val parsed = json.decodeFromString<SupportIntentDto>(rawModelJson)
+            require(parsed.confidenceScore in 0.0..1.0)
+            parsed
+        }.getOrElse {
+            SupportIntentDto(
+                category = "UNKNOWN",
+                confidenceScore = 0.0,
+                missingFields = listOf("valid_structured_response"),
+                safeReplyDraft = "Let me connect you with a support specialist."
+            )
+        }
+    }
+}
+```
+
+### Q72. What is the difference between AI, ML, deep learning and generative AI?
+These four concepts form **concentric subsets** rather than competing technologies:
+- **AI (Artificial Intelligence):** The broadest discipline—any system performing tasks associated with human intelligence (from deterministic rule engines to search and ML).
+- **Machine Learning (ML):** A subset of AI where systems learn decision boundaries or patterns directly from labeled or unlabeled data instead of hard-coded rules.
+- **Deep Learning (DL):** A subset of ML using multi-layer neural networks (such as CNNs and Transformers) capable of learning complex hierarchical features from raw text, images, or audio.
+- **Generative AI (GenAI):** A subset of Deep Learning focused on **synthesizing new artifacts** (text, code, images, audio) rather than just predicting a class label or numeric score. An **LLM** is a transformer-based Generative AI model specialized for sequential text/code tokens.
+
+On Android, picking the *smallest sufficient tier* saves latency, battery, and failure surface: use deterministic rules for eligibility checks, lightweight ML/DL (e.g., ML Kit Barcode/OCR) for perception, and GenAI/LLMs only when open-ended synthesis is required.
+
+#### Simple Example
+```kotlin
+// Rule-based AI (no ML needed) vs ML classification score threshold
+fun isEligibleForExpressReturn(daysSinceDelivery: Int): Boolean = daysSinceDelivery <= 14
+
+fun isFraudRiskHigh(mlFraudProbability: Float): Boolean = mlFraudProbability >= 0.85f
+```
+
+#### Mid-Level Example
+```kotlin
+// Choosing the right tier per Android feature in a commerce app
+enum class IntelligenceTier { RULE_ENGINE, CLASSIC_ML, DEEP_LEARNING_VISION, GENERATIVE_LLM }
+
+fun selectModelTier(feature: String): IntelligenceTier = when (feature) {
+    "cart_discount_validation" -> IntelligenceTier.RULE_ENGINE          // Deterministic math
+    "delivery_eta_regression" -> IntelligenceTier.CLASSIC_ML            // Tabular features
+    "prescription_ocr_scan" -> IntelligenceTier.DEEP_LEARNING_VISION    // ML Kit Text Recognition
+    "conversational_style_advice" -> IntelligenceTier.GENERATIVE_LLM    // Open-ended text synthesis
+    else -> IntelligenceTier.RULE_ENGINE
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production pipeline combining deterministic ML perception with bounded GenAI synthesis
+interface PrescriptionOcrEngine {
+    suspend fun extractNumericFields(bitmapBytes: ByteArray): Result<Map<String, String>>
+}
+
+interface FrameStylistAssistant {
+    suspend fun explainLensRecommendation(
+        verifiedRxFields: Map<String, String>,
+        userLifestyleNotes: String
+    ): Result<String>
+}
+
+class EyewearConsultationUseCase(
+    private val ocrEngine: PrescriptionOcrEngine, // Deep Learning perception (high precision)
+    private val stylist: FrameStylistAssistant    // Generative AI explanation (natural language)
+) {
+    suspend fun consult(scanBytes: ByteArray, lifestyleNotes: String): Result<String> {
+        val rxFields = ocrEngine.extractNumericFields(scanBytes).getOrElse { return Result.failure(it) }
+        // Numeric sphere/cylinder values come from deterministic OCR validation, never guessed by the LLM
+        return stylist.explainLensRecommendation(rxFields, lifestyleNotes.take(400))
+    }
+}
+```
+
+### Q73. What is a prompt, and how do you write a good one?
+A **prompt** is the complete specification passed to a model—combining **role/instructions**, **grounded context**, **hard constraints**, and the **expected output contract**. Writing a strong prompt is similar to writing an airtight engineering ticket: ambiguity causes the model to guess defaults, refactor unrelated code, or invent unsupported APIs.
+
+For Android code-generation and debugging tasks, a high-signal prompt specifies:
+1. **Repository/module and exact files** (`:feature:checkout`, `CheckoutViewModel.kt`).
+2. **Concrete problem and expected behavior** (repro path, invariants).
+3. **Technical constraints** (public API compatibility, Compose stability, minSdk, coroutine cancellation safety).
+4. **Error-handling and testing expectations** (preserve `CancellationException`, write `runTest` unit tests).
+5. **Negative constraints** (do *not* refactor unrelated files, add unapproved dependencies, or run full builds if disallowed).
+6. **Verification method** (which tests or static checks validate the fix).
+
+#### Simple Example
+```text
+Explain why calling StateFlow.value = state.copy(...) concurrently from two coroutines
+can drop updates, and show the 5-line fix using MutableStateFlow.update { }.
+Keep the snippet under 15 lines in Kotlin 2.0.
+```
+
+#### Mid-Level Example
+```text
+Context: Module :feature:search, files SearchViewModel.kt and SearchRepository.kt.
+Task: Debounce search queries by 300ms and cancel older in-flight API calls when a new query arrives.
+Constraints:
+- Keep SearchUiState public properties unchanged.
+- Do not catch CancellationException inside flow operators.
+- Add a unit test using kotlinx-coroutines-test and Turbine.
+Do not modify Retrofit interfaces or unrelated screens.
+```
+
+#### Complex / Production Example
+```text
+Role: Senior Android Engineer debugging a production payment regression.
+Scope: Inspect only :feature:payment/CheckoutStateMachine.kt and :data:payment/PaymentRepoImpl.kt.
+Problem: When SocketTimeoutException happens on POST /v1/payments/charge, users see "Try again"
+and double-tap, creating a second charge.
+Requirements:
+1. Trace the exact failure path and explain the root cause before editing.
+2. Propose the minimal diff transitioning to PendingVerification and reconciling via GET /v1/payments/{orderId}.
+3. Keep all public methods of CheckoutStateMachine backward-compatible for callers in :app.
+4. Add regression tests simulating timeout -> process restart -> reconciliation success.
+Negative Constraints:
+- Do NOT refactor DI modules, introduce third-party libraries, or run a full Gradle assemble build.
+Verification: Run only `:feature:payment:testDebugUnitTest` and report exact pass/fail output.
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"An LLM is a transformer-based generative AI model—inside the AI -> ML -> Deep Learning -> GenAI hierarchy—that predicts output one token at a time rather than looking up guaranteed facts. That makes it great for summarization, semantic search, and drafting code, but prone to hallucinations, latency, and token-limit issues. So I write prompts like strict engineering specs—with exact module scope, API constraints, negative rules, and test requirements—and validate structured JSON outputs deterministically before trusting any business action."
+</Callout>
+
+## Quick revision
+- **LLM mechanism:** Transformer self-attention + autoregressive next-token prediction over a bounded context window.
+- **Taxonomy:** AI `>` ML `>` Deep Learning `>` Generative AI (LLMs); choose deterministic rules or lightweight ML when open-ended generation is unnecessary.
+- **Decoding parameters:** Lower `temperature` (`0.0–0.2`) + schema enforcement produce predictable structured JSON.
+- **Prompt discipline:** Specify module scope, expected behavior, API/error constraints, negative rules ("do not refactor X"), and verification tests.
+
+<QuickCheck
+  question={'When generating Kotlin fixes with an AI coding tool in a production multi-module Android repo, which constraint most effectively prevents unintended regressions?'}
+  options={[
+    "Setting temperature to 1.0 so the model explores creative architectures",
+    "Asking 'Fix my payment bug cleanly' without mentioning files so it scans the entire workspace",
+    "Specifying exact module/file bounds, public API compatibility, negative constraints against unrelated refactoring, and targeted regression tests",
+    "Removing all unit tests so the generated diff stays shorter"
+  ]}
+  correctIndex={2}
+  explanation={'Bounding file scope, preserving public API signatures, adding explicit negative constraints ("do not refactor unrelated classes"), and requiring targeted regression tests keep diffs minimal and verifiable.'}
+/>
+
+## References
+- [Android AI Overview (On-device & Cloud)](https://developer.android.com/ai/overview)
+- [Google AI for Developers — Prompt Engineering & Structured Outputs](https://ai.google.dev/gemini-api/docs/structured-output)
+- [Kotlin Serialization Guide](https://kotlinlang.org/docs/serialization.html)

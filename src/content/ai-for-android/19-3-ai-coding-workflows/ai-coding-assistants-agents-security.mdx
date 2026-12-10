@@ -1,0 +1,371 @@
+export const meta = {
+  slug: 'ai-coding-assistants-agents-security',
+  title: 'AI Coding Assistants, Autonomous Agents, Crash Debugging & Data Security',
+  module: '19-3-ai-coding-workflows',
+  difficulty: 'intermediate',
+  estimatedMinutes: 16,
+  tags: ['ai-assistants', 'ai-agents', 'debugging', 'r8', 'security', 'pii', 'privacy', 'Q81', 'Q82', 'Q83', 'Q84'],
+  prerequisites: ['ai-llms-prompting-rag'],
+  related: ['r8-proguard-shrinking-obfuscation-rules', 'security-keystore-tink-ssl-owasp', 'ai-tool-calling-and-evals'],
+  isImportant: true,
+  interviewQuestions: ['Q81', 'Q82', 'Q83', 'Q84'],
+  interviewCount: 4,
+  guideGroup: 'GROUP 19',
+  guideTopic: '19.3',
+  order: 1,
+}
+
+# AI Coding Assistants, Autonomous Agents, Crash Debugging & Data Security
+
+## Concept
+An **AI coding assistant** is like a sharp pair-programmer sitting beside you suggesting diffs for your review, whereas an **AI agent** can actually open files, run tests, inspect failures, and iterate across multiple steps on its own. Both dramatically accelerate Android navigation, test authoring, and production crash triage—but only when engineers verify generated code independently, trace true root causes instead of band-aid null checks, restrict agent permissions, and never leak company source code, signing keys, tokens, or customer PII.
+
+<Callout type="memory" title="Memory Hook: Senior AI Engineering Discipline">
+- **Proposal, not authority:** Scrutinize every AI-generated diff for coroutine cancellation, Compose recomposition/lifecycle, Room migration, and payment/auth correctness.
+- **Root cause over symptom patch:** Supply deobfuscated R8 traces + logs, verify *why* a state became invalid, add a regression test, and track Crashlytics/Play Vitals after rollout.
+- **Assistant vs Agent:** Assistants respond turn-by-turn; agents run multi-step observe-think-act tool loops—requiring bounded permissions, sandboxing, and human approval gates.
+- **Secret & PII hygiene:** Use enterprise zero-retention approved tools and redact `.env`, `local.properties`, keystores, JWTs, and customer data before prompting.
+</Callout>
+
+## Why
+At 5–10 YOE, engineering velocity is no longer bottlenecked by typing boilerplate—it is bottlenecked by **code review quality**, **root-cause debugging**, and **security governance**. Blindly accepting AI suggestions introduces subtle `CancellationException` swallowing, broken ProGuard/R8 rules, unlicensed snippet copy-paste, or accidental leaks of customer PII and signing secrets into external model training logs.
+
+## How it works
+
+### 1. Using AI Coding Assistants in Android Development
+Effective Senior engineers treat coding assistants as **high-speed accelerators**, never autonomous authorities:
+- **High-ROI tasks:** Exploring unfamiliar multi-module call paths, writing boilerplate DTO mappers, generating parameterized `runTest`/Turbine unit tests, spotting repetitive lint/refactor patterns, and explaining legacy Java/XML internals.
+- **Mandatory diff review checklist:**
+  - Verify **coroutine structured concurrency** (no `GlobalScope`, no swallowed `CancellationException`).
+  - Verify **Compose stability and side effects** (`LaunchedEffect` keys, `rememberUpdatedState`, avoiding allocations during composition).
+  - Verify **R8/Room/Serialization compatibility** (`@Keep` / `@Serializable` rules, database migrations).
+- **Sensitive flows:** For payments, OAuth/PKCE token refresh, biometric/Keystore crypto, and PII handling, independently verify every branch, edge case, and security rule regardless of how clean the generated diff looks.
+
+### 2. Using AI Agents to Debug Production Crashes
+When triaging a Firebase Crashlytics or Google Play Vitals issue with an AI agent, follow a disciplined **evidence-first loop**:
+1. **Deobfuscate & Sanitize Inputs:** Upload `mapping.txt` so stack traces resolve real Kotlin classes/lines, attach reproduction breadcrumbs and device OS/API metadata, and scrub all user emails/tokens/payloads.
+2. **Locate Call Paths:** Direct the agent to inspect the crashing call site and callers across relevant modules.
+3. **Challenge Symptom Patches:** Never accept a knee-jerk `?.let { }` or `try/catch` that hides an illegal invariant. Ask the agent to trace *how* the null, detached `Fragment`, or closed `SQLite` connection occurred (e.g., process death restoration or race condition).
+4. **Minimal Diff + Regression Test:** Apply the smallest safe fix, write a deterministic unit/instrumentation test reproducing the exact pre-fix failure, and verify the test fails before and passes after.
+5. **Post-Rollout Monitoring:** Watch staged rollout crash-free sessions in Play Vitals / Crashlytics to confirm the crash signature drops to zero without triggering secondary ANRs.
+
+### 3. AI Assistant vs AI Agent
+| Dimension | AI Coding Assistant | AI Coding Agent |
+| --- | --- | --- |
+| Execution Model | Single-turn / chat Q&A proposing diffs or explanations | Multi-step loop: plan -> call tool -> observe output -> iterate |
+| Capabilities | Reads pasted/IDE context, generates snippets | Inspects repo files, runs shell/Gradle tests, reads compiler errors, edits files |
+| Primary Risk | Subtle hallucinated APIs or unchecked code pasted by dev | Unintended broad edits, destructive commands, secret exfiltration |
+| Required Guardrails | Prompt constraints + manual diff review + tests | **Least-privilege tool permissions**, sandboxed runtime, success criteria, **human approval gates** |
+
+### 4. Protecting Company Code, Credentials, and Customer Data
+Using unvetted AI tools creates three real enterprise risks: **IP leakage**, **credential exposure**, and **license/supply-chain contamination**:
+- **Approved Enterprise Tools & Retention:** Only send proprietary source code to company-approved tools configured with **Zero Data Retention (ZDR)** and contractual "no training on customer inputs" guarantees.
+- **Zero-Secret Rule:** Never paste `.jks`/`.keystore` passwords, `google-services.json` private secrets, `local.properties` API keys, bearer JWTs, or production SQL dumps into any AI prompt. Use `.aiignore` / secret-scanning pre-commit hooks.
+- **Customer PII Redaction:** Replace real customer names, phone numbers, prescription values, and order IDs in crash logs with synthetic fixtures before sharing.
+- **License & Dependency Hygiene:** Check that generated code does not introduce unapproved third-party dependencies, known CVEs, or copyleft-licensed snippets incompatible with your distribution policy.
+
+## Code example
+```kotlin
+// Example: Debugging a Crashlytics IllegalStateException in an Android checkout screen.
+// Bad AI quick-fix vs Senior root-cause fix + regression test.
+
+// BAD AI PATCH (masks state corruption by swallowing exception):
+// fun onPaymentCallback(result: String) {
+//     try { submitOrder(result) } catch (_: IllegalStateException) {}
+// }
+
+// GOOD ROOT-CAUSE FIX: handle process death restoration & idempotent guard properly
+sealed interface ScreenState {
+    data object Idle : ScreenState
+    data class Processing(val orderId: String) : ScreenState
+    data class Confirmed(val orderId: String) : ScreenState
+}
+
+class OrderConfirmationHandler(
+    private val restorePendingOrderId: suspend () -> String?,
+    private val confirmOrderOnServer: suspend (String) -> Boolean
+) {
+    suspend fun handleGatewayReturn(inMemoryState: ScreenState): ScreenState {
+        // Root cause: Android killed the process while user was in external UPI/bank app,
+        // resetting inMemoryState back to Idle on return!
+        val orderId = when (inMemoryState) {
+            is ScreenState.Processing -> inMemoryState.orderId
+            ScreenState.Idle -> restorePendingOrderId()
+            is ScreenState.Confirmed -> return inMemoryState // Already handled idempotently
+        } ?: return ScreenState.Idle
+
+        val ok = confirmOrderOnServer(orderId)
+        return if (ok) ScreenState.Confirmed(orderId) else ScreenState.Idle
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Accepting "green build" AI fixes that silenced a crash:** Changing `requireNotNull(orderId)` into `orderId ?: return` turns a visible crash into silent lost revenue where orders stay stuck unpaid. Always verify *invariant restoration*.
+- **Mistake — Pasting obfuscated stack traces without R8 `mapping.txt`:** Without exact symbol names (`a.b.c()` -> `CheckoutCoordinator.confirm()`), the model guesses wrong call paths.
+- **Mistake — Letting autonomous agents hold unrestricted shell/production DB credentials:** Grant read-only repo tools and isolated test sandboxes; require explicit human confirmation before destructive Git, network, or deployment commands.
+- **Best practice — Add an `.aiignore` and CI secret scanner:** Block `.keystore`, `.pem`, `.env`, `local.properties`, and crash payload fixtures from ever entering IDE assistant context automatically.
+
+## Internals & performance
+- **Why Agent Tool Loops Compound Risk & Token Cost:** An autonomous agent executing 12 iterative `readFile -> edit -> runTest` steps accumulates the full history of file reads and compiler logs in its context window (`O(steps * context_size)` tokens). Bounding agent scope to specific Gradle modules (`:feature:checkout:testDebugUnitTest` instead of `./gradlew test`) cuts latency, token bills, and blast radius dramatically.
+- **R8 Mapping & ReTrace Integration:** Running Android's `retrace` CLI (using `build/outputs/mapping/release/mapping.txt`) deterministically reconstructs inline function frames and line numbers *before* passing a single sanitized trace to an AI debugging agent.
+
+## Interview Q&A
+
+### Q81. How do you use AI coding assistants in Android development?
+I treat AI coding assistants as a **fast proposal generator, not an authority**. I use them aggressively for high-leverage tasks—navigating unfamiliar multi-module call paths, generating targeted unit/Turbine tests, drafting repetitive mappers, and summarizing complex legacy diffs—while applying strict Senior engineering guardrails:
+1. **Provide tight constraints upfront:** Scope prompts to exact modules/files, public API guarantees, and negative rules against unrelated refactoring.
+2. **Scrutinize every diff manually:** Check Compose stability and side-effect keys, coroutine structured concurrency and `CancellationException` propagation, R8/Proguard rules, and Room schema invariants.
+3. **Independently verify sensitive flows:** For payments, OAuth/PKCE, Keystore encryption, and customer PII, I validate every failure mode and security control myself and run targeted tests rather than assuming generated code is safe.
+
+#### Simple Example
+```kotlin
+// Using an assistant to generate focused parameterized unit-test cases, then verifying assertions
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class PriceFormatterTest {
+    @Test
+    fun formatsCurrencyWithoutFloatingPointDrift() {
+        assertEquals("₹1,499", formatInrFromPaise(149_900L))
+        assertEquals("₹0", formatInrFromPaise(0L))
+    }
+
+    private fun formatInrFromPaise(paise: Long): String =
+        if (paise == 0L) "₹0" else "₹%,d".format(java.util.Locale.US, paise / 100)
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Catching a subtle AI-generated coroutine bug during diff review:
+// AI suggested runCatching around suspend work, which accidentally swallows CancellationException!
+class SafeProfileLoader(private val api: suspend () -> String) {
+    // Verified Senior fix: rethrow CancellationException explicitly so Compose/ViewModel exit cancels cleanly
+    suspend fun loadSafe(): Result<String> = try {
+        Result.success(api())
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Reviewing AI-suggested payment/auth code: adding idempotency & non-blocking Mutex protection
+// that the initial AI snippet omitted
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+class VerifiedTokenRefresher(
+    private val refreshTokenCall: suspend (String) -> String,
+    private val readRefreshToken: suspend () -> String,
+    private val saveAccessToken: suspend (String) -> Unit
+) {
+    private val mutex = Mutex()
+    private var latestAccessToken: String? = null
+
+    // Prevents thundering-herd 401 refresh storms when 5 concurrent API calls fail simultaneously
+    suspend fun refreshSingleFlight(failedAccessToken: String): String = mutex.withLock {
+        val current = latestAccessToken
+        if (current != null && current != failedAccessToken) {
+            return@withLock current
+        }
+        val refreshed = refreshTokenCall(readRefreshToken())
+        latestAccessToken = refreshed
+        saveAccessToken(refreshed)
+        return@withLock refreshed
+    }
+}
+```
+
+### Q82. How would you use an AI agent to debug a production crash?
+My crash-debugging workflow with an AI agent is **evidence-driven and verification-gated**:
+1. **Supply clean diagnostics:** Provide the **R8-deobfuscated stack trace**, sanitized breadcrumbs, app version, and OS/device reproduction details.
+2. **Map call paths & trace root cause:** Direct the agent to locate involved files and trace *why* the illegal state happened (e.g., process death, lifecycle race, or thread violation)—never accepting a cosmetic null check that hides broken state.
+3. **Request minimal diff + risk list:** Ask for the smallest plausible change, call-site impacts, and potential side effects.
+4. **Write a failing-then-passing regression test:** Reproduce the exact crash condition in a unit/UI test before verifying the fix.
+5. **Validate & monitor rollout:** Run targeted module tests, review the final diff manually, and monitor Crashlytics / Google Play Vitals crash-free rate during staged rollout.
+
+#### Simple Example
+```text
+Crash Triage Prompt Template:
+- Deobfuscated stack trace: IllegalStateException at OrderConfirmationHandler.kt:28
+- Condition: User opens external bank app, OS kills app process, user returns via Activity result.
+- Task: Explain root cause from :feature:checkout files before proposing any code change.
+```
+
+#### Mid-Level Example
+```kotlin
+// Regression test reproducing process-death crash condition before confirming the fix
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OrderConfirmationRegressionTest {
+    @Test
+    fun recoversOrderFromPersistedIntentWhenMemoryStateResetsToIdle() = runTest {
+        val handler = OrderConfirmationHandler(
+            restorePendingOrderId = { "ORD-991002" },
+            confirmOrderOnServer = { id -> id == "ORD-991002" }
+        )
+        val result = handler.handleGatewayReturn(inMemoryState = ScreenState.Idle)
+        assertTrue(result is ScreenState.Confirmed)
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production crash triage checklist encoded into a CI / agent debugging harness
+data class CrashInvestigationPacket(
+    val issueId: String,
+    val retracedStackTrace: String,      // Output of R8 retrace using release mapping.txt
+    val sanitizedBreadcrumbs: List<String>, // User PII & auth headers stripped
+    val targetModule: String,             // e.g., ":feature:checkout"
+    val targetedTestCommand: String       // e.g., "./gradlew :feature:checkout:testDebugUnitTest"
+)
+
+fun validateAgentCrashProposal(
+    packet: CrashInvestigationPacket,
+    touchesOnlyTargetScope: Boolean,
+    includesRegressionTest: Boolean,
+    preservesInvariantsInsteadOfSwallowing: Boolean
+): Boolean {
+    require(packet.retracedStackTrace.isNotBlank()) { "Deobfuscate stack trace before agent triage" }
+    return touchesOnlyTargetScope && includesRegressionTest && preservesInvariantsInsteadOfSwallowing
+}
+```
+
+### Q83. What is the difference between an AI assistant and an AI agent?
+An **AI assistant** works primarily in a **turn-based reactive loop**: you ask a question or provide code, and it explains concepts or proposes a snippet for you to apply. An **AI agent** operates inside an **autonomous multi-step execution loop**: given a goal, it invokes tools (reading files, searching symbols, editing code, running Gradle unit tests), observes tool outputs and errors, and iteratively adjusts its plan until the goal is met or blocked.
+
+Because an agent can mutate files and run commands autonomously, **bounded permissions, sandboxing, explicit success criteria, diff review, and human approval gates** become critical engineering controls as autonomy increases.
+
+#### Simple Example
+```text
+Assistant flow:
+Dev -> "Why did this LazyColumn item recompose?" -> Model replies with explanation & snippet.
+
+Agent flow:
+Dev -> "Fix unnecessary recompositions in CartScreen and verify tests pass."
+Agent -> reads CartScreen.kt -> edits @Immutable model -> runs :feature:cart:testDebugUnitTest -> reads failure -> fixes test -> presents verified diff.
+```
+
+#### Mid-Level Example
+```kotlin
+// Modeling bounded tool permissions for an engineering agent
+enum class AgentCapability { READ_FILES, EDIT_MODULE_KOTLIN, RUN_UNIT_TESTS, GIT_PUSH, READ_SECRETS }
+
+data class AgentSandboxPolicy(
+    val allowedCapabilities: Set<AgentCapability> = setOf(
+        AgentCapability.READ_FILES,
+        AgentCapability.EDIT_MODULE_KOTLIN,
+        AgentCapability.RUN_UNIT_TESTS
+    ),
+    val requireHumanApprovalFor: Set<AgentCapability> = setOf(AgentCapability.GIT_PUSH),
+    val maxSteps: Int = 15
+)
+```
+
+#### Complex / Production Example
+```kotlin
+// Production agent loop guardrails: bounded step budget, path allowlist, and human gate on external side effects
+class SafeAgentRunner(
+    private val allowedPathPrefixes: List<String>,
+    private val blockedCommands: Set<String> = setOf("rm -rf", "git push", "curl", "keytool")
+) {
+    fun authorizeFileEdit(relativePath: String): Boolean {
+        if (relativePath.contains("..") || relativePath.endsWith(".jks") || relativePath.endsWith(".properties")) {
+            return false
+        }
+        return allowedPathPrefixes.any { relativePath.startsWith(it) }
+    }
+
+    fun authorizeShellCommand(cmd: String): Boolean {
+        val normalized = cmd.trim().lowercase()
+        return blockedCommands.none { normalized.contains(it) }
+    }
+}
+```
+
+### Q84. How do you protect company code and data when using AI tools?
+I enforce a strict four-layer defense whenever using AI coding tools or integrating AI services:
+1. **Approved Enterprise Tooling & Retention Rules:** Use only company-approved AI tools configured with **Zero Data Retention (ZDR)** and contractual opt-outs from model training on proprietary source code.
+2. **Zero Secrets & Zero Customer PII:** Never submit signing keys (`.jks`), `local.properties` API keys, OAuth tokens, payment tokens, or customer PII (emails, phones, prescriptions, order payloads) to any unapproved tool—enforce `.aiignore` and pre-commit secret scanning.
+3. **Supply-Chain & License Verification:** Audit AI-suggested dependencies for CVEs, hallucinated package names (slopsquatting), and license compatibility (e.g., avoiding accidental GPL contamination in proprietary apps).
+4. **Human Review & Automated Tests:** Keep mandatory peer code review, static analysis (Detekt/ktlint), and CI tests as hard gates before merging any AI-assisted commit.
+
+#### Simple Example
+```text
+# .aiignore — exclude secrets, keystores, and local developer config from IDE AI indexing
+*.jks
+*.keystore
+local.properties
+google-services.json
+.env*
+fixtures/prod_customer_dumps/
+```
+
+#### Mid-Level Example
+```kotlin
+// Redacting tokens, emails, and phone numbers from crash diagnostics before pasting into an approved tool
+object CrashLogRedactor {
+    private val bearerRegex = Regex("Bearer\\s+[A-Za-z0-9._-]+", RegexOption.IGNORE_CASE)
+    private val emailRegex = Regex("[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+")
+    private val phoneRegex = Regex("\\+?\\d[\\d\\s-]{8,14}\\d")
+
+    fun sanitizeForDebugging(rawLog: String): String = rawLog
+        .replace(bearerRegex, "Bearer [REDACTED_TOKEN]")
+        .replace(emailRegex, "[REDACTED_EMAIL]")
+        .replace(phoneRegex, "[REDACTED_PHONE]")
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Automated pre-prompt / CI policy validator blocking leaks & unapproved dependency hallucinations
+data class AiPromptSecurityCheck(
+    val blockedSecretPatterns: List<Regex> = listOf(
+        Regex("AIza[0-9A-Za-z_-]{35}"),          // Google API key pattern
+        Regex("sk-[A-Za-z0-9]{20,}"),            // Secret key prefix
+        Regex("-----BEGIN (RSA|PRIVATE) KEY-----")
+    ),
+    val approvedMavenGroups: Set<String> = setOf("androidx.", "org.jetbrains.", "com.squareup.", "com.google.")
+) {
+    fun containsSensitiveSecret(text: String): Boolean =
+        blockedSecretPatterns.any { it.containsMatchIn(text) }
+
+    fun isDependencyApproved(groupArtifact: String): Boolean =
+        approvedMavenGroups.any { groupArtifact.startsWith(it) }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"I treat AI coding assistants as proposal engines rather than authorities—reviewing every diff for coroutine cancellation, Compose stability, and security, and validating sensitive payment or auth flows independently. When an AI agent debugs a crash—where an agent loops through tools rather than just answering one turn—I feed it R8-deobfuscated traces and sanitized logs, insist on root-cause fixes with regression tests rather than cosmetic null checks, restrict agent permissions to scoped directories, and protect company code using zero-retention enterprise tools, `.aiignore` rules, and strict PII/secret redaction."
+</Callout>
+
+## Quick revision
+- **Coding assistant mindset:** Always inspect diffs manually; verify coroutine cancellation, Compose stability, R8 rules, and payment/auth edge cases.
+- **Agent crash triage:** Deobfuscate R8 trace -> locate root cause -> minimal fix -> regression test -> Crashlytics/Play Vitals monitoring.
+- **Assistant vs Agent:** Assistants respond single-turn; agents execute multi-step tool loops requiring sandboxing and approval gates.
+- **Code & PII security:** Use enterprise ZDR tools, exclude keystores/secrets via `.aiignore`, scrub customer PII, and verify licenses/dependencies.
+
+<QuickCheck
+  question={'An AI debugging agent fixes a production NullPointerException in CheckoutActivity by wrapping the call in try { ... } catch (_: Exception) {}. Why should a Senior engineer reject this PR?'}
+  options={[
+    "Kotlin requires explicit catch parameter names",
+    "Silencing the exception masks the underlying state/process-death root cause, can swallow CancellationException, and leaves the user in an inconsistent checkout state with zero regression test",
+    "try/catch blocks fail R8 compilation in release builds",
+    "AI agents are not allowed to edit Activity files"
+  ]}
+  correctIndex={1}
+  explanation={'Cosmetic exception swallowing hides broken invariants (like missing state restoration after process death) and can break coroutine cancellation; always trace the root cause and back the minimal fix with a regression test.'}
+/>
+
+## References
+- [Android Developers — Debugging Crashes & Play Vitals](https://developer.android.com/topic/performance/vitals/crash)
+- [Android R8 Shrinking & Deobfuscation (ReTrace)](https://developer.android.com/build/shrink-code)
+- [Android Security Best Practices](https://developer.android.com/topic/security/best-practices)

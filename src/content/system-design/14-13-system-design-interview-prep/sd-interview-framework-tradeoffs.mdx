@@ -1,0 +1,189 @@
+export const meta = {
+  slug: 'sd-interview-framework-tradeoffs',
+  title: 'Mobile System Design Interview Framework: 45-Minute Blueprint & Trade-Off Playbook',
+  module: '14-13-system-design-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 15,
+  tags: ['interview-framework', 'hld', 'lld', 'sequence-diagram', 'database-design', 'trade-offs', 'bottlenecks'],
+  prerequisites: ['sd-fundamentals-hld-lld'],
+  related: [
+    'sd-image-loading-library-coil',
+    'sd-file-downloader-process-death',
+    'sd-analytics-sdk-design',
+    'sd-scalable-checkout-and-mobile-systems',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 14',
+  guideTopic: '14.13',
+  order: 1,
+}
+
+# Mobile System Design Interview Framework: 45-Minute Blueprint & Trade-Off Playbook
+
+## Concept
+A **Mobile System Design interview** tests how you structure an ambiguous 45-minute problem under time pressure—moving smoothly from **requirement clarification** and **client-server boundaries** down to **Kotlin APIs**, **Room schemas**, **concurrency sequences**, and **bottleneck trade-offs** without getting lost in backend server infrastructure or superficial buzzwords.
+
+Think of the 45-minute session like conducting an architectural walkthrough on a whiteboard: spend the first 5 minutes checking the terrain (**Requirements & Constraints**), sketch the big rooms (**HLD Component Diagram**), zoom into the plumbing and wiring (**API, Database, Class & Sequence Diagrams**), and spend the final 10 minutes stress-testing weak beams (**Scalability, Bottlenecks & Trade-Offs**).
+
+<Callout type="memory" title="Memory Hook: 45-Minute Mobile Design Pacing">
+- **Min 0–6 (Clarify & Scope):** Functional scope + mobile NFRs (offline? process death? target memory/battery? min SDK / Android 14–16 FGS rules? SDK vs App feature?).
+- **Min 6–15 (HLD & Boundaries):** Draw UI -> Coordinator/Repo -> Local Store (Room/Files) -> Background Scheduler (`WorkManager`) -> Transport (REST/WebSocket/CDN).
+- **Min 15–32 (Deep LLD):** Public Kotlin API, Room schema + indices, class responsibilities, and one end-to-end **Sequence Diagram** (including failure/retry path!).
+- **Min 32–45 (Stress Test):** Identify top 3 client bottlenecks (Main thread, memory peak, battery/radio, SQLite locks, process death) and argue concrete trade-offs.
+</Callout>
+
+## Why
+Strong Android engineers frequently fail system design rounds not because they lack knowledge, but because they spend 25 minutes designing backend Kafka clusters instead of mobile client mechanics—or dive straight into writing a Room `@Entity` before confirming whether offline writes or process death survival are even required. Having a repeatable 45-minute playbook keeps you driving the conversation like a Staff/Lead engineer.
+
+## How it works
+
+### 1. Requirement Gathering (Minutes 0–6)
+Ask targeted questions that narrow scope and immediately signal mobile maturity:
+- **Scale & Cardinality:** Are we syncing 200 items or 100,000 messages? 1 MB thumbnails or 4 GB offline videos?
+- **Offline & Durability:** Does the feature only show cached reads, or must mutations/downloads/payments survive offline mode and **process death**?
+- **Latency & Freshness:** Real-time sub-second (`WebSocket` / `SSE`) or eventual consistency (`WorkManager` + `stale-while-revalidate`)?
+- **Platform & Delivery Scope:** Internal app module (ViewModel/Compose/Hilt) or standalone multi-app SDK (strict zero-bloat transitive dependencies, Kotlin DSL, Java interop)?
+
+### 2. Architecture Diagram (Minutes 6–12)
+Draw clean left-to-right or top-to-bottom client boundaries before writing code:
+```text
+Compose UI / View  --->  Coordinator / ViewModel  --->  Domain UseCases
+                                                            |
+            +-----------------------------------------------+----------------------------------+
+            v                                               v                                  v
+  Local SSOT (Room + Files)                     Background Engine (WorkManager)       Transport (OkHttp/WS)
+```
+State explicitly which component is the **Single Source of Truth (`SSOT`)** and where **serialization**, **caching**, and **encryption** live.
+
+### 3. Component Design (Minutes 12–18)
+Break the middle layer into focused, testable responsibilities (avoid one giant `AppManager`):
+- **Entry Facade / Public API:** Clean entry points (`enqueue()`, `observe()`, `track()`).
+- **Scheduler / Coalescer:** Deduplication, prioritization, single-flight locking, concurrency caps.
+- **Persistence Adapter:** Room DAO + atomic `.tmp` file writer.
+- **Network / Provider Adapter:** Transport abstraction + error mapping + retry classifier.
+
+### 4. API Design (Minutes 18–23)
+Sketch **both** sides clearly:
+- **Client Kotlin SDK / Domain API:** Prefer reactive `Flow<State>` observation, `suspend` one-shot calls, immutable config Builders/DSLs, and typed `Result` / sealed outcomes.
+- **Client-Server Contract:** Specify endpoint shapes, pagination tokens (`?cursor=...`), conditional caching headers (`If-None-Match` / `ETag`, `Range` / `If-Range`), `Idempotency-Key` headers, and schema versioning (`/v1/`, `schemaVersion`).
+
+### 5. Database Design (Minutes 23–28)
+Draw 1–2 crisp Room tables rather than hand-waving "we'll use a DB":
+- Include `@PrimaryKey`, foreign keys / soft status enums, timestamps (`createdAtMs`, `expiresAtMs`), retry counters (`attemptCount`), and **composite `@Index`** columns matching `ORDER BY` / `WHERE` queries.
+- Explicitly note **what stays OUT of SQLite**: large images, MP4 chunks, and multi-megabyte downloads live on the filesystem (`filesDir` / `cacheDir`) referenced by path, avoiding `CursorWindow` `2 MB` row limits.
+
+### 6. Class Diagram (Minutes 28–32)
+Sketch core interface relationships showing **Dependency Inversion (`DIP`)** and **Strategy/Adapter** extensibility:
+- E.g. `ImageLoader` depends on `Fetcher`, `Decoder`, `MemoryCache`, `DiskCache` interfaces rather than concrete `OkHttpClient` or `BitmapFactory` directly.
+- Highlight thread-safety ownership (`Mutex` on `inFlightMap`, `limitedParallelism(1)` writer, immutable data snapshots emitted to UI).
+
+### 7. Sequence Diagram (Minutes 32–37)
+Walk through **one happy path AND one failure path** step-by-step:
+- **Example (Offline/Process Death Sequence):**
+  `UI Tap -> Save Intent in Room -> Enqueue WorkManager -> Execute Network Call -> Timeout / Process Killed -> Relaunch / Worker Restarts -> Reconcile Authoritative Server Status -> Update Room -> UI Observes Flow`.
+- Walking a concrete failure sequence proves your design actually handles real production edge cases!
+
+### 8. Trade-Off Discussion (Minutes 37–41)
+Every good design choice has a downside. Volunteer trade-offs proactively before the interviewer challenges you:
+- **Cursor vs Offset Pagination:** Cursor prevents drift/duplicates on live feeds, but disables jumping arbitrarily to "Page 42".
+- **Stale-While-Revalidate vs Network-First:** Instant UI render (`< 10 ms`), but risks flashing slightly outdated badges for 300 ms until background delta arrives (unacceptable for live checkout inventory/balances!).
+- **Room vs DataStore vs Raw File Journal:** Room excels at indexed queries, sorting, and batch eviction; Proto DataStore excels at small atomic preference snapshots; journaled `DiskLruCache` excels at opaque binary blobs.
+- **In-House SDK vs Mature OSS (`Coil 3`, `WorkManager`, `Media3`):** Building custom saves dependency size/control, while OSS solves edge cases across 20,000 Android OEM firmware quirks.
+
+### 9. Scalability Discussion (Minutes 41–43)
+Explain how the mobile system scales across **two axes**:
+1. **Data & Load Scale on Device:** Pagination (`Paging 3`), bounded disk/RAM quotas with priority eviction, bounded thread pools (`limitedParallelism`), and database transaction batching (`10–50` rows per commit).
+2. **Engineering & Team Scale:** Feature module isolation, `:core:network` / `:core:analytics` API vs `:impl` split, Hilt `@IntoSet`/`@IntoMap` plugin registries so 10 teams add features without merge conflicts.
+
+### 10. Bottleneck Identification (Minutes 43–45)
+Close strong by calling out the top bottlenecks and how you monitor them in production:
+- **Main Thread Blocking:** Caught by `StrictMode`, Perfetto frame traces, and keeping all JSON/SQLite/Crypto/Bitmap decode off `Dispatchers.Main`.
+- **Memory & Native Heap Peaks:** Guarded by byte-weighted `LruCache`, `inSampleSize`, `limitedParallelism(2)` decode caps, and `onTrimMemory`.
+- **Battery & Radio Tail Drain:** Mitigated by `ConnectivityManager` metered checks, batching telemetry, `FusedLocationProviderClient` balanced priority, and avoiding idle background WebSockets.
+- **Observability:** Track client-side health metrics (`p95_cold_load_ms`, `cache_hit_ratio`, `outbox_queue_depth`, `dropped_events`, `checkout_unknown_rate`).
+
+## Code example
+Below is a structured **System Design Decision Matrix** expressed as clean Kotlin configuration models—a helpful mental template to sketch when articulating SDK or feature configuration trade-offs in an interview:
+
+```kotlin
+// Quick architectural trade-off blueprint to structure SDK/Feature design choices
+enum class ConsistencyPolicy {
+    NETWORK_AUTHORITATIVE,  // Payments, inventory, account balances
+    STALE_WHILE_REVALIDATE, // Catalogs, profiles, home feeds
+    OFFLINE_FIRST_SSOT      // Notes, chat history, drafts
+}
+
+enum class ExecutionChannel {
+    VIEWMODEL_COROUTINE,    // UI-scoped ephemeral reads (cancelled on screen exit)
+    WORK_MANAGER,           // Durable deferrable writes, uploads, bounded downloads
+    UIDT_JOB_SCHEDULER,     // Android 14+ multi-hour user-initiated transfers (>10 min)
+    FOREGROUND_SERVICE      // Ongoing media playback or live trip sharing with notification
+}
+
+data class MobileModuleDesignSpec(
+    val featureName: String,
+    val consistency: ConsistencyPolicy,
+    val executionChannel: ExecutionChannel,
+    val l1MemoryBudgetPercent: Int,
+    val l2DiskQuotaMb: Int,
+    val maxConcurrentWorkers: Int,
+    val requiresIdempotencyKey: Boolean,
+    val telemetrySignals: List<String>
+)
+
+val recommendedSpecs = listOf(
+    MobileModuleDesignSpec(
+        featureName = "ImageLoader",
+        consistency = ConsistencyPolicy.STALE_WHILE_REVALIDATE,
+        executionChannel = ExecutionChannel.VIEWMODEL_COROUTINE,
+        l1MemoryBudgetPercent = 20,
+        l2DiskQuotaMb = 150,
+        maxConcurrentWorkers = 2, // Bounded bitmap decode parallelism
+        requiresIdempotencyKey = false,
+        telemetrySignals = listOf("l1_hit_rate", "l2_hit_rate", "decode_p95_ms", "oom_trim_events")
+    ),
+    MobileModuleDesignSpec(
+        featureName = "CheckoutPayments",
+        consistency = ConsistencyPolicy.NETWORK_AUTHORITATIVE,
+        executionChannel = ExecutionChannel.WORK_MANAGER,
+        l1MemoryBudgetPercent = 0, // Never cache sensitive payment outcomes across sessions
+        l2DiskQuotaMb = 2,
+        maxConcurrentWorkers = 1,
+        requiresIdempotencyKey = true,
+        telemetrySignals = listOf("order_create_ms", "gateway_abandon_rate", "reconciliation_unknown_rate")
+    )
+)
+```
+
+## Common mistakes & Best practices
+- **Spending 20 minutes drawing backend microservices for a Mobile System Design prompt:** Mention backend contracts succinctly (`REST`, `WebSocket`, `CDN`, `Idempotency-Key`, `Geohash lookup`) and spend 75% of your time on Android client state, storage, lifecycle, threading, and battery.
+- **Skipping failure and edge-case walkthroughs:** Anyone can draw a sunny-day `UI -> Repo -> API` arrow; Senior candidates proactively draw `Timeout`, `Process Death`, `401 Refresh Race`, `206 vs 200`, and `Slow Network After Logout`.
+- **Proposing "unlimited" caches or unthrottled background timers:** Explicitly state numeric bounds (`15–20%` RAM, `5,000` rows, `500 ms` progress throttle, `2` decode workers) and explain why.
+- **Never acknowledging existing platform solutions:** Explicitly weigh "use `Coil 3` / `WorkManager` / `Media3`" against custom requirements before designing custom internals.
+
+## Internals & performance
+- **Always Tie Decisions Back to Android OS Mechanics:** Explaining *why* `WorkManager` beats an unguarded `CoroutineScope` (survives `lmkd` process death via `JobScheduler` + SQLite), *why* `FileOutputStream` writes to `.tmp` before `renameTo()` (POSIX atomic directory pointer swap), and *why* batching beats single-event HTTP POSTs (LTE/5G radio tail energy) turns generic design talk into credible Senior Android engineering.
+
+## Quick revision
+- **45-min flow:** Clarify mobile constraints → Draw HLD boundaries → Define Kotlin APIs & Room schemas → Walk one failure Sequence Diagram → Debate trade-offs & bottlenecks.
+- **Top 5 Mobile Lenses:** Process death, Main-thread safety, Memory ceiling, Battery/radio wakeups, and Privacy/Security.
+- **Measurable Rigor:** Always specify bounds, concurrency limits, eviction order, and production telemetry metrics.
+
+<QuickCheck
+  question={'In a 45-minute Senior Android System Design interview, after clarifying requirements and drawing the HLD diagram, what creates the strongest differentiation?'}
+  options={[
+    "Listing every AWS service the backend team could deploy",
+    "Defining concrete Kotlin interfaces, Room schemas with indices, a failure/process-death sequence walkthrough, and explicit mobile trade-offs (RAM, battery, consistency)",
+    "Writing all Compose XML layouts line by line",
+    "Claiming caching solves all consistency problems without trade-offs"
+  ]}
+  correctIndex={1}
+  explanation={'Senior/Lead Android interviews evaluate client architecture depth: concrete API boundaries, persistent schemas, realistic edge-case/process-death sequence handling, and honest engineering trade-offs across memory, battery, latency, and consistency.'}
+/>
+
+## References
+- [Guide to App Architecture — Android Developers](https://developer.android.com/topic/architecture)
+- [Android Performance Overview — Android Developers](https://developer.android.com/topic/performance/overview)
+- [Testing & Monitoring App Quality — Android Developers](https://developer.android.com/topic/performance/vitals)

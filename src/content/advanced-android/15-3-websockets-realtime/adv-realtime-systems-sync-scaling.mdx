@@ -1,0 +1,266 @@
+export const meta = {
+  slug: 'adv-realtime-systems-sync-scaling',
+  title: 'Real-Time Systems at Scale: WebSockets, SSE, Lifecycle, Heartbeats & Outbox Sync',
+  module: '15-3-websockets-realtime',
+  difficulty: 'advanced',
+  estimatedMinutes: 16,
+  tags: ['websockets', 'sse', 'grpc', 'mqtt', 'heartbeats', 'reconnection', 'outbox', 'sync'],
+  prerequisites: ['websockets-realtime-heartbeats-reconnection', 'offline-first-ssot-sync-caching'],
+  related: ['adv-server-driven-ui'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 15',
+  guideTopic: '15.3',
+  order: 1,
+}
+
+# Real-Time Systems at Scale: WebSockets, SSE, Lifecycle, Heartbeats & Outbox Sync
+
+## Concept
+Basic socket setup—connecting `OkHttpClient.newWebSocket()` and emitting text frames—was covered in [WebSockets & Real-Time Communication](/topics/websockets-realtime-heartbeats-reconnection). Scaling real-time systems for millions of mobile devices is a distributed-systems challenge: phones constantly move between Wi-Fi and cellular NATs, enter Doze mode, lose connectivity mid-send, and drop packets while silent. A resilient Android real-time engine pairs the right transport (**WebSockets, SSE, gRPC Streaming, or MQTT**) with **lifecycle-scoped connections**, **zombie-detecting heartbeats**, **jittered backoff**, a **Room Outbox**, and **sequence-numbered gap backfill** so users never lose messages or stare at stale state.
+
+<Callout type="memory" title="Memory Hook: Resilient Real-Time Engine">
+- **Right protocol per direction:** **SSE** for server-to-client feeds (and AI token streaming in Group 19 `Q78`), **WebSockets** for full-duplex chat/collaboration, **gRPC streams** for typed Protobuf backends, **MQTT** for ultra-constrained IoT telemetry.
+- **Zombie link detection:** Pair `readTimeout(0)` with `.pingInterval(...)` plus server `PONG` timestamps to detect dead NAT tunnels.
+- **Full-jitter backoff + NetworkCallback:** Never reconnect blindly inside a subway tunnel or hammer the server simultaneously after an outage.
+- **Zero-loss delivery:** Persist outgoing mutations in a **Room Outbox** with `clientMessageId`, and bridge missed incoming messages using **sequence numbers (`seq`)** + HTTP backfill.
+</Callout>
+
+## Why
+When an Android real-time client treats a socket as "always reliable," production telemetry lights up with ghost disconnections, duplicated chat messages after retry races, and thundering-herd outages where 500,000 phones reconnect within the exact same second after a backend deploy. Worse, if a user receives messages `seq = 42` and `seq = 45` across a brief elevator drop, a naive WebSocket stream silently skips `43` and `44` forever. Engineering deterministic sync, durable outbox delivery, and clean state transitions prevents data corruption and battery drain at scale.
+
+## How it works
+
+### 1. WebSocket Architecture & Protocol Comparison (WS vs SSE vs gRPC vs MQTT)
+Before opening a WebSocket, verify whether bidirectional framing is actually required—many Android real-time features only push from server to client:
+
+| Dimension | WebSockets (`wss://`) | SSE (`text/event-stream`) | gRPC Streaming | MQTT |
+| --- | --- | --- | --- | --- |
+| **Flow Direction** | **Bidirectional** full-duplex | **Server -> Client** unidirectional | Unary, Server, Client, or **Bidirectional** | **Pub/Sub** broker topics |
+| **Wire Format** | Binary / UTF-8 frames (2–10 B overhead) | UTF-8 text chunks (`data: ...`) | Binary **Protobuf** over HTTP/2 | Ultra-compact binary (2 B fixed header) |
+| **Multiplexing & Resumption** | 1 socket per URL; manual resume cursor | HTTP/2 stream multiplexing + native `Last-Event-ID` | HTTP/2 native multiplexed streams | Built-in **QoS 0 / 1 / 2** delivery guarantees |
+| **Proxy / Firewall Friendliness** | Good over TLS (`443`), occasional proxy quirks | Highest (plain HTTP GET/POST) | Requires HTTP/2-capable proxies/load balancers | Dedicated TCP/TLS (`8883`) or WS transport |
+| **Ideal Android Use Case** | Chat, collaborative cursors, live auctions | Order status feeds, stock tickers, **LLM AI streaming (`Q78`)** | Typed microservices, internal SDK telemetry | IoT sensors, fleet GPS, ultra-low-bandwidth messaging |
+
+For unidirectional AI token streaming (detailed under Group 19 `Q78` in the guide), **SSE** wins because it travels natively over existing HTTP/2 connections with `Last-Event-ID` resumption and zero WebSocket upgrade handshake complexity. Choose **WebSockets** when the client frequently pushes low-latency frames back up the same pipe.
+
+### 2. Connection Lifecycle (`ProcessLifecycleOwner` + Grace Window)
+Holding an open WebSocket while the app sits in the background wastes cellular radio power and gets severed unpredictably by Android **Doze** and background network limits:
+- Observe `ProcessLifecycleOwner.get().lifecycle` (`DefaultLifecycleObserver`).
+- **Debounce background teardown:** When `onStop()` fires, wait a short **grace window** (e.g., 10–15 seconds) before calling `webSocket.close(1000, "Background")`. Users switching briefly to a 2FA OTP app or notification shade avoid redundant TLS handshakes!
+- **Background wakeup handoff:** Once backgrounded past the grace period, let high-priority **FCM push notifications** (and WorkManager sync jobs) wake the app only when urgent messages arrive; immediately reconnect on `onStart()`.
+
+### 3. Heartbeat & Zombie Socket Detection
+Mobile carrier NAT tables silently reap idle TCP bindings after 30–120 seconds without sending TCP `FIN`/`RST`.
+- **Transport-level Ping/Pong:** Configure OkHttp `.pingInterval(20, TimeUnit.SECONDS)` and `.readTimeout(0, TimeUnit.MILLISECONDS)` on the WebSocket client. OkHttp emits a RFC 6455 `Ping` frame and fails the socket automatically if no `Pong` returns in time.
+- **Application-level RTT & Liveness:** If a load balancer proxies WebSocket `Ping`/`Pong` frames locally without checking upstream workers, pair transport pings with lightweight application heartbeats (`{"op":"ping","ts":...}`) expecting `{"op":"pong"}` to measure real end-to-end RTT and catch stalled backend consumers.
+
+### 4. Reconnection (Full Jitter + `NetworkCallback` + Auth Refresh)
+Naive fixed-interval retries melt backend edge servers after restarts (thundering herd). Instead, combine three guards:
+1. **Truncated Exponential Backoff with Full Jitter:** Compute `delayMs = Random.nextLong(0L, min(maxCapMs, baseMs * 2^attempt))`. Spreading retries uniformly across `[0, cap]` breaks synchronized client spikes.
+2. **Validated Reachability (`ConnectivityManager.NetworkCallback`):** Track `NET_CAPABILITY_VALIDATED` rather than raw interface status. When `isValidated == false` (airplane mode, dead Wi-Fi, captive portal), pause backoff timers cleanly; the instant connectivity validates, reset `attempt = 0` and reconnect immediately.
+3. **Auth Expiration Handling:** When the server rejects the handshake (`401`) or closes with an auth policy code (`4401` / `1008`), refresh the OAuth access token first before counting a transport backoff attempt.
+
+### 5. Message Queuing (Room Outbox + ACK Deduplication)
+An in-memory `ConcurrentLinkedQueue` loses messages the moment Android kills your process. For reliable chat, delivery confirmation, or financial commands, back the sender with a **Room Outbox**:
+- Insert every user mutation into Room `outbox_messages` inside a transaction with a client-generated UUID (`clientMessageId`), `status = PENDING`, `createdAt`, and `retryCount`.
+- While connected, an Outbox dispatcher streams pending rows sequentially over the WebSocket.
+- Do **not** delete or mark `SENT` solely because `webSocket.send()` returned `true` (that only means bytes entered OkHttp's local 16 MB buffer!). Wait for a server **`ACK(clientMessageId, serverSeq)`** frame before marking the row `ACKNOWLEDGED`.
+- For non-critical high-frequency telemetry (live cursor `x,y` coordinates or rider GPS pings), bypass Room and use a bounded `Channel(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)` so only the freshest coordinate ships.
+
+### 6. Connection State Management (`StateFlow<ConnectionState>`)
+Model connection state explicitly via a `StateFlow<ConnectionState>` sealed hierarchy so UI layers show subtle, accurate feedback (never flashing "Connecting..." during normal 1-second micro-handovers):
+- `Disconnected` -> `WaitingForNetwork` -> `Connecting` -> `Connected(rttMs)` -> `BackoffScheduled(attempt, nextRetryEpochMs)` -> `AuthRequired`.
+
+### 7. Network Failure Handling & Wi-Fi-to-5G Handovers
+- **Network handover:** When switching from Wi-Fi to 5G, Android's `NetworkCallback.onAvailable(newNetwork)` fires while the old TCP socket over Wi-Fi is still open and silently hung. Trigger an active ping or force-recycle the socket onto the new default network so users don't wait 20 seconds for the old socket to time out!
+- **Fatal vs transient closures:** Never blindly reconnect on `4403` (banned/revoked permission) or `4002` (unsupported protocol version)—emit a terminal `ConnectionState` instead.
+
+### 8. Real-Time Data Synchronization (Delta Sequence Numbers & Gap Backfill)
+WebSockets provide ordered delivery **only within a single TCP session**, not across disconnects:
+
+```text
+Live WebSocket Stream                Local Room Store               REST Backfill Endpoint
+  lastAckedSeq = 104                     [101..104]
+  arrives seq = 108  ──(Gap detected: 108 > 104 + 1)──► Pause live apply / buffer [108]
+                                                           │
+                                                           ├── GET /sync?afterSeq=104 ──► [105,106,107]
+                                                           ▼
+                                         Room @Transaction inserts [105..108] cleanly in order
+                                         Updates cursor -> lastAckedSeq = 108
+```
+
+Every server event carries a monotonic per-stream `seq` (or opaque sync `cursor`). Whenever `incoming.seq > lastAckedSeq + 1`, buffer incoming frames temporarily, fetch the missed range via HTTP REST (`/sync?afterSeq=lastAckedSeq`), apply everything atomically inside a Room `@Transaction`, and then drain the buffered live events.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlin.math.min
+import kotlin.random.Random
+
+sealed interface ConnectionState {
+    data object Disconnected : ConnectionState
+    data object WaitingForNetwork : ConnectionState
+    data object Connecting : ConnectionState
+    data class Connected(val lastRttMs: Long = 0L) : ConnectionState
+    data class BackoffScheduled(val attempt: Int, val delayMs: Long) : ConnectionState
+}
+
+interface OutboxDao {
+    suspend fun getPending(): List<OutboxMessage>
+    suspend fun markAcknowledged(clientMessageId: String, serverSeq: Long)
+}
+
+data class OutboxMessage(
+    val clientMessageId: String,
+    val channelId: String,
+    val payloadJson: String
+)
+
+interface SyncCursorStore {
+    suspend fun getLastSeq(channelId: String): Long
+    suspend fun applyInOrderTransaction(channelId: String, events: List<StreamEvent>)
+}
+
+data class StreamEvent(
+    val channelId: String,
+    val seq: Long,
+    val clientMessageId: String?,
+    val body: String
+)
+
+class RealtimeSyncCoordinator(
+    private val scope: CoroutineScope,
+    private val outboxDao: OutboxDao,
+    private val syncStore: SyncCursorStore,
+    private val fetchMissedEvents: suspend (channelId: String, afterSeq: Long) -> List<StreamEvent>,
+    private val sendFrame: (String) -> Boolean
+) {
+    private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
+    val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
+
+    private val pendingGapBuffer = mutableListOf<StreamEvent>()
+    private var isBackfilling = false
+    private var attempt = 0
+    private var reconnectJob: Job? = null
+
+    fun onNetworkValidated(isOnline: Boolean, reconnectNow: () -> Unit) {
+        if (!isOnline) {
+            reconnectJob?.cancel()
+            _connectionState.value = ConnectionState.WaitingForNetwork
+        } else if (_connectionState.value is ConnectionState.WaitingForNetwork ||
+            _connectionState.value is ConnectionState.BackoffScheduled
+        ) {
+            attempt = 0
+            reconnectNow()
+        }
+    }
+
+    suspend fun onSocketOpened() {
+        attempt = 0
+        _connectionState.value = ConnectionState.Connected()
+        // Drain durable Room Outbox sequentially on reconnect
+        val pending = outboxDao.getPending()
+        for (msg in pending) {
+            if (!sendFrame(msg.payloadJson)) break
+        }
+    }
+
+    suspend fun onServerAck(clientMessageId: String, serverSeq: Long) {
+        outboxDao.markAcknowledged(clientMessageId, serverSeq)
+    }
+
+    suspend fun onIncomingEvent(event: StreamEvent) {
+        val lastSeq = syncStore.getLastSeq(event.channelId)
+        when {
+            event.seq <= lastSeq -> return // Idempotent duplicate ignored
+            event.seq == lastSeq + 1L && !isBackfilling -> {
+                syncStore.applyInOrderTransaction(event.channelId, listOf(event))
+            }
+            else -> {
+                // Gap detected: buffer live events & backfill missed slice via REST
+                pendingGapBuffer += event
+                if (!isBackfilling) {
+                    runGapBackfill(event.channelId, lastSeq)
+                }
+            }
+        }
+    }
+
+    private suspend fun runGapBackfill(channelId: String, afterSeq: Long) {
+        isBackfilling = true
+        try {
+            val missed = fetchMissedEvents(channelId, afterSeq)
+            val combined = (missed + pendingGapBuffer)
+                .distinctBy { it.seq }
+                .sortedBy { it.seq }
+            pendingGapBuffer.clear()
+            syncStore.applyInOrderTransaction(channelId, combined)
+        } catch (e: CancellationException) {
+            throw e
+        } finally {
+            isBackfilling = false
+        }
+    }
+
+    fun scheduleFullJitterReconnect(isOnline: Boolean, openSocket: () -> Unit) {
+        if (!isOnline) {
+            _connectionState.value = ConnectionState.WaitingForNetwork
+            return
+        }
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            attempt++
+            val cap = min(30_000L, 1_000L shl min(attempt - 1, 5))
+            val fullJitterDelay = Random.nextLong(0L, cap + 1L)
+            _connectionState.value = ConnectionState.BackoffScheduled(attempt, fullJitterDelay)
+            delay(fullJitterDelay)
+            _connectionState.value = ConnectionState.Connecting
+            openSocket()
+        }
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Marking outbox messages `SENT` immediately when `webSocket.send()` returns `true`:** `send()` only enqueues bytes inside OkHttp's local write buffer; if the carrier drops the TCP connection 10 ms later, the message is gone. Only mark `ACKNOWLEDGED` after receiving the server's explicit `ACK(clientMessageId)`.
+- **Using fixed delay or deterministic exponential backoff without jitter:** Reconnecting at exact `2s, 4s, 8s` intervals synchronizes millions of mobile clients right after a server restart, turning a tiny deployment blip into a prolonged cascading outage. Always apply **full jitter**.
+- **Closing sockets instantly in `ProcessLifecycleOwner.onStop()` with zero grace period:** Rapidly switching to an OTP SMS or permission dialog tears down and re-handshakes TLS needlessly. Add a 10–15 second grace delay that cancels if `onStart()` resumes quickly.
+- **Applying out-of-order WebSocket deltas directly to UI state without `seq` checks:** Leaves permanent holes in chat histories or order timelines after short Wi-Fi drops. Always enforce `event.seq == lastSeq + 1` or perform REST backfill inside a Room transaction.
+- **Ignoring `NET_CAPABILITY_VALIDATED` on `NetworkCallback`:** Captive hotel Wi-Fi reports `onAvailable` even without internet routing—checking `NET_CAPABILITY_VALIDATED` prevents useless socket handshake loops.
+
+## Internals & performance
+- **Single Shared `OkHttpClient` Pool & Threading:** Derive the WebSocket client via `baseOkHttpClient.newBuilder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()` so HTTP/REST and WebSocket traffic share one `Dispatcher` and `ConnectionPool` (avoiding duplicate thread pools and DNS lookups).
+- **OkHttp 16 MB Outbound Write Limit:** `RealWebSocket` aborts with `ProtocolException` / close if unsent queued frames surpass 16 MB; throttle outbound telemetry and never push raw media blobs through WebSocket frames (upload via HTTP multipart and transmit only the resulting resource ID/URL).
+- **Battery & Radio Tail Energy:** Frequent small pings keep the cellular LTE/5G RRC radio in high-power state (`DCH` / `CONNECTED`). Balance zombie detection with mobile battery health (`20–30s` ping interval while foreground active, disconnected in background after grace timeout).
+
+## Quick revision
+- **Protocols:** SSE for unidirectional streams (including LLM token streaming in Group 19 `Q78`), WebSockets for full-duplex apps, gRPC for HTTP/2 Protobuf streams, MQTT for ultra-light IoT pub/sub.
+- **Lifecycle & Heartbeats:** `ProcessLifecycleOwner` + short background grace timer; `pingInterval` + `readTimeout(0)` to kill zombie NAT connections.
+- **Resilience:** Full-jitter backoff + `NET_CAPABILITY_VALIDATED` + proactive handover probe on Wi-Fi-to-5G switches.
+- **Sync Correctness:** Room Outbox (`clientMessageId` + server `ACK`) for outbound reliability; monotonic `seq` gap detection + REST backfill inside Room `@Transaction` for inbound completeness.
+
+<QuickCheck
+  question={'When your Android WebSocket receives event seq=108 while local storage has lastAckedSeq=104, what should the sync layer do?'}
+  options={[
+    "Discard seq=108 and ask the user to manually restart the app",
+    "Overwrite lastAckedSeq to 108 immediately so future messages keep flowing",
+    "Buffer incoming events, fetch missed events afterSeq=104 from REST, commit [105..108] inside an atomic Room transaction, and advance the cursor",
+    "Increase OkHttp readTimeout from 0 to 60 seconds"
+  ]}
+  correctIndex={2}
+  explanation={'A sequence jump indicates frames were missed across a disconnect or server failover. Buffering live frames, backfilling [105..107] over HTTP, and applying the sorted batch inside a Room transaction preserves gapless timeline consistency.'}
+/>
+
+## References
+- [OkHttp WebSocket API](https://square.github.io/okhttp/5.x/okhttp/okhttp3/-web-socket/index.html)
+- [Android ConnectivityManager & NetworkCallback](https://developer.android.com/training/basics/network-ops/reading-network-state)
+- [Android ProcessLifecycleOwner](https://developer.android.com/topic/libraries/architecture/lifecycle)

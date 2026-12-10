@@ -1,0 +1,229 @@
+export const meta = {
+  slug: 'sd-deep-links-routing-app-links',
+  title: 'Designing a Deep Links Library: App Links, Deferred Routing, Auth Guard & Security',
+  module: '14-11-deep-links-library',
+  difficulty: 'advanced',
+  estimatedMinutes: 15,
+  tags: ['deep-links', 'app-links', 'assetlinks', 'routing', 'deferred-deep-link', 'backstack', 'security'],
+  prerequisites: ['sd-fundamentals-hld-lld'],
+  related: [
+    'sd-networking-library-design',
+    'sd-scalable-checkout-and-mobile-systems',
+    'sd-analytics-sdk-design',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 14',
+  guideTopic: '14.11',
+  order: 1,
+}
+
+# Designing a Deep Links Library: App Links, Deferred Routing, Auth Guard & Security
+
+## Concept
+A **deep link routing library** maps any incoming external entry point—an HTTPS **Android App Link**, a custom scheme (`myapp://`), a push notification payload, or a **deferred Play Store install referrer**—into a typed in-app destination while handling **host allowlists**, **login redirection**, and **synthetic back stack creation**.
+
+Think of it like a secure hotel concierge desk: a guest walks in holding a web reservation slip (`https://shop.example.com/orders/42`), the concierge checks that the slip is from an authentic domain (**App Links + Allowlist Validation**), checks if the guest has checked in yet (**Auth Guard + Pending Route Replay**), hands them an elevator pass straight to floor 4 (**Typed Navigation Route**), and makes sure the lobby stairs exist if they step back out (**Synthetic Back Stack**).
+
+<Callout type="memory" title="Memory Hook: Deep Links & App Links">
+- **App Links (`autoVerify="true"`):** HTTPS links backed by `/.well-known/assetlinks.json` (Play App Signing SHA-256 fingerprint, `200 OK`, no redirects!) open your app directly without a disambiguation picker.
+- **Android 15+ Dynamic App Links:** Server-hosted `assetlinks.json` can dynamically narrow path rules and exclusions without shipping a new APK.
+- **Security First:** Validate scheme, exact host allowlist, and sanitize query params—never pass an unvalidated `redirect_url` directly into `WebView.loadUrl()`!
+- **Auth + Back Stack:** Persist pending `DeepLinkRoute` when logged out, replay once after sign-in, and construct `[Home -> Category -> Detail]` synthetic back stacks via `TaskStackBuilder` / Compose nav graph.
+</Callout>
+
+## Why
+Untyped `when (uri.pathSegments[0])` parsers scattered inside `MainActivity.onCreate` break on `onNewIntent()`, leak users into blank screens after login, trap users on a dead screen with no Back navigation, or open critical security holes (**open redirects / XSS in internal WebViews**). Designing a unified, defensive deep link router eliminates crashes and security vulnerabilities across marketing, push, and web entry points.
+
+## How it works
+
+### 1. Deep Link Fundamentals
+Android supports three core link tiers:
+- **Custom Scheme Deep Links (`shopapp://product/99`):** Works only if installed; triggers chooser conflicts if another app registers the same custom scheme, and fails silently in browsers if uninstalled.
+- **Web Deep Links (`https://...` without verification):** Shows the OS "Open with Browser or App" disambiguation dialog.
+- **Android App Links (`https://...` with `autoVerify="true"`):** Cryptographically binds your HTTPS domain to your Play Store signing certificate so links launch directly into your app—and seamlessly fall back to mobile web if uninstalled.
+
+### 2. URI Parsing
+Parse raw `Uri` objects into strongly typed sealed destinations at the boundary, never passing raw URL strings deep into feature screens:
+- Normalize trailing slashes, case-insensitive schemes/hosts, and extract typed path/query parameters (`productId: String`, `couponCode: String?`).
+- Support an extensible **RouteMatcher Registry** (modular feature matchers registered via Hilt `@IntoSet` so `:app` doesn't hardcode every feature module's route logic!).
+
+### 3. Android App Links (`autoVerify`, `assetlinks.json` & Android 15 Dynamic App Links)
+1. Add `<intent-filter android:autoVerify="true">` for `ACTION_VIEW`, `CATEGORY_DEFAULT`, `CATEGORY_BROWSABLE` with `https` host entries in `AndroidManifest.xml`.
+2. Host `https://<your-domain>/.well-known/assetlinks.json` over HTTPS returning `200 OK` (`application/json`, **zero HTTP 301/302 redirects**) containing your **`sha256_cert_fingerprints`** from **Google Play Console -> App Integrity** (not just your local upload keystore!).
+3. **Dynamic App Links (Android 15+):** Android 15 allows `assetlinks.json` to specify granular path patterns, query matchers, and exclusion rules server-side so marketing teams can enable or block campaign URLs without releasing an app update (Android 14 and earlier fall back to static manifest host matching).
+
+### 4. Navigation Routing (Cold Start + `onNewIntent` SingleTop)
+Handle **both** entry lifecycles cleanly:
+- **Cold Launch:** Read `intent.data` in `MainActivity.onCreate()`.
+- **Warm Launch (`singleTop` / `singleTask`):** Override `Activity.onNewIntent(intent)` and call `setIntent(intent)` before dispatching the parsed `DeepLinkDestination` into your central router `SharedFlow`/`StateFlow`.
+- Clear handled deep-link intent data (`intent.data = null`) or guard by intent ID so configuration rotation doesn't re-trigger navigation!
+
+### 5. Deferred Deep Linking (`Play Install Referrer` / Server Attribution)
+When a user without the app clicks a campaign link, installs from Google Play, and opens for the first time:
+1. Web redirect sends user to Play Store URL with `&referrer=deep_link_id%3Dpromo_42`.
+2. On **first launch only**, initialize **`InstallReferrerClient`** (`com.android.installreferrer:installreferrer`), query `installReferrer.installReferrer` once (persisted in DataStore so subsequent launches skip IPC), and close via `endConnection()`.
+3. Resolve `deep_link_id` locally or via a server attribution endpoint and navigate to the intended destination (validating against the same route allowlist!).
+
+### 6. Authentication Handling (Pending Destination Replay)
+If a link points to `/orders/881` while the user is logged out:
+1. Do **not** drop the destination or force the user to hunt for their order after signing in!
+2. Store the resolved typed `DeepLinkDestination` in an in-memory/encrypted `PendingDeepLinkStore` (surviving process death during OAuth/OTP if backed by `SavedStateHandle`/DataStore with a short 10-minute TTL).
+3. Redirect to Login; immediately after `AuthState.Authenticated` emits, consume & clear the pending destination once (`consumePending()`) and navigate forward.
+
+### 7. Back Stack Management (`TaskStackBuilder` & Compose Graph)
+Pressing the system **Back** button from a deep-linked `OrderDetailScreen` should **never** dump the user straight back to the launcher when they expect to stay inside the app:
+- **Compose Navigation:** Use `popUpTo(navController.graph.findStartDestination().id)` or push `[HomeRoute, OrdersListRoute, OrderDetailRoute(id)]` cleanly—or leverage Navigation Compose's declarative `navDeepLink` with `app:launchSingleTop`.
+- **Multi-Activity / Legacy:** Build parent chains via **`TaskStackBuilder.create(context).addNextIntentWithParentStack(detailIntent).startActivities()`** (matching `android:parentActivityName` in the manifest).
+
+### 8. Link Validation & Security
+Every incoming `Intent` URI is **untrusted external input** (any malicious app or phishing page can fire an explicit `Intent` with crafted extras or query strings!):
+- **Host & Scheme Allowlist:** Reject unknown schemes (`javascript:`, `file://`, `content://`) and non-allowlisted domains before routing.
+- **Open Redirect & WebView Protection:** Never blindly extract `?next=https://evil.com` and load it inside a privileged app `WebView` with JS bridges or auth cookies! Validate redirect hosts against an exact suffix allowlist (`.example.com`, never `.contains("example.com")`).
+- **Parameter Sanitization:** Validate lengths, numeric/UUID regex formats, and reject CRLF/SQL/path-traversal characters (`../`).
+
+## Code example
+Below is a modular, security-hardened Deep Link Router with allowlist validation, Hilt-friendly matcher abstraction, auth deferral, and synthetic back-stack dispatch:
+
+```kotlin
+import android.net.Uri
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+sealed interface AppRoute {
+    data object Home : AppRoute
+    data class ProductDetail(val productId: String, val coupon: String?) : AppRoute
+    data class OrderTracking(val orderId: String) : AppRoute
+    data class InAppHelpWeb(val verifiedHttpsUrl: String) : AppRoute
+}
+
+interface RouteMatcher {
+    fun match(uri: Uri): AppRoute?
+}
+
+object DeepLinkSecurityValidator {
+    private val allowedHosts = setOf("shop.example.com", "www.example.com")
+    private val allowedCustomScheme = "shopapp"
+    private val safeIdRegex = Regex("^[A-Za-z0-9_-]{1,64}$")
+
+    fun isTrustedEntryUri(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        return when (scheme) {
+            "https" -> host in allowedHosts
+            allowedCustomScheme -> host in setOf("product", "order", "help")
+            else -> false
+        }
+    }
+
+    fun sanitizeId(raw: String?): String? =
+        raw?.takeIf { safeIdRegex.matches(it) }
+
+    fun isSafeWebRedirect(rawUrl: String?): String? {
+        if (rawUrl.isNullOrBlank()) return null
+        val parsed = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return null
+        if (parsed.scheme?.lowercase() != "https") return null
+        val host = parsed.host?.lowercase() ?: return null
+        // Exact host/subdomain match (defeats "evil-example.com" substring bypasses)
+        val valid = host == "help.example.com" || host.endsWith(".example.com")
+        return if (valid) parsed.toString() else null
+    }
+}
+
+class ProductRouteMatcher : RouteMatcher {
+    override fun match(uri: Uri): AppRoute? {
+        val segs = uri.pathSegments
+        // Matches https://shop.example.com/products/{id}?coupon=SAVE10
+        if (segs.size == 2 && segs[0] == "products") {
+            val id = DeepLinkSecurityValidator.sanitizeId(segs[1]) ?: return null
+            val coupon = uri.getQueryParameter("coupon")?.let { DeepLinkSecurityValidator.sanitizeId(it) }
+            return AppRoute.ProductDetail(productId = id, coupon = coupon)
+        }
+        return null
+    }
+}
+
+data class PendingRouteEnvelope(
+    val route: AppRoute,
+    val expiresAtMs: Long
+)
+
+class DeepLinkCoordinator(
+    private val matchers: Set<RouteMatcher>,
+    private val requiresAuth: (AppRoute) -> Boolean,
+    private val isLoggedIn: () -> Boolean,
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
+) {
+    private var pendingEnvelope: PendingRouteEnvelope? = null
+    private val _navigationEvents = MutableStateFlow<List<AppRoute>?>(null)
+    val navigationEvents: StateFlow<List<AppRoute>?> = _navigationEvents.asStateFlow()
+
+    fun handleIncomingUri(uri: Uri?): Boolean {
+        if (uri == null || !DeepLinkSecurityValidator.isTrustedEntryUri(uri)) return false
+        val matched = matchers.firstNotNullOfOrNull { it.match(uri) } ?: return false
+
+        if (requiresAuth(matched) && !isLoggedIn()) {
+            // Defer route for 10 minutes until authentication finishes
+            pendingEnvelope = PendingRouteEnvelope(matched, clockMs() + 600_000L)
+            return true
+        }
+        dispatchWithSyntheticBackStack(matched)
+        return true
+    }
+
+    fun onUserAuthenticated() {
+        val pending = pendingEnvelope ?: return
+        pendingEnvelope = null
+        if (clockMs() <= pending.expiresAtMs) {
+            dispatchWithSyntheticBackStack(pending.route)
+        }
+    }
+
+    fun markConsumed() {
+        _navigationEvents.value = null
+    }
+
+    private fun dispatchWithSyntheticBackStack(target: AppRoute) {
+        // Ensure pressing Back from deep-linked detail returns cleanly to Home
+        val stack = when (target) {
+            AppRoute.Home -> listOf(AppRoute.Home)
+            else -> listOf(AppRoute.Home, target)
+        }
+        _navigationEvents.value = stack
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Using local debug keystore fingerprint in `assetlinks.json`:** Play App Signing re-signs release APKs; always register the **Google Play App Signing SHA-256** fingerprint alongside internal test fingerprints.
+- **Serving `assetlinks.json` behind an HTTP `301`/`302` redirect (e.g., `example.com` -> `www.example.com`):** Android's `IntentFilterIntentSvc` verification immediately fails on any redirect; serve directly with `200 OK`.
+- **Forgetting `onNewIntent()` or re-navigating on configuration rotation:** Handle both `onCreate` and `onNewIntent`, and mark consumed intents so rotating the screen doesn't push duplicate screens onto the back stack.
+- **Blindly loading `?url=` parameters into a privileged `WebView`:** Creates an instant phishing/token-exfiltration open redirect; validate HTTPS + exact domain allowlist strictly before loading.
+
+## Internals & performance
+- **App Link Verification Timing:** Android verifies `autoVerify="true"` domains asynchronously roughly 20 seconds after APK install via Digital Asset Links API (`adb shell pm get-app-links <package>` inspects `verified` vs `none` state); always verify in CI/QA before release.
+- **Play Install Referrer Once-Only Rule:** Referrer strings remain queryable via Google Play for ~90 days and never change unless reinstalled; cache `hasCheckedInstallReferrer = true` in DataStore after the first successful read so subsequent app launches pay zero IPC cost.
+
+## Quick revision
+- **App Links:** Pair `android:autoVerify="true"` with HTTPS `/.well-known/assetlinks.json` (`200 OK`, no redirects, Play Signing SHA-256) and leverage Android 15+ Dynamic App Links for agile exclusions.
+- **Routing Lifecycle:** Handle cold start + `onNewIntent`, synthesize `[Home, Target]` back stacks, and queue pending authenticated routes across login.
+- **Deferred & Secure:** Read `InstallReferrerClient` once on first launch, and validate schemes, exact hosts, and IDs before navigation or WebView rendering.
+
+<QuickCheck
+  question={'Why does Android App Link verification silently fail when https://example.com/.well-known/assetlinks.json responds with an HTTP 301 redirect to https://www.example.com/.well-known/assetlinks.json?'}
+  options={[
+    "Because Android rejects www subdomains in assetlinks.json",
+    "Because Android's Digital Asset Links verifier strictly requires a direct HTTPS 200 OK response with zero redirects",
+    "Because HTTP 301 is only allowed for custom URL schemes",
+    "Because assetlinks.json must be XML instead of JSON"
+  ]}
+  correctIndex={1}
+  explanation={'For security, Android App Link domain verification refuses HTTP redirects when fetching /.well-known/assetlinks.json. Each verified host in the manifest must serve its assetlinks.json directly with HTTP 200 OK.'}
+/>
+
+## References
+- [Verify Android App Links (`assetlinks.json` & Dynamic App Links) — Android Developers](https://developer.android.com/training/app-links/verify-android-applinks)
+- [Google Play Install Referrer Library — Android Developers](https://developer.android.com/google/play/installreferrer/library)
+- [Create Deep Links to App Content & Back Stack — Android Developers](https://developer.android.com/training/app-links/deep-linking)

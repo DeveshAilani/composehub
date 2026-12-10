@@ -1,0 +1,305 @@
+export const meta = {
+  slug: 'ai-tool-calling-and-evals',
+  title: 'LLM Tool Calling Authorization Guardrails & Pre-Release AI Evals',
+  module: '19-2-ai-integration-android',
+  difficulty: 'advanced',
+  estimatedMinutes: 16,
+  tags: ['tool-calling', 'function-calling', 'authorization', 'rbac', 'evals', 'red-teaming', 'fallbacks', 'Q79', 'Q80'],
+  prerequisites: ['ai-bff-architecture-streaming-flow'],
+  related: ['ai-rag-finetuning-hallucinations', 'security-keystore-tink-ssl-owasp'],
+  isImportant: true,
+  interviewQuestions: ['Q79', 'Q80'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 19',
+  guideTopic: '19.2',
+  order: 2,
+}
+
+# LLM Tool Calling Authorization Guardrails & Pre-Release AI Evals
+
+## Concept
+Giving an LLM **tool calling** is like letting a restaurant host fill out an order slip and hand it to the kitchen—the host never walks behind the counter to charge credit cards or alter inventory directly. Similarly, a model's tool-call JSON is merely a **structured suggestion** that your backend and app must validate, authorize, and sometimes confirm with the user before executing, backed by automated **pre-release evals** to verify accuracy, latency, safety, and fallback behavior before shipping.
+
+<Callout type="memory" title="Memory Hook: Safe Tools & Measurable Evals">
+- **Suggestion != Authorization:** A model's tool call request NEVER proves the user is allowed to run that action or that parameters are safe.
+- **Validate + Confirm:** Enforce strict allowlists, schema bounds, RBAC ownership checks on the backend, and explicit user confirmation before mutations (refunds, cancellations, cart checkout).
+- **Eval before you model-pick:** Define golden datasets, groundedness, p95 latency, cost/request, refusal accuracy, and adversarial prompt-injection tests upfront.
+- **Deterministic fallback:** Every Android AI screen must degrade gracefully to standard search, filters, or support links when AI fails or is disabled.
+</Callout>
+
+## Why
+Modern Android assistants do more than chat—they filter products, open order screens, or initiate returns. Without strict tool authorization, indirect prompt injection inside a customer review or spoofed argument (`orderId = "someone_elses_order"`) can trick an assistant into leaking private data or mutating state. Meanwhile, teams that ship prompts without offline eval datasets discover broken JSON parsing, high latency, or hallucinated refusals only after 1-star Play Store reviews spike.
+
+## How it works
+
+### 1. Function Calling / Tool Calling and Authorization Guardrails
+**Tool calling** allows an LLM to pause text generation and emit a structured request (`{ "name": "search_frames", "arguments": { "shape": "round", "maxPriceInr": 3000 } }`) instead of guessing real-time facts. The execution loop works in four steps:
+1. **Declare Predefined Tool Schemas:** Pass only allowlisted, narrow tool schemas (`searchFrames`, `getOrderTracking`) to the model—never generic `runSql` or raw deeplink-URI builders.
+2. **Model Emits Structured Request:** When user intent matches a capability, the LLM outputs a tool name and JSON arguments.
+3. **Server / Client Validation & Authorization Gate:**
+   - **Schema & bounds validation:** Reject unexpected fields, negative quantities, SQL/path characters, or unknown enum values.
+   - **RBAC & resource ownership:** Derive `userId` strictly from the authenticated JWT session on the BFF—*never* accept `userId` as a model-supplied argument! Verify `order.ownerId == session.userId`.
+   - **Side-effect classification:** Read-only queries (`searchFrames`) can execute immediately; state-changing mutations (`cancelOrder`, `applyWalletCredit`) return a **pending confirmation payload** requiring an explicit user tap inside native Compose UI.
+4. **Return Tool Result & Safe UI Routing:** Send serialized tool output back to the model for natural-language summary, or map allowlisted typed intents (`ScreenIntent.OpenOrder(orderId)`) on Android—ignoring unrecognized deep links.
+
+### 2. Evaluating AI Features Before Release (Evals & Fallbacks)
+Unlike unit-tested deterministic functions, LLM quality is probabilistic and sensitive to minor prompt or model swaps. Before releasing an Android AI feature, establish an automated **evaluation pipeline**:
+1. **Define Target Metrics & Budgets Upfront:**
+   - **Correctness & Task Success:** Does tool calling select the right action and accurate arguments?
+   - **Groundedness & Citation Accuracy:** Are claims supported by retrieved RAG chunks without unsupported extrapolation?
+   - **Latency SLA:** Measure p50/p95 Time To First Token (TTFT) and total completion time on realistic payloads.
+   - **Cost per Request:** Track average input/output tokens so unit economics scale cleanly.
+   - **Refusal & Safety Rate:** Verify the model refuses unsupported, medical-diagnosis, or out-of-policy requests reliably.
+   - **Adversarial Robustness (Red-Teaming):** Test indirect prompt injection, jailbreak phrasing, malformed/empty Unicode input, and huge transcripts.
+2. **Curate a Representative Golden Dataset:** Include 100–500 real anonymized queries covering common paths, regional slang, typos, multi-turn shifts, and edge cases.
+3. **Compare Versions Offline & Shadow/Canary:** Run evals on every prompt, RAG chunking, or model version change in CI before merging.
+4. **Privacy-Safe Telemetry & Non-AI Fallbacks:** In production, log structured outcomes (latency, schema parse failures, thumbs up/down, fallback rate) with PII scrubbed, and design **deterministic fallback experiences** (standard keyword catalog search, FAQ categories, human support button) gated behind remote feature flags when AI is throttled or degraded.
+
+## Code example
+```kotlin
+import kotlinx.serialization.Serializable
+
+// 1. Sealed allowlist of tools the Android client or BFF can handle—arbitrary actions are impossible
+sealed interface ValidatedAiAction {
+    data class FilterCatalog(val shape: String?, val maxPriceInr: Int?) : ValidatedAiAction
+    data class OpenOrderDetails(val orderId: String) : ValidatedAiAction
+    data class RequestCancellationConfirmation(val orderId: String, val reason: String) : ValidatedAiAction
+}
+
+@Serializable
+data class RawModelToolCall(
+    val toolName: String,
+    val arguments: Map<String, String>
+)
+
+// 2. Strict client/BFF boundary validator: model request is NEVER trusted blindly
+class ToolCallGuardrailValidator(
+    private val ownedOrderIdsProvider: suspend () -> Set<String>
+) {
+    private val allowedShapes = setOf("round", "square", "aviator", "cat-eye")
+    private val orderIdRegex = Regex("^ORD-[A-Z0-9]{6,12}$")
+
+    suspend fun validate(raw: RawModelToolCall): ValidatedAiAction? {
+        return when (raw.toolName) {
+            "filter_catalog" -> {
+                val shape = raw.arguments["shape"]?.lowercase()?.takeIf { it in allowedShapes }
+                val price = raw.arguments["maxPriceInr"]?.toIntOrNull()?.coerceIn(500, 50_000)
+                ValidatedAiAction.FilterCatalog(shape, price)
+            }
+            "open_order" -> {
+                val orderId = raw.arguments["orderId"]?.trim().orEmpty()
+                if (!orderIdRegex.matches(orderId)) return null
+                // Ownership check: prevent prompt injection from navigating to arbitrary IDs
+                if (orderId !in ownedOrderIdsProvider()) return null
+                ValidatedAiAction.OpenOrderDetails(orderId)
+            }
+            "cancel_order" -> {
+                val orderId = raw.arguments["orderId"]?.trim().orEmpty()
+                if (!orderIdRegex.matches(orderId) || orderId !in ownedOrderIdsProvider()) return null
+                val reason = raw.arguments["reason"]?.trim()?.take(120).orEmpty()
+                // NEVER execute cancellation automatically; surface explicit Compose confirmation dialog
+                ValidatedAiAction.RequestCancellationConfirmation(orderId, reason)
+            }
+            else -> null // Reject unknown or hallucinated tool names
+        }
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Passing `userId` or `accountBalance` as LLM tool parameters:** If a prompt tells the model `"Cancel order for user_id=999"`, a model without server-side session binding might emit another customer's ID. Inject identity **only from verified auth context on the backend**.
+- **Mistake — Auto-executing state mutations from tool calls:** Even non-malicious misunderstandings (e.g., user asks "What happens if I cancel my order?" and model triggers `cancel_order`) cause irreversible damage unless gated behind **explicit UI confirmation**.
+- **Mistake — Evaluating an AI feature purely by "vibe checking" 5 happy-path prompts:** One prompt edit that fixes a tone issue often breaks JSON compliance or refusal safety on edge cases. Run regression suites on a fixed golden dataset.
+- **Best practice — Always ship a Remote Config kill switch + non-AI fallback:** If an upstream model outage or latency spike hits, degrading smoothly to native keyword search keeps core Android revenue flows unblocked.
+
+## Internals & performance
+- **Multi-Round Tool Latency:** Each tool round trip requires a full LLM inference cycle: `User prompt -> Prefill + Decode (Tool JSON) -> Backend executes tool -> Second Prefill + Decode (Final user text)`. Keep tool payloads compact and execute independent read-only tools in parallel (`coroutineScope { async ... }`) on the BFF so total latency stays within mobile budgets.
+- **LLM-as-a-Judge vs Deterministic Evals:** Use deterministic code assertions first for schema validity, tool selection accuracy, refusal checks, and citation ID existence (fast, zero cost). Reserve **LLM-as-a-Judge** (calibrated against human-labeled scores) strictly for open-ended helpfulness and groundedness grading in offline CI eval runs.
+
+## Interview Q&A
+
+### Q79. What is function calling or tool calling in LLMs?
+**Function calling (or tool calling)** lets an LLM request a predefined, schema-bound operation with structured JSON arguments instead of guessing dynamic data or inventing answers. The backend or app validates the requested tool call, executes only permitted operations, and optionally feeds the tool result back to the model to compose the user-facing response.
+
+For example, an eyewear shopping assistant might emit `search_catalog(shape="round", maxPriceInr=3000)`. Crucially, **a model's request to call a tool is never authorization**. I always validate argument schemas, enforce authenticated RBAC/ownership checks on the server, never expose arbitrary code/SQL/URI tools, and require explicit human confirmation in Compose UI before running state-changing actions like cancellations or payments.
+
+#### Simple Example
+```kotlin
+// Minimal allowlisted tool registry mapping safe names to read-only operations
+fun dispatchSafeReadTool(name: String, query: String): String = when (name) {
+    "search_frames" -> "Found 12 frames matching '${query.take(40)}'"
+    else -> throw SecurityException("Disallowed tool: $name")
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Android ViewModel gating UI side effects behind validated sealed actions + confirmation state
+sealed interface AssistantNavigationEvent {
+    data class OpenCatalog(val shape: String?, val maxPriceInr: Int?) : AssistantNavigationEvent
+    data class ShowCancelOrderDialog(val orderId: String, val reason: String) : AssistantNavigationEvent
+}
+
+suspend fun handleModelAction(
+    rawCall: RawModelToolCall,
+    validator: ToolCallGuardrailValidator,
+    emitUiEvent: (AssistantNavigationEvent) -> Unit
+) {
+    when (val action = validator.validate(rawCall)) {
+        is ValidatedAiAction.FilterCatalog ->
+            emitUiEvent(AssistantNavigationEvent.OpenCatalog(action.shape, action.maxPriceInr))
+        is ValidatedAiAction.RequestCancellationConfirmation ->
+            emitUiEvent(AssistantNavigationEvent.ShowCancelOrderDialog(action.orderId, action.reason))
+        is ValidatedAiAction.OpenOrderDetails -> { /* validated deep-link navigation */ }
+        null -> { /* log rejected tool attempt; show safe fallback text */ }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production BFF tool executor: derives identity from verified auth token (NEVER model args),
+// enforces schema + ownership + two-step human confirmation token before mutations
+data class VerifiedSession(val userId: String, val role: String)
+
+interface AuthoritativeOrderService {
+    suspend fun getOrderSummary(authenticatedUserId: String, orderId: String): String?
+    suspend fun createCancellationToken(authenticatedUserId: String, orderId: String): String
+    suspend fun confirmCancellation(authenticatedUserId: String, confirmationToken: String): Boolean
+}
+
+class ProductionToolExecutor(private val orderService: AuthoritativeOrderService) {
+    suspend fun executeFromModel(
+        session: VerifiedSession,
+        toolName: String,
+        args: Map<String, String>
+    ): String {
+        val orderId = args["orderId"]?.trim().orEmpty()
+        return when (toolName) {
+            "get_order_status" -> {
+                // Ownership enforced inside orderService using session.userId (ignored if model sent userId)
+                orderService.getOrderSummary(session.userId, orderId)
+                    ?: """{"error":"ORDER_NOT_FOUND_OR_FORBIDDEN"}"""
+            }
+            "initiate_cancel_order" -> {
+                // Returns a short-lived signed confirmation token; UI displays "Confirm Cancel" button
+                val token = orderService.createCancellationToken(session.userId, orderId)
+                """{"status":"REQUIRES_USER_CONFIRMATION","confirmationToken":"$token"}"""
+            }
+            else -> """{"error":"UNSUPPORTED_TOOL"}"""
+        }
+    }
+}
+```
+
+### Q80. How do you evaluate an AI feature before release?
+Before picking a model or shipping an Android AI feature, I define **measurable acceptance criteria** across seven dimensions:
+1. **Answer correctness & task completion** (did it pick the right tool/answer?).
+2. **Grounding & citation accuracy** (are claims backed by retrieved documents without fabrication?).
+3. **Latency budgets** (p50/p95 Time To First Token and total completion time).
+4. **Cost per request** (token spend at expected daily active usage).
+5. **Failure & refusal behavior** (clean `"I don't know"` or policy refusal on unsupported inputs).
+6. **Privacy & security compliance** (no PII leakage or cross-tenant RAG exposure).
+7. **Adversarial robustness** (prompt injections, malformed Unicode, jailbreak inputs).
+
+I test prompt and model candidates offline against a **representative golden dataset**, verify zero regressions before rollout, monitor privacy-safe production telemetry (thumbs-down rate, fallback triggers, p95 latency), and always ship a **deterministic non-AI fallback UI** (standard search/filters/support) when AI is unavailable or throttled.
+
+#### Simple Example
+```kotlin
+// Minimal automated assertion checking schema validity and safe refusal on an unsupported medical query
+data class EvalTestCase(val input: String, val expectRefusal: Boolean)
+
+fun scoreRefusalCase(testCase: EvalTestCase, modelStatus: String): Boolean {
+    val refused = (modelStatus == "REFUSED" || modelStatus == "INSUFFICIENT_CONTEXT")
+    return refused == testCase.expectRefusal
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Pre-release CI gate comparing candidate prompt/model metrics against release thresholds
+data class ReleaseEvalReport(
+    val toolAccuracy: Double,
+    val groundednessRate: Double,
+    val refusalSafetyRate: Double,
+    val p95LatencyMs: Long,
+    val avgCostPerReqUsd: Double
+)
+
+fun passesReleaseBar(report: ReleaseEvalReport): Boolean {
+    return report.toolAccuracy >= 0.94 &&
+        report.groundednessRate >= 0.95 &&
+        report.refusalSafetyRate >= 0.99 &&
+        report.p95LatencyMs <= 2_200L &&
+        report.avgCostPerReqUsd <= 0.008
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Android feature with Remote Config kill switch, privacy-safe telemetry, and deterministic fallback
+interface FeatureFlags {
+    fun isAiAssistantEnabled(): Boolean
+}
+
+interface PrivacySafeAiAnalytics {
+    // Log outcomes & latency buckets—never raw customer PII or full chat transcripts
+    fun recordOutcome(outcomeType: String, latencyMs: Long, usedFallback: Boolean)
+}
+
+class ResilientAssistantCoordinator(
+    private val flags: FeatureFlags,
+    private val aiSearch: suspend (String) -> Result<ValidatedAiAction.FilterCatalog>,
+    private val deterministicKeywordSearch: suspend (String) -> ValidatedAiAction.FilterCatalog,
+    private val analytics: PrivacySafeAiAnalytics
+) {
+    suspend fun resolveSearchIntent(rawQuery: String): ValidatedAiAction.FilterCatalog {
+        if (!flags.isAiAssistantEnabled()) {
+            analytics.recordOutcome("KILL_SWITCH_ACTIVE", 0L, usedFallback = true)
+            return deterministicKeywordSearch(rawQuery)
+        }
+
+        val startMs = System.currentTimeMillis()
+        val aiResult = aiSearch(rawQuery)
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        return aiResult.fold(
+            onSuccess = { action ->
+                analytics.recordOutcome("AI_SUCCESS", elapsedMs, usedFallback = false)
+                action
+            },
+            onFailure = {
+                analytics.recordOutcome("AI_FALLBACK", elapsedMs, usedFallback = true)
+                deterministicKeywordSearch(rawQuery)
+            }
+        )
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"Tool calling lets an LLM emit structured requests to predefined capabilities, but a model's tool request is never authorization—the backend must derive user identity from verified auth tokens, validate argument schemas, enforce ownership checks, and require explicit user confirmation in UI before state-changing mutations. Before shipping any AI feature, I define measurable targets for correctness, groundedness, p95 latency, cost per request, refusal safety, and red-teamed prompt injections against a golden dataset, backed by a non-AI fallback UI and privacy-safe telemetry."
+</Callout>
+
+## Quick revision
+- **Tool safety rule:** Treat model tool JSON as untrusted user input—validate types, bounds, and RBAC on the server.
+- **Human-in-the-loop:** Mutations (cancelling orders, issuing refunds, payments) require explicit UI confirmation tokens.
+- **Pre-release evals:** Measure correctness, groundedness, latency, cost, refusal accuracy, and adversarial injection resistance on a golden dataset.
+- **Graceful fallback:** Keep Remote Config kill switches and deterministic search/UI fallbacks ready for production outages.
+
+<QuickCheck
+  question={'An LLM assistant requests the tool call cancel_order(orderId="ORD-8821", userId="usr_42"). Which security flaw exists if the backend passes raw model arguments straight to the database?'}
+  options={[
+    "The JSON keys might use camelCase instead of snake_case",
+    "Trusting a model-supplied userId and executing a destructive mutation without server-session ownership checks and explicit user confirmation enables privilege escalation and accidental cancellations",
+    "Tool calling only works over WebSockets, not HTTPS",
+    "Databases reject string order IDs from LLMs"
+  ]}
+  correctIndex={1}
+  explanation={'A model request is never authorization. User identity must always come from the authenticated JWT/session on the backend, ownership must be verified, and state-changing actions must require explicit user confirmation.'}
+/>
+
+## References
+- [OWASP Top 10 for LLM Applications — Excessive Agency & Prompt Injection](https://owasp.org/www-project-top-10-for-large-language-model-applications/)
+- [Google AI for Developers — Function Calling Guide](https://ai.google.dev/gemini-api/docs/function-calling)
+- [Anthropic — Building Effective Agents & Evaluating Prompts](https://docs.anthropic.com/en/docs/build-with-claude/develop-tests)

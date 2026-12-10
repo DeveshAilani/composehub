@@ -1,0 +1,205 @@
+export const meta = {
+  slug: 'adv-open-source-library-maven-central',
+  title: 'Open Source Android Libraries: API Design, Binary Compatibility & Maven Central',
+  module: '15-4-open-source-libraries',
+  difficulty: 'advanced',
+  estimatedMinutes: 17,
+  tags: ['open-source', 'library-design', 'api-stability', 'semver', 'bcv', 'dokka', 'maven-central', 'central-portal'],
+  prerequisites: ['r8-proguard-shrinking-obfuscation-rules'],
+  related: ['adv-native-kmp-flutter-react-native'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 15',
+  guideTopic: '15.4',
+  order: 1,
+}
+
+# Open Source Android Libraries: API Design, Binary Compatibility & Maven Central
+
+## Concept
+Building an app lets you refactor any class freely because you compile the entire codebase together. Building an **open-source Android or KMP library** is completely different: once you publish `1.2.0` to Maven Central, hundreds of apps compile against it—and transitive libraries like Retrofit or Hilt may dynamically link against your bytecode at runtime. Good library engineering treats your **public ABI** like a stone contract: you enforce explicit API boundaries, verify bytecode compatibility with **Kotlin Binary Compatibility Validator**, ship minimal **consumer R8 rules**, document with **KDoc/Dokka**, and publish signed bundles through the modern **Sonatype Central Portal**.
+
+<Callout type="memory" title="Memory Hook: Library Engineering Checklist">
+- **Lock the surface:** Enable `kotlin { explicitApi() }`, isolate internals with `internal` + `implementation` (never leak deps via `api`), and **avoid `data class`** in public APIs.
+- **Protect the bytecode:** Run **Kotlin Binary Compatibility Validator** (`apiCheck` `.api` files) in CI and understand **source vs binary compatibility** (Kotlin default args break Java/ABI callers!).
+- **Gentle deprecation:** Follow `WARNING -> ERROR -> HIDDEN` (`DeprecationLevel.HIDDEN` preserves binary linkage while removing source visibility).
+- **Modern Maven Central:** Legacy OSSRH (`oss.sonatype.org`) was sunset on **June 30, 2025**—publish GPG-signed zip bundles and BOMs via **Sonatype Central Portal** (`central.sonatype.com`).
+</Callout>
+
+## Why
+A single unguarded parameter change in a popular Android library can trigger `NoSuchMethodError` crashes across thousands of downstream user devices when Gradle resolves version conflicts transitively (e.g., Library A expects `1.0.0` while the host app upgrades your library to `1.1.0`). Worse, shipping missing `consumer-rules.pro` entries breaks release builds when consumers enable R8 full mode, while misconfigured `api` dependencies pollute every adopter's autocomplete and APK method count. Mastering binary compatibility, SemVer discipline, and Central Portal publishing separates hobby packages from production SDKs trusted by Senior teams.
+
+## How it works
+
+### 1. Library Architecture (`api` vs `implementation` & Artifact Splitting)
+Inside a library's `build.gradle.kts` (`com.android.library` or `kotlin("multiplatform")`):
+- **Use `implementation` by default:** Keeps internal dependencies (e.g., an internal JSON parser or helper) hidden from the consumer's **compile classpath**, speeding up incremental compilation and avoiding API coupling.
+- **Use `api` strictly for leaked types:** Use `api` *only* when types from that dependency appear in your public method signatures or superclasses (for example, returning `StateFlow<T>` exposes `kotlinx.coroutines.flow.StateFlow`).
+- **Modular artifacts:** Split heavy optional integrations (`sdk-core`, `sdk-compose`, `sdk-okhttp`) so consumers don't drag Compose into a pure background service module.
+- **Minimal dependencies:** Avoid pulling giant libraries (like Guava or `kotlin-reflect`) into an Android SDK—every KB impacts consumer APK size and startup classloading.
+
+### 2. Public API Design (`explicitApi()`, `@RequiresOptIn`, No Public `data class`)
+1. **`kotlin { explicitApi() }`:** Forces every public declaration to write `public` explicitly and specify explicit return types—preventing accidental exposure of private helpers or inferred unstable return types.
+2. **`@RequiresOptIn` Annotations:** Mark experimental APIs with `@RequiresOptIn(level = RequiresOptIn.Level.WARNING)` (like `@ExperimentalCacheApi`) so early adopters can test features before you lock their binary signatures.
+3. **Avoid `data class` in Public Library APIs:** Adding a new constructor parameter with a default value to a Kotlin `data class` changes the generated `copy(...)` and `componentN()` JVM bytecode signatures—breaking binary compatibility! Instead, expose an ordinary `class` with a private constructor, a DSL builder, or JetBrains' **Poko** compiler plugin (`equals`/`hashCode`/`toString` without `copy`).
+
+### 3. API Stability & Binary Compatibility Validator (Source vs Binary Compatibility)
+Understanding **source compatibility** vs **binary compatibility** is mandatory for library authors:
+- **Source-compatible, binary-INCOMPATIBLE:** Adding a new parameter with a default value (`fun init(debug: Boolean = false)`) keeps old Kotlin source calls (`init()`) compiling, **but removes the zero-arg JVM method `init()`** unless `@JvmOverloads` or a manual deprecated overload is kept—causing `NoSuchMethodError` at runtime when a precompiled library calls `init()`!
+- **Source-INCOMPATIBLE, binary-compatible:** Marking an old method `@Deprecated(..., level = DeprecationLevel.HIDDEN)` removes it from source compilation while keeping the bytecode method intact for older compiled dependencies.
+- **Kotlin Binary Compatibility Validator (BCV):** Apply `org.jetbrains.kotlinx.binary-compatibility-validator` (or Kotlin Gradle Plugin's integrated `abiValidation` tooling) to dump a human-readable `.api` signature file (`apiDump`) committed to Git. CI runs `./gradlew apiCheck` on every PR—failing automatically if a refactor alters any public JVM signature unintentionally.
+
+### 4. Semantic Versioning (SemVer) & Backward Compatibility (`@Deprecated` Ladder)
+Strictly obey `MAJOR.MINOR.PATCH`:
+- **PATCH (`1.2.1`):** Bug fixes and internal optimizations; 100% source and binary compatible.
+- **MINOR (`1.3.0`):** Additive features (`@Experimental...`, new optional overloads); zero breaking ABI/API changes.
+- **MAJOR (`2.0.0`):** Breaking API/ABI removals or behavioral changes.
+
+When retiring an API cleanly across releases, use Kotlin's 3-step **`@Deprecated` ladder**:
+1. Release `1.4.0`: `@Deprecated("Use connectV2", ReplaceWith("connectV2(config)"), DeprecationLevel.WARNING)` — IDE strikes through and offers auto-migration.
+2. Release `1.5.0`: Escalate to `DeprecationLevel.ERROR` — new source code cannot compile against it.
+3. Release `1.6.0` (or `2.0.0`): Escalate to `DeprecationLevel.HIDDEN` — preserves JVM bytecode binary compatibility for precompiled transitive consumers until the next major cleanup!
+
+### 5. Documentation (KDoc + Dokka) & Consumer Testing
+- **KDoc + Dokka:** Document every public symbol with KDoc (`@param`, `@return`, `@throws`, `@sample`) and configure **Dokka** (`org.jetbrains.dokka`) to produce `-javadoc.jar` artifacts (required by Maven Central) and static API reference docs.
+- **Unit Testing & Consumer R8 Testing:** Beyond unit tests (JUnit/Turbine/MockK), test your published AAR inside a separate `:sample-release` module with `isMinifyEnabled = true` and R8 full mode enabled! Verify your `consumer-rules.pro` keeps only serialized models or reflection targets (preferring zero reflection) and never leaks dangerous broad `-dontwarn` wildcards.
+
+### 6. CI/CD & Publishing to Maven Central (Modern Sonatype Central Portal)
+The Maven Central publishing landscape changed fundamentally in 2025:
+- **OSSRH Sunset (June 30, 2025):** Sonatype officially shut down legacy OSSRH (`oss.sonatype.org` and `s01.oss.sonatype.org`). Modern Android and KMP libraries must publish through the **Sonatype Central Portal** (`central.sonatype.com`).
+- **Bundle Upload API vs Legacy Staging:** Instead of slow multi-PUT staging endpoints, Central Portal accepts atomic signed `.zip` bundles containing `.aar`/`.jar`, `.pom`, `-sources.jar`, `-javadoc.jar`, `.module` (Gradle Module Metadata), checksums, and **GPG `.asc` signatures**.
+- **Recommended Gradle Tooling:** Use **`com.vanniktech.maven.publish`** (which natively supports Android AARs, KMP targets, Dokka javadoc JARs, GPG signing, and Sonatype Central Portal publishing out of the box), **`nmcp`**, or **JReleaser**—authenticating with **Central Portal User Tokens** stored in GitHub Actions secrets alongside an ASCII-armored GPG signing key (`ORG_GRADLE_PROJECT_signingInMemoryKey`).
+- **BOMs (Bill of Materials):** Publish an accompanying `my-sdk-bom` (`java-platform` Gradle plugin) listing aligned versions across all your modular artifacts (`-core`, `-compose`, `-okhttp`) so consumers upgrade one BOM version safely.
+
+### 7. Dependency Management & Open Source Contribution Best Practices
+- Manage internal library versions centrally with Gradle Version Catalogs (`gradle/libs.versions.toml`) and keep test-only frameworks (`mockk`, `turbine`) scoped strictly to `testImplementation`.
+- Treat repository hygiene seriously: include an explicit **`LICENSE`** (Apache 2.0 is the Android ecosystem standard), **`CHANGELOG.md`** (Keep a Changelog format), **`CONTRIBUTING.md`** (code style, Detekt/Ktlint, `./gradlew apiCheck` workflow), **`SECURITY.md`** (private vulnerability reporting), and reproducible GitHub Actions builds triggered by signed release tags (`v1.4.0`).
+
+## Code example
+```kotlin
+// build.gradle.kts (Library Module with Explicit API, BCV, Dokka & Central Portal Publishing)
+plugins {
+    id("com.android.library")
+    kotlin("android")
+    id("org.jetbrains.kotlinx.binary-compatibility-validator")
+    id("org.jetbrains.dokka")
+    id("com.vanniktech.maven.publish")
+}
+
+kotlin {
+    explicitApi() // Requires explicit 'public' + return types on every public declaration
+}
+
+android {
+    namespace = "io.github.example.cachekit"
+    compileSdk = 35
+    defaultConfig {
+        minSdk = 24
+        // Ship minimal keep rules strictly scoped to library package
+        consumerProguardFiles("consumer-rules.pro")
+    }
+}
+
+dependencies {
+    // Exposed in public signatures -> api
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+    // Internal detail hidden from consumer compile classpath -> implementation
+    implementation("com.squareup.okio:okio:3.9.1")
+    testImplementation("junit:junit:4.13.2")
+}
+
+mavenPublishing {
+    publishToMavenCentral(com.vanniktech.maven.publish.SonatypeHost.CENTRAL_PORTAL)
+    signAllPublications()
+    coordinates("io.github.example", "cachekit-core", "1.3.0")
+    pom {
+        name.set("CacheKit Core")
+        description.set("Lightweight coroutine-first disk cache for Android")
+        url.set("https://github.com/example/cachekit")
+        licenses {
+            license {
+                name.set("The Apache License, Version 2.0")
+                url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
+            }
+        }
+        developers {
+            developer { id.set("dev"); name.set("Example Maintainer") }
+        }
+        scm {
+            url.set("https://github.com/example/cachekit")
+        }
+    }
+}
+```
+
+And an example **binary-safe public API** avoiding `data class` pitfalls and using the `@Deprecated` ladder:
+
+```kotlin
+package io.github.example.cachekit
+
+@RequiresOptIn(
+    message = "Disk compaction API may change before 2.0.",
+    level = RequiresOptIn.Level.WARNING
+)
+@Retention(AnnotationRetention.BINARY)
+public annotation class ExperimentalCacheKitApi
+
+// Public class (NOT data class) so adding fields never breaks binary copy()/componentN()
+public class CacheConfig private constructor(
+    public val maxBytes: Long,
+    public val strictMode: Boolean
+) {
+    public class Builder {
+        private var maxBytes: Long = 50L * 1024L * 1024L
+        private var strictMode: Boolean = false
+
+        public fun maxBytes(bytes: Long): Builder = apply { maxBytes = bytes }
+        public fun strictMode(enabled: Boolean): Builder = apply { strictMode = enabled }
+        public fun build(): CacheConfig = CacheConfig(maxBytes, strictMode)
+    }
+
+    @Deprecated(
+        message = "Use CacheConfig.Builder().maxBytes(bytes).build()",
+        replaceWith = ReplaceWith("CacheConfig.Builder().maxBytes(maxBytes).build()"),
+        level = DeprecationLevel.WARNING
+    )
+    public constructor(maxBytes: Long) : this(maxBytes, strictMode = false)
+}
+```
+
+## Common mistakes & Best practices
+- **Exposing `data class` types in a public library module:** Adding a property breaks `copy()` and `componentN()` binary signatures immediately (`NoSuchMethodError`). Use standard classes + Builder/DSL or the Poko plugin.
+- **Adding a Kotlin default argument without preserving the old binary overload:** Adding `timeoutMs: Long = 5_000` to `fun fetch(url: String)` changes its JVM descriptor from `(Ljava/lang/String;)V` to `(Ljava/lang/String;JI)V`—keep the original overload marked `@Deprecated(..., level = DeprecationLevel.HIDDEN)` or use `@JvmOverloads` carefully when adding trailing parameters.
+- **Using `api(...)` for every dependency:** Leaks internal utilities onto every adopter's compile classpath and triggers unnecessary ABI recompilations across consumer Gradle modules.
+- **Putting broad `-keep class **` or `-dontwarn` rules in `consumer-rules.pro`:** Prevents R8 shrinking and tree-shaking in every host app using your library, bloating their APK size.
+- **Targeting retired `oss.sonatype.org` / `s01.oss.sonatype.org` URLs in Gradle release scripts:** Legacy OSSRH reached end-of-life on June 30, 2025—always configure **Sonatype Central Portal** (`central.sonatype.com`) with User Tokens and bundle signing.
+
+## Internals & performance
+- **Why `apiCheck` inspects JVM bytecode (`.api` files):** Kotlin's Binary Compatibility Validator extracts class descriptors, method signatures, field types, and inline metadata markers directly from compiled `.class` files, catching silent ABI breaks like changing `inline` function visibility, adding `const` properties, or altering Kotlin `value class` mangling.
+- **Gradle Module Metadata (`.module`):** Alongside `.pom`, Gradle publishes `.module` files enabling variant-aware dependency resolution—allowing a single Maven coordinate to serve Android AARs, JVM JARs, or KMP Apple targets cleanly without manual classifier hacks.
+- **R8 Consumer Rule Merging:** Android Gradle Plugin automatically bundles `consumer-rules.pro` inside the AAR's `proguard.txt`, merging it into the final application's R8 pass. Testing against a minified sample app verifies zero reflection gaps under R8 Full Mode.
+
+## Quick revision
+- **Library Design:** `explicitApi()`, `implementation` over `api`, `Builder`/regular classes instead of public `data class`, and `@RequiresOptIn` for unstable surfaces.
+- **ABI Safety:** Commit `.api` dumps and enforce `./gradlew apiCheck` in CI; preserve binary compatibility across minor bumps via `@Deprecated(..., level = HIDDEN)` overloads.
+- **Quality & Docs:** Ship KDoc + Dokka `-javadoc.jar`, unit tests, and minified consumer R8 verification (`consumer-rules.pro`).
+- **Publishing:** Generate GPG-signed zip bundles + BOMs via `com.vanniktech.maven.publish` / `nmcp` to **Sonatype Central Portal** (`central.sonatype.com`).
+
+<QuickCheck
+  question={'Why do mature Kotlin/Android libraries (like OkHttp or Coil) avoid exposing Kotlin data classes in their public API?'}
+  options={[
+    "Kotlin data classes cannot be compiled into Android AAR archives",
+    "Adding a new property to a public data class changes the JVM bytecode signatures of copy() and componentN(), breaking binary compatibility for precompiled consumers",
+    "Dokka cannot generate KDoc HTML pages for data classes",
+    "Sonatype Central Portal rejects Maven artifacts containing data classes"
+  ]}
+  correctIndex={1}
+  explanation={'Because Kotlin generates positional componentN() and synthetic copy()/copy$default() methods on data classes, adding or reordering fields breaks binary compatibility (NoSuchMethodError) unless the author uses regular classes with Builders or the Poko plugin.'}
+/>
+
+## References
+- [Kotlin Library Authors' Guidelines (Explicit API, Binary Compatibility)](https://kotlinlang.org/docs/api-guidelines-backward-compatibility.html)
+- [Kotlin Binary Compatibility Validator](https://github.com/Kotlin/binary-compatibility-validator)
+- [Sonatype Central Portal — OSSRH Migration & Publishing Guide](https://central.sonatype.org/publish/publish-portal-guide/)
+- [Android Developers — Create an Android Library & Consumer ProGuard Rules](https://developer.android.com/studio/projects/android-library)

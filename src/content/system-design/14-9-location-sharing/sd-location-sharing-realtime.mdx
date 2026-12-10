@@ -1,0 +1,290 @@
+export const meta = {
+  slug: 'sd-location-sharing-realtime',
+  title: 'Designing Real-Time Live Location Sharing: FGS, Delta Streaming & Offline Buffers',
+  module: '14-9-location-sharing',
+  difficulty: 'advanced',
+  estimatedMinutes: 15,
+  tags: ['location-sharing', 'realtime', 'foreground-service', 'websocket', 'room-buffer', 'battery', 'privacy'],
+  prerequisites: ['sd-fundamentals-hld-lld', 'sd-nearby-friends-geohash-battery'],
+  related: [
+    'websockets-realtime-heartbeats-reconnection',
+    'sd-whatsapp-chat-architecture',
+    'workmanager-architecture-internals-chaining',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 14',
+  guideTopic: '14.9',
+  order: 1,
+}
+
+# Designing Real-Time Live Location Sharing: FGS, Delta Streaming & Offline Buffers
+
+## Concept
+Unlike periodic **Nearby Friends** discovery, **Real-Time Live Location Sharing** (such as WhatsApp Live Location or Google Maps trip sharing) streams an explicit, time-bounded user route (`15 min`, `1 hour`, or active ride) to chosen recipients with **second-level smoothness** even when the sender locks their phone or passes through cellular dead zones.
+
+Think of it like a marathon runner's live GPS bib: while the race session is active, a visible status badge on the screen (**`FOREGROUND_SERVICE_LOCATION` + ongoing notification**) collects high-confidence coordinates, compresses only changes in position/bearing (**delta streaming over WebSocket**), caches breadcrumbs safely in a local backpack during tunnels (**Room buffer**), and automatically shuts off when the timer expires or the runner taps Stop (**expiring session token**).
+
+<Callout type="memory" title="Memory Hook: Live Location Sharing">
+- **Foreground vs Background:** Unlike 24/7 discovery, explicit live sharing uses a user-started **`FOREGROUND_SERVICE_LOCATION`** with a persistent "Sharing live location · Stop" notification (Android 14+ requires runtime permission *before* `startForeground()`).
+- **Delta Streaming + Smoothing:** Send `(dt, dLat, dLon, bearing, speed, accuracy)` over WebSocket only when the sender moves or turns; interpolate marker motion on the receiver (`60 fps` map animation from `3–5s` ticks).
+- **Dead-Zone Resilience:** Buffer coordinates in a bounded **Room** breadcrumb table during tunnel drops and flush in compact chronological batches on reconnect.
+- **Hard Privacy Boundaries:** Every sharing link uses a cryptographically random, **server-expiring `shareSessionId`** with instant client/server revocation.
+</Callout>
+
+## Why
+Naively pushing raw GPS every second over REST burns battery, spikes server bills, and creates jittery jumping map markers whenever GPS multipath bounces inside cities. Worse, failing to start a properly typed `FOREGROUND_SERVICE_LOCATION` or dropping dead-zone coordinates breaks trip tracking the moment the user turns off the screen.
+
+## How it works
+
+### 1. Requirements Analysis
+- **Functional:** Start timed sharing (`15m`, `1h`, `8h`), share with specific contacts or via expiring web link, view smooth live movement + ETA/battery indicator (optional), stop sharing instantly, and auto-terminate on expiry.
+- **Non-Functional:** Low latency (`< 2s` end-to-end while online), smooth movement without jerky teleporting, resilience across tunnels and screen-off Doze, and strict opt-in privacy.
+
+### 2. Real-Time Location Updates (Adaptive Sampling + Filtering)
+Request location from `FusedLocationProviderClient` with adaptive intervals instead of fixed 1-second polling:
+- **Adaptive Rate:** `3–5s` when speed indicates driving/cycling (`> 3 m/s`), `8–15s` when walking, and throttle to `30–60s` when stationary (`STILL` / speed `< 0.5 m/s`).
+- **Noise Filtering (Accuracy & Kalman/Jump Guard):** Discard raw fixes with terrible accuracy (`location.accuracy > 50f` meters) or physically impossible teleport spikes (`speed > 120 m/s`) before broadcasting to viewers.
+
+### 3. Background Location (`FOREGROUND_SERVICE_LOCATION` + Notification)
+When the sender locks their phone or switches to Spotify during a shared walk:
+1. Declare `<service android:name=".LiveShareService" android:foregroundServiceType="location" />` and `FOREGROUND_SERVICE_LOCATION` permission in `AndroidManifest.xml`.
+2. **Android 14+ Mandatory Precondition:** Android throws `SecurityException` if you call `startForeground(..., FOREGROUND_SERVICE_TYPE_LOCATION)` without already holding foreground location (`FINE` or `COARSE`) *and* an active foreground app launch state (unless `ACCESS_BACKGROUND_LOCATION` is granted).
+3. Display a high-clarity **ongoing notification** showing remaining duration (`"Sharing live location (42m left)"`) and an instant **Stop Sharing** `PendingIntent` action.
+4. Schedule a deterministic alarm/timer (`AlarmManager` or service coroutine timeout) to call `stopSelf()` automatically when `expiresAtMs` arrives.
+
+### 4. WebSocket Integration (Delta Streaming)
+- **Sender -> Server:** Stream compact Protobuf/JSON packets containing `sessionId`, `seq`, `timestampMs`, and **deltas** relative to the previous transmitted anchor point (or compact quantized ints) when displacement `>= 10m` or heading shifts `>= 15°`.
+- **Viewer -> Server:** Only viewers actively watching the live map subscribe to that `sessionId` channel over WebSocket! If zero viewers have the map open, the server signals the sender to drop transmission cadence (`"idle_audience"` mode: `30s` heartbeat instead of `3s` stream)—saving enormous battery and bandwidth.
+- **Client Interpolation:** On the viewer map, animate the friend's marker smoothly along the incoming vector `(lat, lon, bearing, speed)` over the `3–5s` interval rather than snapping abruptly.
+
+### 5. Location Persistence (Room Buffer for Dead Zones)
+Subways, parking garages, and rural highways drop sockets mid-trip:
+- Persist unacknowledged points in a Room **`location_outbox`** table capped at a rolling buffer (e.g., max `1,000` points or last `30 min`).
+- When the WebSocket reconnects (`onOpen`), drain `location_outbox` in **batches of 50 points** (`UploadLocationBatch`), keeping the newest live point prioritized so viewers immediately see current location first while breadcrumb paths backfill smoothly.
+- Once acknowledged (`ACK(maxSeq)`), delete confirmed rows from Room.
+
+### 6. Permission Management
+Handle permission changes gracefully while a session runs:
+- Check `ACCESS_FINE_LOCATION` (preferred for crisp road tracking) vs `ACCESS_COARSE_LOCATION` (warn user that live pin shows approximate area).
+- Observe Android 13+ **`POST_NOTIFICATIONS`** cleanly—even if notification permission is denied, `startForeground()` still keeps the service alive (though the user won't see the shade badge until enabled; notify in-app if disabled).
+- If the user revokes location permission in System Settings mid-session, catch `SecurityException`, gracefully pause/stop the session, notify recipients (`"Location paused"`), and tear down the foreground service.
+
+### 7. Battery Optimization
+- **Audience-Aware Cadence:** Slow sampling when zero recipients are actively viewing the map.
+- **Stationary Detection:** Pause GPS sampling when accelerometer / `ActivityRecognition` detects `STILL` for `> 2 min`, sending only lightweight keep-alive pings.
+- **Auto-Expiry Guarantee:** Always enforce hard TTL expiry on both client (`stopSelf`) and server so forgotten sessions never run overnight.
+
+### 8. Location Sharing Controls (Expiring Session Tokens & Instant Revoke)
+- Issue a short-lived, revocable **`shareToken`** / **`sessionId`** scoped strictly to that trip (`expiresAtMs`).
+- Tapping **Stop Sharing** calls `DELETE /v1/live-shares/{sessionId}`, clears Room buffer immediately, cancels location callbacks, calls `stopForeground(STOP_FOREGROUND_REMOVE)` + `stopSelf()`, and pushes a `SESSION_ENDED` WebSocket frame to connected viewers.
+- Support recipient-level ACLs (specific chat participants vs public URL with instant token revocation).
+
+## Code example
+Below is the `FOREGROUND_SERVICE_LOCATION` lifecycle skeleton, accuracy/displacement filter, and Room dead-zone batch buffer for resilient live location sharing:
+
+```kotlin
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.location.Location
+import android.os.Build
+import android.os.IBinder
+import android.os.Looper
+import androidx.core.app.NotificationCompat
+import androidx.room.Dao
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+@Entity(tableName = "location_outbox")
+data class BufferedPointEntity(
+    @PrimaryKey(autoGenerate = true) val seq: Long = 0,
+    val sessionId: String,
+    val lat: Double,
+    val lon: Double,
+    val bearing: Float,
+    val speedMps: Float,
+    val accuracyMeters: Float,
+    val recordedAtMs: Long
+)
+
+@Dao
+interface LocationBufferDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(point: BufferedPointEntity)
+
+    @Query("SELECT * FROM location_outbox WHERE sessionId = :sessionId ORDER BY seq ASC LIMIT :limit")
+    suspend fun peekBatch(sessionId: String, limit: Int = 50): List<BufferedPointEntity>
+
+    @Query("DELETE FROM location_outbox WHERE sessionId = :sessionId AND seq <= :maxSeq")
+    suspend fun deleteUpTo(sessionId: String, maxSeq: Long)
+
+    // Keep offline dead-zone buffer bounded to protect storage
+    @Query("DELETE FROM location_outbox WHERE seq NOT IN (SELECT seq FROM location_outbox ORDER BY seq DESC LIMIT 1000)")
+    suspend fun trimOverflow()
+}
+
+class LiveLocationShareService : Service() {
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var fusedClient: FusedLocationProviderClient
+    private var locationCallback: LocationCallback? = null
+    private var lastSentLocation: Location? = null
+    private var expiresAtMs: Long = 0L
+
+    override fun onCreate() {
+        super.onCreate()
+        fusedClient = LocationServices.getFusedLocationProviderClient(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSharingCleanly()
+            return START_NOT_STICKY
+        }
+
+        val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID) ?: return START_NOT_STICKY
+        expiresAtMs = intent.getLongExtra(EXTRA_EXPIRES_AT_MS, System.currentTimeMillis() + 900_000L)
+
+        val notification = buildOngoingNotification(sessionId)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        } else {
+            startForeground(NOTIF_ID, notification)
+        }
+
+        startTracking(sessionId)
+        return START_STICKY // Allows OS to restart sharing cleanly if killed mid-trip
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startTracking(sessionId: String) {
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 4_000L)
+            .setMinUpdateDistanceMeters(10f)
+            .build()
+
+        locationCallback = object : LocationCallback() {
+            override fun onLocationResult(result: LocationResult) {
+                if (System.currentTimeMillis() >= expiresAtMs) {
+                    stopSharingCleanly()
+                    return
+                }
+                val loc = result.lastLocation ?: return
+                if (loc.accuracy > 50f) return // Filter noisy multipath GPS jumps
+
+                val prev = lastSentLocation
+                val movedEnough = prev == null || prev.distanceTo(loc) >= 10f
+                val turnedEnough = prev == null || kotlin.math.abs(prev.bearing - loc.bearing) >= 15f
+                if (!movedEnough && !turnedEnough) return
+
+                lastSentLocation = loc
+                serviceScope.launch {
+                    enqueueAndStream(
+                        BufferedPointEntity(
+                            sessionId = sessionId,
+                            lat = loc.latitude,
+                            lon = loc.longitude,
+                            bearing = loc.bearing,
+                            speedMps = loc.speed,
+                            accuracyMeters = loc.accuracy,
+                            recordedAtMs = loc.time
+                        )
+                    )
+                }
+            }
+        }
+        fusedClient.requestLocationUpdates(request, locationCallback!!, Looper.getMainLooper())
+    }
+
+    private suspend fun enqueueAndStream(point: BufferedPointEntity) {
+        // 1. Insert into LocationBufferDao + trimOverflow()
+        // 2. If WebSocket is open, push live delta immediately; on ACK deleteUpTo(seq)
+        // 3. On reconnect, flush peekBatch(50) chronologically
+    }
+
+    private fun stopSharingCleanly() {
+        locationCallback?.let { fusedClient.removeLocationUpdates(it) }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun buildOngoingNotification(sessionId: String): Notification {
+        val mgr = getSystemService(NotificationManager::class.java)
+        mgr.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Live Location Sharing", NotificationManager.IMPORTANCE_LOW)
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Live location active")
+            .setContentText("Sharing session $sessionId")
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setOngoing(true)
+            .build()
+    }
+
+    override fun onDestroy() {
+        locationCallback?.let { fusedClient.removeLocationUpdates(it) }
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_STOP = "action_stop_share"
+        const val EXTRA_SESSION_ID = "extra_session_id"
+        const val EXTRA_EXPIRES_AT_MS = "extra_expires_at_ms"
+        private const val CHANNEL_ID = "live_location_channel"
+        private const val NOTIF_ID = 4102
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Starting `FOREGROUND_SERVICE_TYPE_LOCATION` from background without runtime checks:** Android 14+ throws `SecurityException` / `ForegroundServiceStartNotAllowedException`; always initiate sharing from an active foreground interaction with location permission already granted.
+- **Uploading unfiltered raw GPS noise (`accuracy > 80m`):** Causes the receiver's map marker to jump across buildings and rivers; reject poor-accuracy samples and gate updates by minimum displacement/bearing delta.
+- **Dropping offline points in memory only:** Driving through a 3-minute tunnel loses the route and leaves the map frozen; buffer breadcrumbs in a capped Room table and batch-flush on WebSocket reconnect.
+- **Streaming at high frequency when nobody is watching:** Drains sender battery needlessly; let the server notify the sender when `activeViewers == 0` so sampling drops to low-power keep-alive cadence.
+
+## Internals & performance
+- **Audience-Driven Cadence Scaling:** Server-side presence counters (`viewersCount > 0`) allow the protocol to dynamically send a tiny `SET_CADENCE(intervalMs = 30000)` control frame over WebSocket when everyone closes the live map, cutting battery and uplink traffic by 80%+ without touching OS permissions.
+- **Dead-Zone Catch-Up Order:** When flushing 200 buffered points after exiting a tunnel, emit the **latest point immediately** to snap the viewer's marker to reality, then send historical points as one compressed polyline batch for trail rendering.
+
+## Quick revision
+- **Background Continuity:** Run explicit timed sharing inside `FOREGROUND_SERVICE_TYPE_LOCATION` with an ongoing Stop notification and automatic TTL shutdown.
+- **Bandwidth & Battery:** Gate transmissions by displacement/bearing delta, reject low-accuracy fixes, and slow sampling when `activeViewers == 0`.
+- **Dead-Zone Reliability:** Persist coordinates in a capped Room buffer and flush batches in order over WebSocket upon reconnect.
+- **Privacy Controls:** Protect links with short-lived revocable `shareToken`s and enforce immediate server + client teardown on Stop.
+
+<QuickCheck
+  question={'On Android 14+, why must a user-triggered live location sharing ForegroundService declare foregroundServiceType="location" and start from an active foreground interaction?'}
+  options={[
+    "Because FusedLocationProviderClient only works inside Services",
+    "Because Android 14+ enforces foreground service type declarations and throws ForegroundServiceStartNotAllowedException / SecurityException if a location FGS starts from the background without active foreground eligibility or granted location permissions",
+    "Because notifications cannot be displayed without location type",
+    "Because WebSockets close unless foregroundServiceType is set to location"
+  ]}
+  correctIndex={1}
+  explanation={'Android 14+ strictly enforces foreground service types in the manifest and runtime eligibility checks. A location FGS must hold runtime location permission and generally be started while the app is in the foreground (unless background location permission is granted).'}
+/>
+
+## References
+- [Foreground Service Types (`location`) — Android Developers](https://developer.android.com/develop/background-work/services/fgs/service-types#location)
+- [Location Updates & Battery Saving — Android Developers](https://developer.android.com/develop/sensors-and-location/location/change-location-settings)

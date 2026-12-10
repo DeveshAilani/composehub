@@ -1,0 +1,419 @@
+export const meta = {
+  slug: 'mc-search-race-conditions-and-error-states',
+  title: 'Advanced Machine Coding: Search Race Conditions, Pagination, Caching, Error States & Testing',
+  module: '13-3-advanced-challenges',
+  difficulty: 'advanced',
+  estimatedMinutes: 18,
+  tags: [
+    'search-debounce',
+    'race-conditions',
+    'flatmaplatest',
+    'pagination',
+    'error-handling',
+    'cancellation',
+    'unit-testing',
+    'Q86',
+    'Q89',
+  ],
+  prerequisites: ['mc-approach-structure', 'coroutines-stateflow-sharedflow-channels'],
+  related: [
+    'mc-core-problems-listing-cart-offline-tasks-chat',
+    'mc-payment-manager-and-lru-cache',
+    'coroutines-flow-integration',
+    'coroutine-flow-viewmodel-testing-turbine',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q86', 'Q89'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 13',
+  guideTopic: '13.3',
+  order: 1,
+}
+
+# Advanced Machine Coding: Search Race Conditions, Pagination, Caching, Error States & Testing
+
+## Concept
+Fast user input creates **out-of-order async races**: typing `"shoe"` can fire a slow `"sh"` network call that resolves 400 ms *after* a fast `"shoe"` call, overwriting accurate results with stale ones. Preventing race conditions and partial-failure bugs requires pairing **debounce + `flatMapLatest` cancellation** with **generation guards**, **explicit error modeling**, and **virtual-time unit tests**.
+
+<Callout type="memory" title="Memory Hook: Race-Free Async & Failure Rules">
+- **Stop unnecessary calls:** `debounce(300)` + `distinctUntilChanged()` trims noise before hitting the repository.
+- **Cancel + guard:** `flatMapLatest` cancels obsolete coroutines, while a monotonic `requestSeq` drops late non-cooperative responses.
+- **Never swallow cancellation:** Rethrow `CancellationException` before mapping `Throwable` into UI error states.
+- **Retry safely:** Separate transient `IOException`/`5xx` (retryable) from `4xx` validation errors, and protect `POST` mutations with idempotency keys.
+</Callout>
+
+## Why
+At 5–10 YOE, interviewers purposely test subtle edge cases in live coding: *"What happens if the first query takes 900 ms and the second takes 100 ms?"* or *"What happens when page 2 fails while page 1 is already displayed?"* Passing these probes demands deliberate pipeline design across API integration, pagination, caching, failure states, state management, and deterministic unit testing.
+
+## How it works
+
+### 1. API Integration & Typed Domain Mapping
+Isolate Retrofit/Ktor DTOs behind a `Repository` boundary with explicit timeouts and pure Kotlin mappers:
+- Convert HTTP error codes (`401`, `404`, `429`, `500..599`) and `IOException` into a sealed `DomainError` (`Unauthorized`, `RateLimited`, `NetworkOffline`, `ServerError`, `ValidationFailed`) before the `ViewModel` ever sees them.
+- Keep `suspend` functions main-safe via OkHttp async dispatch or `withContext(ioDispatcher)`.
+
+### 2. Search, Filtering & Race-Condition Protection
+Layer four complementary defenses on search inputs:
+1. **`debounce(300)`:** Waits for a 300 ms typing pause so rapid keystrokes do not flood the network.
+2. **`distinctUntilChanged()`:** Skips duplicate emissions (e.g., typing `"a"`, adding `"b"`, immediately backspacing to `"a"` within 300 ms).
+3. **`flatMapLatest`:** Automatically cancels the previous search coroutine the moment a newer normalized query arrives.
+4. **Generation / sequence counter:** If an underlying legacy SDK, JNI bridge, or non-cancellable callback ignores coroutine cancellation, attach an incrementing `AtomicLong` sequence number and discard results where `responseSeq != latestSeq.get()`.
+
+### 3. Pagination (Cursor vs Page) & In-Flight Deduplication
+Rapid scrolling near the bottom of a `LazyColumn` can trigger `onLoadMore()` multiple frames in a row:
+- Guard page loads with a `Mutex` or an active `Job` + `isAppending` check so page `N` is never requested twice concurrently.
+- Prefer **cursor pagination** (`?cursor=abc`) over offset `?page=N` for live feeds so newly inserted items never cause duplicate rows across page boundaries.
+- Keep append errors (`appendError: String?`) inside the `Content` state so a flaky page-2 failure renders an inline *"Retry load more"* footer instead of erasing page 1.
+
+### 4. Offline Caching & Stale-While-Revalidate
+When pairing network search or feeds with Room caching:
+- Observe Room (`Flow<List<Product>>`) as the Single Source of Truth for primary feeds; treat remote fetch failures as non-fatal banner warnings whenever cached items exist.
+- For remote search results, cache recent queries in an in-memory bounded `LruCache` so instant backspacing (e.g., `"shoes"` -> `"shoe"`) renders immediately while optional background refresh validates freshness.
+
+### 5. Error & Loading States
+Model loading and failure orthogonally so valid data is never destroyed:
+- Distinguish **Initial Load** (`Loading` shimmer) from **Pull-to-Refresh** (`isRefreshing = true` over existing rows) and **Pagination Append** (`isAppending = true` footer spinner).
+- Classify failures into **Retryable** (`IOException`, `503`, `429` honoring `Retry-After`) vs **Permanent** (`400`, `401`, `403`, `404`).
+- Never catch `Throwable` or use `runCatching` blindly without rethrowing `CancellationException`; catching cancellation turns normal `flatMapLatest` query swaps into spurious error screens!
+
+### 6. State Management & `SavedStateHandle`
+Drive the UI from a single immutable `StateFlow<ScreenUiState>` updated atomically via `_state.update { ... }`:
+- Store lightweight serializable query inputs (`searchQuery`, `selectedSort`, `categoryFilter`) inside `SavedStateHandle` so both configuration changes and OS process death restore the exact search filter automatically.
+- Route one-off notifications (toast/snackbar/navigation) through a buffered `Channel` or state-backed event IDs cleared on consumption.
+
+### 7. Unit Testing Search & Failure Transitions
+Never rely on real `Thread.sleep(400)` in tests:
+- Use `kotlinx.coroutines.test.runTest` with a `MainDispatcherRule` (`UnconfinedTestDispatcher` or `StandardTestDispatcher`).
+- Advance virtual time deterministically (`advanceTimeBy(301); runCurrent()`) to verify `debounce(300)` suppresses intermediate queries.
+- Build a configurable `FakeSearchRepository` where query `"sh"` suspends 800 ms and query `"shoe"` suspends 100 ms, asserting with Turbine (`awaitItem()`) that only `"shoe"` wins the final `UiState`.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
+
+sealed interface AppFailure {
+    data object Offline : AppFailure
+    data class Http(val code: Int, val retryable: Boolean, val message: String) : AppFailure
+    data class Unknown(val message: String) : AppFailure
+}
+
+data class SearchItem(val id: String, val title: String)
+
+data class SearchScreenState(
+    val query: String = "",
+    val items: List<SearchItem> = emptyList(),
+    val isInitialLoading: Boolean = false,
+    val isAppending: Boolean = false,
+    val nextCursor: String? = null,
+    val fullScreenError: AppFailure? = null,
+    val appendError: AppFailure? = null,
+)
+
+interface SearchCatalogApi {
+    suspend fun search(query: String, cursor: String?): Pair<List<SearchItem>, String?>
+}
+
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+class SafeSearchController(private val api: SearchCatalogApi) {
+
+    private val queryInput = MutableStateFlow("")
+    private val generation = AtomicLong(0L)
+    private val paginationMutex = Mutex()
+    private val _state = MutableStateFlow(SearchScreenState())
+    val state: StateFlow<SearchScreenState> = _state.asStateFlow()
+
+    fun onQueryChanged(raw: String) {
+        _state.update { it.copy(query = raw) }
+        queryInput.value = raw
+    }
+
+    fun observeQueryPipeline(): Flow<Unit> =
+        queryInput
+            .map { it.trim() }
+            .debounce(300)
+            .distinctUntilChanged()
+            .flatMapLatest { cleanQuery ->
+                flow {
+                    val reqGen = generation.incrementAndGet()
+                    if (cleanQuery.isEmpty()) {
+                        _state.update {
+                            it.copy(
+                                items = emptyList(),
+                                isInitialLoading = false,
+                                nextCursor = null,
+                                fullScreenError = null,
+                                appendError = null,
+                            )
+                        }
+                        emit(Unit)
+                        return@flow
+                    }
+
+                    _state.update { it.copy(isInitialLoading = true, fullScreenError = null, appendError = null) }
+                    try {
+                        val (items, cursor) = api.search(cleanQuery, cursor = null)
+                        if (reqGen == generation.get()) {
+                            _state.update {
+                                it.copy(
+                                    items = items,
+                                    isInitialLoading = false,
+                                    nextCursor = cursor,
+                                    fullScreenError = null,
+                                )
+                            }
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        if (reqGen == generation.get()) {
+                            _state.update {
+                                it.copy(isInitialLoading = false, fullScreenError = mapFailure(t))
+                            }
+                        }
+                    }
+                    emit(Unit)
+                }
+            }
+
+    suspend fun loadNextPage() = paginationMutex.withLock {
+        val snap = _state.value
+        val cursor = snap.nextCursor ?: return@withLock
+        if (snap.isInitialLoading || snap.isAppending) return@withLock
+        val reqGen = generation.get()
+
+        _state.update { it.copy(isAppending = true, appendError = null) }
+        try {
+            val (nextItems, nextCursor) = api.search(snap.query.trim(), cursor)
+            if (reqGen != generation.get()) return@withLock
+            _state.update {
+                it.copy(
+                    items = (it.items + nextItems).distinctBy { item -> item.id },
+                    isAppending = false,
+                    nextCursor = nextCursor,
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            if (reqGen == generation.get()) {
+                _state.update { it.copy(isAppending = false, appendError = mapFailure(t)) }
+            }
+        }
+    }
+
+    private fun mapFailure(t: Throwable): AppFailure = when (t) {
+        is IOException -> AppFailure.Offline
+        else -> AppFailure.Unknown(t.message ?: "Unexpected error")
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Catching `Exception` inside a `flatMapLatest` block without rethrowing `CancellationException`:** `CancellationException` is a subclass of `IllegalStateException` (`Exception`). Swallowing it flashes an error banner briefly every time the user types a new character!
+- **Mistake — Applying `debounce(300)` *after* `combine(query, sort)`:** Delays instant sort-chip clicks by 300 ms. Always debounce only the text `queryFlow`, then combine with `sortFlow`.
+- **Best practice — Trim & check empty query early:** Resetting state immediately when `query.trim().isEmpty()` avoids firing wasted API searches for whitespace or blank fields.
+- **Best practice — Keep `runTest` deterministic with virtual delays:** Inject fake delays (`delay(800)` vs `delay(100)`) in a fake repository rather than `Thread.sleep` so CI tests run in < 20 ms.
+
+## Internals & performance
+- **How `flatMapLatest` cancels stale searches internally:** `flatMapLatest` launches the inner collector in a child `Job`. When a new upstream value arrives, it invokes `previousJob.cancelAndJoin()` *before* collecting the new inner flow, guaranteeing strict sequential ordering between obsolete cancellation and new emission—provided the suspended work cooperates with cancellation.
+- **Why generation guards still matter:** Retrofit `suspend` functions cancel their underlying OkHttp `Call` immediately, which stops wire I/O cleanly. However, non-cancellable blocking wrappers, Room synchronous helpers, or `CompletableFuture` bridges without cancellation hooks can still complete after `Job.cancel()`; checking `reqGen == generation.get()` guarantees stale results never overwrite UI state.
+
+## Interview Q&A
+
+### Q86. How do you prevent race conditions in a search screen?
+Preventing search race conditions requires coordinating **input throttling**, **cooperative coroutine cancellation**, and **stale-response rejection** so slow earlier calls can never overwrite fast newer calls:
+1. **Debounce and deduplicate:** Apply `.map { it.trim() }.debounce(300).distinctUntilChanged()` on the query stream so fast keystrokes do not spawn redundant calls.
+2. **Cancel obsolete work with `flatMapLatest`:** Whenever a new debounced query arrives, `flatMapLatest` cancels the previous active search `Job` (and OkHttp/Retrofit automatically cancels the in-flight HTTP call).
+3. **Add a sequence/generation check:** Because non-cooperative code (blocking Java SDKs or CPU loops missing `ensureActive()`) may still finish after cancellation, tag each request with a monotonically increasing `requestId` and discard any result whose `requestId != latestRequestId`.
+4. **Reset or isolate pagination:** Incrementing the search epoch also invalidates any in-flight page-2 scroll load started under the previous query.
+
+#### Simple Example
+```kotlin
+// Basic debounce + flatMapLatest pipeline cancels prior search coroutine automatically
+@OptIn(kotlinx.coroutines.FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+fun buildSearchStream(
+    queries: kotlinx.coroutines.flow.Flow<String>,
+    searchApi: suspend (String) -> List<SearchItem>,
+): kotlinx.coroutines.flow.Flow<List<SearchItem>> =
+    queries
+        .map { it.trim() }
+        .debounce(300)
+        .distinctUntilChanged()
+        .flatMapLatest { q ->
+            flow { emit(if (q.isEmpty()) emptyList() else searchApi(q)) }
+        }
+```
+
+#### Mid-Level Example
+```kotlin
+// ViewModel handles empty query reset, Loading/Error mapping, and rethrows CancellationException
+@OptIn(kotlinx.coroutines.FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class MidSearchViewModel(private val repo: SearchCatalogApi) : androidx.lifecycle.ViewModel() {
+    private val query = kotlinx.coroutines.flow.MutableStateFlow("")
+
+    val uiState: kotlinx.coroutines.flow.StateFlow<SearchScreenState> = query
+        .map { it.trim() }
+        .debounce(300)
+        .distinctUntilChanged()
+        .flatMapLatest { clean ->
+            flow {
+                if (clean.isEmpty()) {
+                    emit(SearchScreenState(query = ""))
+                    return@flow
+                }
+                emit(SearchScreenState(query = clean, isInitialLoading = true))
+                try {
+                    val (items, cursor) = repo.search(clean, cursor = null)
+                    emit(SearchScreenState(query = clean, items = items, nextCursor = cursor))
+                } catch (ce: CancellationException) {
+                    throw ce // Preserve flatMapLatest cancellation signal
+                } catch (t: Throwable) {
+                    emit(SearchScreenState(query = clean, fullScreenError = AppFailure.Unknown(t.message ?: "Error")))
+                }
+            }
+        }
+        .stateIn(androidx.lifecycle.viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000), SearchScreenState())
+
+    fun onSearchText(input: String) { query.value = input }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production guard against non-cooperative callbacks + search-vs-pagination race + SavedStateHandle
+class RaceProofSearchCoordinator(
+    private val savedStateHandle: androidx.lifecycle.SavedStateHandle,
+    private val legacyCallbackSearch: (query: String, onDone: (List<SearchItem>) -> Unit) -> Unit,
+) {
+    private val latestSeq = AtomicLong(0L)
+    private val _results = MutableStateFlow<List<SearchItem>>(emptyList())
+    val results: StateFlow<List<SearchItem>> = _results.asStateFlow()
+
+    fun executeNonCooperativeSearch(query: String) {
+        savedStateHandle["last_query"] = query
+        val mySeq = latestSeq.incrementAndGet()
+        legacyCallbackSearch(query) { fetched ->
+            // Even if legacyCallbackSearch cannot be cancelled and "sh" returns AFTER "shoe",
+            // stale generation check guarantees "sh" is dropped cleanly.
+            if (mySeq == latestSeq.get()) {
+                _results.value = fetched
+            }
+        }
+    }
+}
+```
+
+---
+
+### Q89. How do you handle failures in machine-coding solutions?
+Failures in machine-coding must be **explicit, scoped to the affected user action, and safe to retry**—never silently swallowed with `catch (_: Exception) {}` or lumped into one generic string:
+1. **Rethrow `CancellationException`:** Coroutine cancellation is normal control flow (screen exit, `flatMapLatest` swap), never an application failure.
+2. **Classify retryable vs permanent failures:** Separate transient transport errors (`IOException`, `502`/`503`/`504`, `429` with `Retry-After`) from client/domain errors (`400`, `401`, `404`, validation rules) so the UI offers *Retry* only when retrying actually helps.
+3. **Preserve existing valid UI state:** If cached rows or page 1 are already visible, show a non-blocking banner or inline footer error rather than replacing the screen with a full-screen error state.
+4. **Respect idempotency & process death:** Apply exponential backoff with jitter only on `GET`/idempotent endpoints. For `POST` checkout/mutations, persist an `idempotencyKey` locally before network I/O and reconcile status on timeout rather than blindly retrying a second charge.
+
+#### Simple Example
+```kotlin
+// Basic sealed Result wrapper separating Success from explicit Failure while preserving cancellation
+sealed interface Outcome<out T> {
+    data class Success<T>(val data: T) : Outcome<T>
+    data class Failure(val message: String, val isRetryable: Boolean) : Outcome<Nothing>
+}
+
+suspend inline fun <T> safeSuspendCall(crossinline block: suspend () -> T): Outcome<T> = try {
+    Outcome.Success(block())
+} catch (ce: CancellationException) {
+    throw ce
+} catch (io: IOException) {
+    Outcome.Failure("No internet connection. Tap to retry.", isRetryable = true)
+} catch (t: Throwable) {
+    Outcome.Failure(t.message ?: "Request failed", isRetryable = false)
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// ViewModel keeps loaded page-1 items intact when pull-to-refresh or page-2 append fails
+sealed interface UiErrorBanner {
+    data class Snackbar(val message: String, val retryAction: Boolean) : UiErrorBanner
+}
+
+class ResilientFeedStateHolder {
+    private val _state = MutableStateFlow(SearchScreenState())
+    val state: StateFlow<SearchScreenState> = _state.asStateFlow()
+
+    fun applyRefreshFailure(failure: AppFailure) {
+        _state.update { current ->
+            if (current.items.isNotEmpty()) {
+                // Keep stale content visible; attach recoverable footer/banner error
+                current.copy(isInitialLoading = false, appendError = failure)
+            } else {
+                current.copy(isInitialLoading = false, fullScreenError = failure)
+            }
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production retry policy: exponential backoff + jitter for GET/idempotent calls ONLY;
+// never auto-retry unverified non-idempotent POST mutations.
+suspend fun <T> retryIdempotentWithJitter(
+    maxAttempts: Int = 3,
+    baseDelayMs: Long = 500L,
+    isIdempotent: Boolean,
+    block: suspend () -> T,
+): T {
+    var attempt = 0
+    while (true) {
+        try {
+            return block()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            attempt++
+            val transient = t is IOException
+            if (!isIdempotent || !transient || attempt >= maxAttempts) {
+                throw t // Non-idempotent POST or permanent error fails fast to Reconciliation/UI
+            }
+            val cap = baseDelayMs shl (attempt - 1)
+            kotlinx.coroutines.delay(kotlin.random.Random.nextLong(cap / 2, cap + 1))
+        }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"To prevent search race conditions, I pair `.debounce(300)` and `.distinctUntilChanged()` on the query stream with `.flatMapLatest` so obsolete coroutines cancel immediately—and add a monotonic generation sequence check in case any underlying API is non-cooperative. For failure handling, I rethrow `CancellationException` before mapping errors into retryable transport failures versus permanent 4xx errors, keep already-loaded content visible during refresh/append failures, and never blindly auto-retry non-idempotent POST requests without a persisted idempotency key."
+</Callout>
+
+## Quick revision
+- **Debounce only text queries:** Keep sort/filter toggles immediate by combining `query.debounce(300)` with un-debounced `sortFlow`.
+- **Two-layer race defense:** `flatMapLatest` cancels cooperative coroutines; generation IDs drop late callbacks from legacy SDKs.
+- **Explicit error boundaries:** Rethrow `CancellationException`, preserve existing items on refresh/pagination failure, and expose retry only on recoverable failures.
+- **Deterministic tests:** Use `runTest`, `advanceTimeBy(301)`, and delayed fake responses to verify out-of-order search resolution.
+
+<QuickCheck
+  question={'A user types "a", pauses 350ms (slow 900ms API call starts), then types "ab" (fast 80ms API call completes). Why must a non-cancellable callback API use a generation counter in addition to flatMapLatest?'}
+  options={[
+    "Because StateFlow cannot emit Lists faster than 500ms",
+    "Because if the underlying callback ignores coroutine cancellation, the 900ms response for 'a' still invokes its completion lambda after 'ab' finishes and would overwrite the UI unless rejected by generation ID",
+    "Because flatMapLatest buffers all prior values and replays them",
+    "Because debounce(300) throws CancellationException on empty strings"
+  ]}
+  correctIndex={1}
+  explanation={'flatMapLatest cancels the coroutine wrapper immediately, but if a legacy third-party SDK callback does not register a cancellation hook, it still fires later; checking responseSeq == latestSeq.get() drops the stale payload.'}
+/>
+
+## References
+- [Kotlin Coroutines: Cancellation and Timeouts — Kotlin Docs](https://kotlinlang.org/docs/cancellation-and-timeouts.html)
+- [kotlinx.coroutines.flow.flatMapLatest — Kotlin API Reference](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/flat-map-latest.html)
+- [Testing Kotlin Flows on Android — Android Developers](https://developer.android.com/kotlin/flow/test)

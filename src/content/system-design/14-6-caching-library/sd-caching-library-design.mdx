@@ -1,0 +1,240 @@
+export const meta = {
+  slug: 'sd-caching-library-design',
+  title: 'Designing a Multi-Layer Android Caching Library: LRU/LFU, TTL, Coalescing & Consistency',
+  module: '14-6-caching-library',
+  difficulty: 'advanced',
+  estimatedMinutes: 16,
+  tags: ['caching', 'lru', 'lfu', 'ttl', 'stale-while-revalidate', 'etag', 'mutex', 'single-flight'],
+  prerequisites: ['sd-fundamentals-hld-lld', 'offline-first-ssot-sync-caching'],
+  related: [
+    'sd-image-loading-library-coil',
+    'sd-networking-library-design',
+    'sd-file-downloader-process-death',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 14',
+  guideTopic: '14.6',
+  order: 1,
+}
+
+# Designing a Multi-Layer Android Caching Library: LRU/LFU, TTL, Coalescing & Consistency
+
+## Concept
+A **multi-layer caching library** (similar to Dropbox Store or Coil's cache engine) wraps fast RAM lookups (**L1 Memory Cache**), durable storage (**L2 Disk / Room Cache**), expiration policies (**TTL** / **stale-while-revalidate**), and concurrency protection (**single-flight coalescing**) behind one unified repository API.
+
+Think of it like keeping reference manuals on your desk (**Memory Cache**), storing backup binders in the office filing cabinet (**Disk Cache**), checking the "Updated As Of" stamp before trusting old pages (**TTL + `ETag`**), and ensuring that if three teammates ask for the same new manual at once, only **one** person walks to the archive to fetch it (**Single-Flight Request Coalescing**).
+
+<Callout type="memory" title="Memory Hook: Caching Library Essentials">
+- **L1 (RAM) + L2 (Disk) Lookup Flow:** Read L1 → if miss, read L2 (promote to L1) → if miss or expired, single-flight fetch from network → write L2 then L1.
+- **Eviction Strategies:** **LRU** (`O(1)` HashMap + Doubly Linked List) for general recency; **LFU** for skewed frequency hotspots; **Size-weighted** caps so huge entries never blow RAM.
+- **Freshness Models:** Hard **TTL** (reject expired) vs **Stale-While-Revalidate (`SWR`)** (emit stale immediately, refresh silently in background).
+- **Consistency & Races:** Use per-key **`Mutex` + `Deferred` single-flight coalescing** to stop cache stampedes, and versioned keys / `ETag`s / explicit purges on writes or logout.
+</Callout>
+
+## Why
+Naively dropping a `ConcurrentHashMap` into a singleton causes unbounded heap growth (`OOM`), serves stale user profiles after account switches, and triggers **cache stampedes** where five UI widgets launching together fire five duplicate API calls for the same resource. Designing a bounded, thread-safe, freshness-aware cache SDK eliminates duplicate traffic while keeping screens instant offline.
+
+## How it works
+
+### 1. Cache Fundamentals
+Every cache entry binds `(key -> value, sizeBytes, createdAtMs, expiresAtMs, eTag/version)`. When designing a cache SDK, specify upfront:
+- **What is cached:** Hot immutable domain models (RAM), serialized JSON/Protobuf responses or Room rows (Disk), or binary blobs (files).
+- **Read/Write Topology:** Cache-Aside (app reads cache, fetches on miss), Read-Through (`getOrFetch` hides source inside cache), and Write-Through / Write-Behind.
+
+### 2. Memory Cache (L1)
+In-memory caching serves hits in microseconds without disk I/O or JSON parsing:
+- Use **size-bounded caches** (`android.util.LruCache` or custom `LinkedHashMap`/doubly-linked list) weighted by item count or byte size.
+- Subscribe to **`ComponentCallbacks2.onTrimMemory()`** to trim or flush non-critical entries when Android enters background memory pressure (`TRIM_MEMORY_RUNNING_LOW`, `TRIM_MEMORY_UI_HIDDEN`).
+
+### 3. Disk Cache (L2)
+Disk storage preserves cache across app restarts and process death:
+- **Structured data:** Room tables with `expiresAtMillis` and `@Transaction` writes for queryable lists/entities.
+- **Opaque responses / binary payloads:** Journaled file LRU (`DiskLruCache` / OkHttp `Cache` / Okio atomic `.tmp` + rename) so sudden app termination never leaves truncated files.
+- **Compression:** Gzip large JSON responses on disk if CPU cost is tiny compared to flash I/O and storage quotas.
+
+### 4. LRU Cache Internals (`O(1)` Get & Put)
+An **LRU (Least Recently Used)** cache maintains **`O(1)` time complexity** for both reads and writes by pairing:
+1. A **`HashMap<K, Node<K, V>>`** for instant `O(1)` key lookup.
+2. A **Doubly Linked List** keeping the most recently accessed node at the head and the oldest accessed node at the tail.
+- On `get(key)`: look up node in map, unlink it from its current position, and move it to the head.
+- On `put(key, val)`: if capacity (`maxCount` or `maxBytes`) overflows, pop tail nodes from both the list and the map until size fits.
+
+### 5. Eviction Policies (LRU, LFU, Size-Based)
+| Eviction Policy | Mechanism | Best For | Trade-Off |
+| :--- | :--- | :--- | :--- |
+| **LRU** | Evicts item untouched longest | Feeds, images, general API caches | Simple, `O(1)`; one bulk scan can flush hot items (**scan pollution**) |
+| **LFU** | Evicts item with lowest access frequency | Configs, popular catalog items | Resists one-off scan pollution; stale popular items linger unless decayed |
+| **Size-Based** | Weights eviction cost by `byteCount` / item cost | Bitmaps, downloaded audio/files | Prevents 1 giant item from eating quota; requires `sizeOf` metadata |
+
+### 6. Expiration (`TTL` + `Stale-While-Revalidate`)
+- **Hard TTL (`Time-To-Live`):** Store `createdAtMs + ttlMs`. Once expired, treat the entry as a miss and wait for a fresh fetch (necessary for stock quotes, payment rates, or OTP status).
+- **Stale-While-Revalidate (`SWR`):** Store `softTtlMs` (fresh window) and `hardTtlMs` (usable-stale window):
+  - `age < softTtl`: emit cache only; zero network call.
+  - `softTtl <= age < hardTtl`: emit stale cache immediately (`< 5 ms` UI render!) **and** trigger a background refresh that pushes fresh data via `Flow<CacheEvent<T>>` if changed.
+  - `age >= hardTtl`: block/show loading while fetching fresh data (or fall back to stale only if offline with an explicit `isStale = true` banner).
+
+### 7. Invalidation (`ETag`, Key Versioning, Manual Purge)
+Harder than caching is knowing when to throw data away:
+- **HTTP Conditional Validation (`ETag` / `If-None-Match`):** Send stored `ETag` when revalidating; if unchanged, the backend replies `304 Not Modified` with an empty body—saving bandwidth and refreshing the local TTL!
+- **Schema / Auth Key Versioning:** Prefix keys with `"v3:$userId:$locale:$endpointKey"` so upgrading app schemas or switching users automatically isolates old caches without fragile migrations.
+- **Explicit Mutation Invalidation:** After `POST /cart/add` or `DELETE /item/{id}`, explicitly call `cache.invalidate(key)` or `invalidatePrefix("cart_")`—and **always clear user-scoped caches on logout**.
+
+### 8. Thread Safety (`Mutex` & Single-Flight Request Coalescing)
+Two concurrent coroutines calling `get("profile")` on a cold cache must **not** trigger two parallel network requests (**thundering herd / cache stampede**).
+- Guard the `inFlight: MutableMap<K, Deferred<V>>` table with a coroutine **`Mutex`** (never `synchronized` across `suspend` points!).
+- The first caller creates `async { fetchAndStore(key) }`, stores it in `inFlight[key]`, and suspends outside the lock; subsequent callers find the same `Deferred` and `.await()` its single result!
+
+### 9. Cache Consistency
+Keep L1 Memory, L2 Disk, and remote writes consistent:
+- **Write Order:** Persist durable updates to **L2 Disk first**, then update **L1 Memory** so a failed disk write never leaves L1 out of sync with persisted state.
+- **Read-After-Write Consistency:** When an offline or optimistic mutation writes locally, tag or invalidate L1 immediately so the very next read never sees pre-mutation memory values.
+- **Per-Key Ordering:** Serialize concurrent `refresh(key)` + `invalidate(key)` operations per key (or version-stamp fetches with a monotonic generation token) so a slow stale network fetch finishing *after* a `logout()` or `DELETE` write cannot resurrect deleted data!
+
+## Code example
+Below is a production-style Kotlin cache engine featuring **TTL**, **Stale-While-Revalidate (`Flow`)**, **`O(1)` size-weighted `LruCache`**, **Single-Flight coalescing**, and **generation-token invalidation safety**:
+
+```kotlin
+import android.util.LruCache
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
+
+data class CacheEntry<V>(
+    val value: V,
+    val softExpiresAtMs: Long,
+    val hardExpiresAtMs: Long,
+    val eTag: String? = null
+)
+
+sealed interface CacheState<out V> {
+    data class Fresh<V>(val data: V) : CacheState<V>
+    data class Stale<V>(val data: V) : CacheState<V>
+}
+
+interface DiskStore<K, V> {
+    suspend fun read(key: K): CacheEntry<V>?
+    suspend fun write(key: K, entry: CacheEntry<V>)
+    suspend fun delete(key: K)
+    suspend fun clearAll()
+}
+
+class SmartCache<K : Any, V : Any>(
+    maxMemoryEntries: Int,
+    private val diskStore: DiskStore<K, V>,
+    private val softTtlMs: Long,
+    private val hardTtlMs: Long,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val fetcher: suspend (key: K, cachedETag: String?) -> FetchOutcome<V>
+) {
+    sealed interface FetchOutcome<out V> {
+        data class Updated<V>(val value: V, val eTag: String? = null) : FetchOutcome<V>
+        data object NotModified : FetchOutcome<Nothing>
+    }
+
+    private val memory = LruCache<K, CacheEntry<V>>(maxMemoryEntries)
+    private val flightMutex = Mutex()
+    private val inFlight = mutableMapOf<K, Deferred<V>>()
+    private val epoch = AtomicLong(0L) // Bumped on global clear() to prevent stale fetch resurrection
+
+    fun observe(key: K, forceRefresh: Boolean = false): Flow<CacheState<V>> = flow {
+        val now = clockMs()
+        val cached = memory.get(key) ?: diskStore.read(key)?.also { memory.put(key, it) }
+
+        if (!forceRefresh && cached != null && now < cached.hardExpiresAtMs) {
+            if (now < cached.softExpiresAtMs) {
+                emit(CacheState.Fresh(cached.value))
+                return@flow
+            }
+            // Stale-While-Revalidate: emit fast stale data first, then refresh silently
+            emit(CacheState.Stale(cached.value))
+        }
+
+        val freshValue = singleFlightFetch(key, cached)
+        emit(CacheState.Fresh(freshValue))
+    }
+
+    private suspend fun singleFlightFetch(key: K, cached: CacheEntry<V>?): V = coroutineScope {
+        val startEpoch = epoch.get()
+        val deferred = flightMutex.withLock {
+            inFlight[key] ?: async {
+                val now = clockMs()
+                val updatedEntry = when (val outcome = fetcher(key, cached?.eTag)) {
+                    is FetchOutcome.Updated -> CacheEntry(
+                        value = outcome.value,
+                        softExpiresAtMs = now + softTtlMs,
+                        hardExpiresAtMs = now + hardTtlMs,
+                        eTag = outcome.eTag
+                    )
+                    FetchOutcome.NotModified -> {
+                        val base = cached ?: error("304 Not Modified without cached value")
+                        base.copy(softExpiresAtMs = now + softTtlMs, hardExpiresAtMs = now + hardTtlMs)
+                    }
+                }
+                // Guard against logout/clear() happening mid-flight
+                if (epoch.get() == startEpoch) {
+                    diskStore.write(key, updatedEntry) // L2 first
+                    memory.put(key, updatedEntry)      // L1 second
+                }
+                updatedEntry.value
+            }.also { inFlight[key] = it }
+        }
+        try {
+            deferred.await()
+        } finally {
+            flightMutex.withLock { if (inFlight[key] === deferred) inFlight.remove(key) }
+        }
+    }
+
+    suspend fun invalidate(key: K) {
+        memory.remove(key)
+        diskStore.delete(key)
+    }
+
+    suspend fun clearAllOnLogout() {
+        epoch.incrementAndGet()
+        memory.evictAll()
+        diskStore.clearAll()
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Using `synchronized` blocks around `suspend` cache loaders:** Holds a JVM monitor lock across suspending I/O, deadlocking coroutine dispatchers; always coordinate `inFlight` maps with `kotlinx.coroutines.sync.Mutex` or actors.
+- **Letting slow in-flight fetches write back after `logout()`:** Causes user A's profile to appear in user B's session (**cross-account leak**); stamp requests with an atomic `epoch` / `userId` token and verify before persisting.
+- **Caching unbounded errors (`4xx`/`5xx`) or null placeholders as valid entries:** Traps the user in broken UI until TTL expires; cache only verified `200`/`304` successes (or use very short `10s` negative caching only when explicitly protecting an overloaded endpoint).
+- **Forgetting `userId` and `locale` in cache keys:** Serves cached English or previous-user payloads after language change or login switch.
+
+## Internals & performance
+- **L1 Memory Sizing & GC Pressure:** Holding deserialized Kotlin object graphs in L1 avoids `Gson`/`kotlinx.serialization` reflection/parsing overhead on scroll, while keeping L2 serialized prevents holding thousands of idle objects on the ART heap.
+- **Journaled Disk Eviction:** `DiskLruCache` appends compact journal lines (`DIRTY`, `CLEAN`, `READ`, `REMOVE`) and periodically compacts the journal once redundant ops pass a threshold, keeping disk cache overhead `O(1)` amortized per access.
+- **Single-Flight Cancellation Nuance:** If caller 1 cancels its coroutine while caller 2 is still awaiting the shared `Deferred`, attaching the `async` work to a shared cache scope (or using reference-counted cancellation) avoids canceling caller 2's fetch unexpectedly!
+
+## Quick revision
+- **Two-tier hierarchy:** Fast bounded L1 RAM (`LruCache` + `onTrimMemory`) backed by persistent L2 Disk (Room / journaled file cache).
+- **Eviction & Freshness:** Pick LRU/LFU/size-weighted eviction; pair hard TTL or `stale-while-revalidate` with `ETag` `304` revalidation.
+- **Concurrency & Consistency:** Deduplicate concurrent cold fetches with `Mutex` + `inFlight` `Deferred`, write L2 before L1, and guard writes with `epoch`/`userId` checks.
+
+<QuickCheck
+  question={'In a multi-layer caching library, why is an atomic epoch/userId generation guard critical during logout?'}
+  options={[
+    "Because LruCache throws ConcurrentModificationException if evictAll() is called on Main thread",
+    "Because a slow in-flight network request started before logout could otherwise complete afterward and write the old user's data into the freshly cleared cache",
+    "Because Room databases cannot be cleared synchronously",
+    "Because ETag headers expire automatically on logout"
+  ]}
+  correctIndex={1}
+  explanation={'Clearing caches on logout removes existing entries, but an already running API call might still finish 2 seconds later. Comparing an atomic epoch or userId token before writing prevents stale data resurrection or cross-user leaks.'}
+/>
+
+## References
+- [Dropbox Store — Multi-Layer Caching Architecture](https://github.com/MobileNativeFoundation/Store)
+- [Manage Your App's Memory (`ComponentCallbacks2`) — Android Developers](https://developer.android.com/topic/performance/memory)
+- [HTTP Caching (`Cache-Control`, `ETag`, `SWR`) — MDN](https://developer.mozilla.org/en-US/docs/Web/HTTP/Caching)

@@ -1,0 +1,191 @@
+export const meta = {
+  slug: 'sd-fundamentals-hld-lld',
+  title: 'Mobile System Design Fundamentals: HLD, LLD, NFRs & Trade-Offs',
+  module: '14-1-system-design-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 15,
+  tags: ['system-design', 'hld', 'lld', 'nfr', 'solid', 'caching', 'thread-safety', 'trade-offs'],
+  prerequisites: [],
+  related: [
+    'sd-interview-framework-tradeoffs',
+    'sd-caching-library-design',
+    'sd-networking-library-design',
+    'offline-first-ssot-sync-caching',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 14',
+  guideTopic: '14.1',
+  order: 1,
+}
+
+# Mobile System Design Fundamentals: HLD, LLD, NFRs & Trade-Offs
+
+## Concept
+**Mobile System Design** is the discipline of turning an open-ended product problem into a concrete client architecture, data flow, and class structure that behaves predictably on real phones. Unlike pure backend design, mobile systems run on constrained **battery**, **RAM**, **flash storage**, and unreliable **cellular networks** while fighting **process death** and **configuration changes**.
+
+Think of designing an Android system like engineering a modern delivery van fleet: **High-Level Design (HLD)** decides where warehouses, radio links, and local depots sit, while **Low-Level Design (LLD)** specifies the engine locks, storage racks, and retry switches inside each van so cargo arrives safely even when roads flood.
+
+<Callout type="memory" title="Memory Hook: Mobile System Design Checklist">
+- **HLD vs LLD:** HLD maps components, network protocols, and storage boundaries; LLD defines Kotlin interfaces, state machines, Room schemas, and concurrency primitives.
+- **Mobile-first NFRs:** Always evaluate **offline resilience**, **process death survival**, **memory ceiling**, **battery/radio wakeups**, and **APK/binary footprint**.
+- **Design for failure:** Networks drop mid-flight, clocks skew, and Android's `lmkd` kills backgrounded apps without warning.
+- **No free lunch:** Every decision trades one dimension (freshness, RAM, simplicity) for another (latency, disk space, coupling).
+</Callout>
+
+## Why
+At 5–10 YOE, interviewers rarely ask you to recite textbook definitions. They watch whether you can clarify ambiguous requirements, separate **client-side responsibilities** from **backend guarantees**, prevent memory and thread leaks under load, and defend trade-offs when designing an SDK or large user-facing feature.
+
+## How it works
+
+### 1. What is System Design?
+**System design** is the structured process of defining the **modules**, **interfaces**, **data storage**, **communication protocols**, and **failure recovery** paths needed to satisfy user goals under real-world resource constraints. On Android, it spans both **app-level feature design** (WhatsApp chat, Instagram Stories) and **reusable SDK design** (image loader, analytics SDK, file downloader).
+
+### 2. High-Level Design (HLD) vs Low-Level Design (LLD)
+- **High-Level Design (HLD):** Zooms out to show major subsystems and boundaries—UI layer, repository/orchestrator, local database/caches, background workers, network transport, and backend contracts (REST/WebSocket/CDN).
+- **Low-Level Design (LLD):** Zooms into concrete Kotlin classes, sealed state models, public builder APIs, `Mutex`/`ConcurrentHashMap` synchronization, Room `@Entity`/`@Dao` tables, and `SOLID` abstractions that make the HLD compile and stay testable.
+
+| Aspect | High-Level Design (HLD) | Low-Level Design (LLD) |
+| :--- | :--- | :--- |
+| **Primary Question** | "Which subsystems exist and how does data flow between them?" | "What are the exact classes, methods, locks, and schemas?" |
+| **Artifacts** | Component diagram, sequence flow, sync/cache strategy | Sealed interfaces, class relationships, DB indices, concurrency rules |
+| **Android Focus** | Offline SSOT, WorkManager vs FGS, CDN/WebSocket split | `LruCache` eviction, `Mutex` single-flight, `CoroutineDispatcher` pools |
+
+### 3. Functional vs Non-Functional Requirements
+- **Functional Requirements:** What the system *does* for callers or users (e.g., "Load a URL into an `ImageView`, resize to target bounds, and apply a circle crop").
+- **Non-Functional Requirements (NFRs):** How well the system *behaves* under stress—latency targets (`< 16 ms` frame budget), memory caps, offline tolerance, battery impact, SDK size (`< 200 KB`), and thread safety.
+
+### 4. Core Quality Attributes (Scalability, Extensibility, Maintainability)
+- **Scalability (Client & Ecosystem):** On a device, scalability means handling **10,000 list rows**, **50 concurrent image requests**, or **100,000 cached analytics events** without OutOfMemory (`OOM`) crashes, SQLite lock contention, or UI jank. Across teams, it means modular Gradle boundaries that keep build times low.
+- **Extensibility:** Adding a new image decoder (AVIF), payment gateway adapter, or analytics transport without modifying core orchestration code—achieved through **Strategy** interfaces and plugin registries.
+- **Maintainability:** Clear separation of public vs internal APIs, small cohesive classes, explicit state transitions, and deterministic unit/integration testability via constructor-injected interfaces.
+
+### 5. Operational Attributes (Availability, Reliability, Performance)
+- **Availability:** Users can view cached screens, compose drafts, or queue actions even when cellular coverage disappears (**offline-first UI**).
+- **Reliability:** Operations finish accurately despite timeouts, crashes, or process death—using **idempotency keys**, **atomic file writes**, **checksums**, and durable **WorkManager** queues.
+- **Performance:** Cold start impact (`App Startup` lazy initialization), `60/120 fps` main-thread discipline (zero disk/JSON/bitmap decode on `Dispatchers.Main`), and minimizing cellular **radio tail energy** via request batching.
+
+### 6. API Design, Database Design & Caching
+- **API Design (SDK & Network):**
+  - Keep client SDK entry points concise, idiomatic, and hard to misuse—prefer Kotlin DSL builders, `suspend` functions, `Flow<T>`, and explicit `Result` or sealed outcome types.
+  - Design backend contracts with **versioning** (`/v1/`), **cursor pagination**, **ETags**, and **idempotency headers**.
+- **Database Design:**
+  - Normalize operational tables (`downloads`, `outbox`, `messages`) with targeted **composite indices** matching `WHERE`/`ORDER BY` clauses.
+  - Enable **Write-Ahead Logging (WAL)** so background readers do not block writers, and keep binary blobs (images/videos) on the **filesystem**, storing only file paths and metadata in SQLite.
+- **Caching:** Layer **L1 memory caches** (`LruCache`) for hot decoded objects and **L2 disk caches** (Room, OkHttp `Cache`, or journaled file LRU) for persistence across process restarts—always pairing caches with explicit size bounds and invalidation rules.
+
+### 7. Thread Safety
+Mobile UI frameworks mutate views on a single **Main thread**, while network and disk work run on concurrent background threads. Safe systems protect shared mutable state using:
+- **Immutability:** Pass `data class` snapshots across layers (`StateFlow<UiState>`).
+- **Single-writer actors / `Mutex`:** Serialize queue or cache mutations without blocking carrier threads (`kotlinx.coroutines.sync.Mutex` or `Dispatchers.IO.limitedParallelism(1)`).
+- **Lock-free atomics & concurrent structures:** `AtomicInteger`, `AtomicBoolean`, `ConcurrentHashMap`, and `StateFlow.update {}` (CAS).
+
+### 8. SOLID Principles & Design Patterns in Android Systems
+- **Single Responsibility (`SRP`) & Interface Segregation (`ISP`):** Separate request building, caching, decoding, and target binding into focused collaborators; expose narrow callback/listener interfaces.
+- **Open/Closed (`OCP`) & Dependency Inversion (`DIP`):** Depend on abstractions (`Fetcher`, `Interceptor`, `PaymentAdapter`, `StorageEngine`) so core engines stay closed to modification when new providers arrive.
+- **Liskov Substitution (`LSP`):** Every `CachePolicy` or `DataSource` implementation must honor the same thread-safety, nullability, and cancellation contracts.
+- **High-ROI Patterns:**
+  - **Builder / DSL:** Clean immutable configuration (`ImageLoader.Builder`).
+  - **Chain of Responsibility:** OkHttp/Coil `Interceptor` pipelines.
+  - **Strategy / Adapter:** Swappable payment SDKs, decoders, or serializers.
+  - **Observer / State Machine:** Reactive `Flow<T>` updates backed by sealed states.
+
+### 9. Trade-Off Analysis
+Senior engineers avoid dogma ("always use Clean Architecture" or "never cache in memory") and explicitly evaluate alternatives across **memory**, **latency**, **consistency**, **battery**, **offline capability**, and **engineering complexity**:
+- *Example:* Caching decoded `Bitmap`s in RAM speeds up scroll rendering to `< 1 ms`, at the cost of heap/native memory pressure; capping L1 cache at `15–25%` of available heap and relying on L2 disk cache balances both.
+
+## Code example
+Below is an LLD example applying **DIP**, **Strategy**, **Builder**, and **Thread-Safe Single-Flight** principles to a generic resource loader abstraction:
+
+```kotlin
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+// DIP & Strategy: core loader depends on narrow interfaces, not concrete HTTP or disk engines
+interface KeyedCache<K, V> {
+    suspend fun get(key: K): V?
+    suspend fun put(key: K, value: V)
+}
+
+interface RemoteFetcher<K, V> {
+    suspend fun fetch(key: K): V
+}
+
+class ResilientResourceLoader<K : Any, V : Any> private constructor(
+    private val memoryCache: KeyedCache<K, V>,
+    private val fetcher: RemoteFetcher<K, V>,
+    private val ioDispatcher: CoroutineDispatcher
+) {
+    private val mutex = Mutex()
+    private val inFlight = mutableMapOf<K, Deferred<V>>()
+
+    suspend fun load(key: K): V = coroutineScope {
+        memoryCache.get(key)?.let { return@coroutineScope it }
+
+        // Single-flight coalescing prevents duplicate concurrent fetches for the same key
+        val deferred = mutex.withLock {
+            inFlight[key] ?: async(ioDispatcher) {
+                fetcher.fetch(key).also { memoryCache.put(key, it) }
+            }.also { created -> inFlight[key] = created }
+        }
+
+        try {
+            deferred.await()
+        } finally {
+            mutex.withLock {
+                if (inFlight[key] === deferred) inFlight.remove(key)
+            }
+        }
+    }
+
+    class Builder<K : Any, V : Any>(
+        private val memoryCache: KeyedCache<K, V>,
+        private val fetcher: RemoteFetcher<K, V>
+    ) {
+        private var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+
+        fun ioDispatcher(dispatcher: CoroutineDispatcher) = apply { ioDispatcher = dispatcher }
+        fun build() = ResilientResourceLoader(memoryCache, fetcher, ioDispatcher)
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Jumping straight into tables or libraries before clarifying requirements:** Always ask 3–4 clarifying questions first (scale, offline support, OS constraints, latency SLA, multi-module vs SDK).
+- **Ignoring Android process death in "client-side" designs:** In-memory queues, singletons, and coroutine jobs vanish when the OS reclaims a backgrounded app; persist critical intent in Room/`DataStore`/`WorkManager`.
+- **Storing large binary payloads inside SQLite/Room:** Reading multi-megabyte `BLOB` rows risks `CursorWindow` `2 MB` row limits and degrades SQLite cache locality; store files in `filesDir`/`cacheDir` and keep file paths in Room.
+- **Unbounded concurrency on `Dispatchers.IO`:** Spawning dozens of parallel bitmap decodes or network calls stalls UI and triggers OOM; cap worker parallelism with `limitedParallelism(n)` or priority queues.
+
+## Internals & performance
+- **Cellular radio state machine:** Every isolated network wake-up transitions the LTE/5G modem from idle to active high-power state and leaves a **5–15 second tail** afterward; batching non-urgent telemetry and prefetching dramatically cuts battery drain.
+- **SQLite `CursorWindow` & WAL:** `Room` reads rows through shared-memory cursor windows (`~2 MB` on older APIs, larger via `CursorWindow(name, size)` on API 28+). Keeping rows narrow and paginated avoids OOM and stalls.
+- **Binder IPC boundaries:** Cross-process calls (`WorkManager`, `NotificationManager`, `ContentProvider`, `Intent` extras) share a **1 MB per-process Binder transaction buffer**; pass URIs or IDs instead of raw bitmaps or huge JSON strings.
+
+## Quick revision
+- **HLD vs LLD:** HLD defines subsystem boundaries and data flow; LLD defines Kotlin APIs, state machines, locks, and Room schemas.
+- **Mobile NFRs:** Memory limits, battery/radio wakes, offline tolerance, process death recovery, and main-thread frame budgets (`16.6 ms` / `8.3 ms`).
+- **Safety & Reliability:** Use single-flight coalescing, bounded caches, idempotency keys, and disk persistence outside SQLite blobs.
+- **SOLID & Trade-Offs:** Favor narrow Strategy interfaces over bloated god-managers and justify every cache/consistency compromise explicitly.
+
+<QuickCheck
+  question={'During an Android system design review, you need to store downloaded 15 MB PDF documents and track their download state. Which storage split is best?'}
+  options={[
+    "Store the 15 MB PDF bytes inside a Room @Entity ByteArray BLOB column",
+    "Keep PDF files only in an in-memory LruCache so disk space stays clean",
+    "Write the PDF stream to app-private storage (filesDir) via .tmp atomic rename, and persist status, ETag, and file path in Room",
+    "Pass the 15 MB ByteArray inside a WorkManager Data object"
+  ]}
+  correctIndex={2}
+  explanation={'SQLite BLOBs and WorkManager Data (10 KB limit) are unsuitable for large binaries. Writing streams to filesDir with atomic rename and storing lightweight metadata in Room survives process death without blowing memory or CursorWindow limits.'}
+/>
+
+## References
+- [Guide to App Architecture — Android Developers](https://developer.android.com/topic/architecture)
+- [Optimize Battery Use for Task Scheduling — Android Developers](https://developer.android.com/develop/background-work/background-tasks/optimize-battery)
+- [Save Data in a Local Database Using Room — Android Developers](https://developer.android.com/training/data-storage/room)
