@@ -1,0 +1,399 @@
+export const meta = {
+  slug: 'dsa-12-extra-problems-senior-protocol',
+  title: 'DSA Interview Prep: 12 Must-Practice Problems & 7-Step Senior Android Protocol',
+  module: '17-10-dsa-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 25,
+  tags: [
+    'interview-prep',
+    'dsa-patterns',
+    'top-12-dsa',
+    'kotlin-whiteboard',
+    'senior-android',
+    'DSA-EXTRAS',
+  ],
+  prerequisites: [
+    'dsa-arrays-strings-sliding-window-kadane',
+    'dsa-hashing-hashmap-hashset-twosum',
+    'dsa-algorithms-binary-search-dp-greedy',
+  ],
+  related: [
+    'dsa-trees-bst-traversals-depth',
+    'dsa-graphs-bfs-dfs-toposort',
+    'mc-payment-manager-and-lru-cache',
+  ],
+  isImportant: true,
+  interviewQuestions: ['DSA-EXTRAS'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 17',
+  guideTopic: '17.10',
+  order: 1,
+}
+
+# DSA Interview Prep: 12 Must-Practice Problems & 7-Step Senior Android Protocol
+
+## Concept
+Senior Android DSA rounds rarely ask obscure competitive-programming tricks—they evaluate **clean pattern recognition, idiomatic Kotlin without IDE autocomplete, clear communication, and edge-case rigor** across a predictable set of 12 high-signal problems. Think of this module as your pre-flight checklist: first nail the **7-Step Senior Solving Protocol**, then tie every pattern (`HashMap`, `Two Pointers`, `Sliding Window`, `Binary Search`, `Monotonic Stack`, `Fast/Slow`, `Trees`, `Graphs`, `Heap`, `DP`, `Backtracking`, `Intervals`) to a battle-tested Kotlin implementation.
+
+<Callout type="memory" title="Memory Hook: 7-Step Flow & Kotlin Whiteboard Survival">
+- **Never jump straight to code:** Clarify -> Brute force -> Pattern -> Clean Kotlin -> Complexity -> Walkthrough -> Trade-offs.
+- **5 Kotlin stdlib tools to write blind:** `HashMap`, `HashSet`, `ArrayDeque` (Stack/Queue), `PriorityQueue` (`compareBy` / `compareByDescending`), and `sortedWith`.
+- **High-risk edge cases:** Empty input, 1 element, duplicates, all-negative numbers, `Int` sum overflow (`Long`), disconnected graphs, and skewed trees.
+</Callout>
+
+## Why
+At 5–10 YOE, failing a DSA round usually doesn't happen because you didn't know Red-Black tree rotations—it happens because someone stayed silent for 10 minutes, wrote code that fails on `[]` or duplicates, forgot `ArrayDeque` methods without Android Studio autocomplete, or skipped stating auxiliary stack space.
+
+## How it works
+
+### 1. Easy, Medium, Hard & Pattern-Based Strategy
+- **Easy (~10–15 min):** Warm-ups (`Two Sum`, `Valid Parentheses`, `Reverse Linked List`)—interviewers expect bug-free optimal code on the first pass.
+- **Medium (~25–30 min):** Core Senior Android filter (`Group Anagrams`, `Daily Temperatures`, `Number of Islands`, `Coin Change`, `Meeting Rooms II`, `Lowest Common Ancestor`). Focus on clear invariants and modular helpers.
+- **Hard (~35–45 min):** Usually a Medium with tighter constraints (`Minimum Window Substring`, `Merge K Sorted Lists`). Communicate the sliding-window/heap invariant first before coding.
+
+### 2. The 12 Extra Must-Practice DSA Problems Table
+
+| Pattern | Frequently Asked Problem | Target Complexity | Key Kotlin Trick |
+| --- | --- | --- | --- |
+| Hash map | Group Anagrams | `O(nk)` | `IntArray(26)` signature string key (never `IntArray` itself as map key!) |
+| Two pointers | Container With Most Water | `O(n)` | Move the shorter height pointer inward |
+| Sliding window | Minimum Window Substring | `O(n)` | `needCount` array + `missing` counter reaching `0` |
+| Binary search | Search in Rotated Sorted Array | `O(log n)` | Identify sorted half via `nums[left] <= nums[mid]` |
+| Stack | Daily Temperatures | `O(n)` | Monotonic decreasing stack storing **indices** |
+| Linked list | Find Middle of Linked List | `O(n)` | Slow/Fast pointers (`while (fast?.next != null)`) |
+| Trees | Lowest Common Ancestor | `O(n)` | Post-order DFS returning matched node or split root |
+| Graphs | Number of Islands | `O(V + E)` | Grid BFS/DFS marking visited **before enqueue** |
+| Heap | Kth Largest Element | `O(n log k)` | Min-Heap `PriorityQueue` capped at size `k` |
+| Dynamic programming | Coin Change | `O(nA)` | 1D `IntArray(amount + 1)` initialized to `amount + 1` |
+| Backtracking | Combination Sum | Output-dependent | Sort + prune `pick > remaining` + `.toList()` snapshot |
+| Intervals | Meeting Rooms / Meeting Rooms II | `O(n log n)` | Sort by start + Min-Heap of active end times |
+
+### 3. 7-Step DSA Interview Expectations for Senior Android
+Follow this exact sequence in every live coding round:
+1. **Clarify constraints, input assumptions, and edge cases:** Empty inputs, negative values, duplicates, Unicode vs ASCII, sorted guarantees, `Int` overflow.
+2. **Explain a straightforward approach before optimizing it:** Anchor a brute-force baseline (`O(n^2)`) in 30 seconds.
+3. **Identify the pattern and state why it applies:** Explicitly name *Sliding Window*, *Monotonic Stack*, or *Size-K Min-Heap* before writing line 1.
+4. **Write clean Kotlin code with meaningful names:** Avoid `a`, `b`, `tmp2`; use early returns and small helper functions.
+5. **State time and space complexity:** Include input size variables (`n`, `k`, `V`, `E`, `A`) and call-stack space `O(h)`.
+6. **Walk through an example, including edge cases:** Trace variables line-by-line by hand on a concrete small input and an edge case (`[]`, `[1]`, negatives).
+7. **Discuss improvements and trade-offs:** Memory vs speed (`IntArray` vs `HashMap`), iterative stack vs `StackOverflowError`, or concurrency/immutability if adapting to production Android.
+
+### 4. Complexity, Edge Cases & Common Interview Mistakes (Without Autocomplete)
+Common mistakes when coding Kotlin in Google Docs, CoderPad, or whiteboards without IDE hints:
+- **Remember exact Kotlin stdlib names:**
+  - `ArrayDeque<T>()` uses **`addLast` / `removeLast`** (stack) and **`addLast` / `removeFirst`** (queue), NOT `push`/`pop` or `poll`!
+  - `java.util.PriorityQueue<Int>(compareByDescending { it })` requires `import java.util.PriorityQueue`.
+  - `IntArray(n) { -1 }` initializes defaults cleanly; `nums.lastIndex` equals `nums.size - 1`.
+  - `StringBuilder` / `buildString { }`, `Character.isLetterOrDigit(ch)`, `maxOf(a, b)`, `minOf(a, b)`.
+- **Edge-case checklist before saying "I'm done":** `empty`, `size == 1`, `k == 0` or `k > n`, `Int.MAX_VALUE + Int.MAX_VALUE`, duplicate keys, disconnected graph components, all-negative arrays.
+
+## Code example
+```kotlin
+// Quick Kotlin Whiteboard Cheat Snippet: collections & comparators without IDE autocomplete
+import java.util.PriorityQueue
+
+fun kotlinWhiteboardCheatsheet() {
+    val stackOrQueue = ArrayDeque<Int>()
+    stackOrQueue.addLast(10)
+    val stackPop = stackOrQueue.removeLastOrNull()
+    val queuePoll = stackOrQueue.removeFirstOrNull()
+
+    val minHeap = PriorityQueue<Int>() // Natural ascending order
+    val maxHeap = PriorityQueue<Int>(compareByDescending { it })
+    val pairMinHeap = PriorityQueue<Pair<Int, Int>>(compareBy({ it.first }, { it.second }))
+
+    val intervals = arrayOf(intArrayOf(1, 5), intArrayOf(1, 2))
+    intervals.sortWith(compareBy({ it[0] }, { it[1] })) // Overflow-safe multi-key sort
+    check(stackPop == 10 && queuePoll == null && minHeap.isEmpty() && maxHeap.isEmpty() && pairMinHeap.isEmpty())
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Coding in silence for 10 minutes:** Interviewers grade collaboration and signal recovery; narrate invariants as you write.
+- **Mistake — Skipping the dry run on tricky indices:** Always trace `start`, `end`, `left`, `right`, and `mid` with concrete numbers on a 2–3 element example.
+- **Mistake — Using `MutableList` + `.removeAt(0)` instead of `ArrayDeque`:** Turns BFS from `O(V + E)` into `O(V^2)`.
+- **Best practice — Practice writing full solutions in plain text editors** twice a week so `ArrayDeque`, `HashMap`, `PriorityQueue`, `CharArray`, and `sortedWith` are muscle memory.
+
+## Internals & performance
+Why do Senior interviewers care about `IntArray(128)` vs `HashMap<Char, Int>` and iterative vs recursive traversals even in 45-minute DSA problems? Because those instincts mirror Android production realities: bounded GC allocations inside 120 FPS rendering loops, overflow-safe index arithmetic on large datasets, and avoiding `StackOverflowError` on constrained ART thread stacks.
+
+## Interview Q&A
+
+### DSA-EXTRAS. 12 Extra Must-Practice DSA Problems & 7-Step Senior Protocol
+Follow the **7-Step Senior Protocol** (Clarify -> Brute force -> Name pattern -> Clean Kotlin -> Complexity -> Dry-run edge cases -> Trade-offs) across all 12 must-practice problems below. Below are complete, interview-ready Kotlin implementations organized from baseline linear/hash patterns to medium window/stack/heap/graph patterns and advanced DP/backtracking/tree/sweep-line production patterns.
+
+#### Simple Example
+```kotlin
+// Problems 1–3 (Foundational Patterns: HashMap, Two Pointers, Fast/Slow Pointers)
+
+// 1. Group Anagrams — Pattern: HashMap | Target: O(n * k) time, O(n * k) space
+fun groupAnagrams(strs: Array<String>): List<List<String>> {
+    val groups = HashMap<String, MutableList<String>>(strs.size)
+    val counts = IntArray(26)
+
+    for (s in strs) {
+        counts.fill(0)
+        for (ch in s) counts[ch - 'a']++
+        val key = buildString(52) {
+            for (c in counts) append('#').append(c)
+        }
+        groups.getOrPut(key) { ArrayList() }.add(s)
+    }
+    return groups.values.toList()
+}
+
+// 2. Container With Most Water — Pattern: Two Pointers | Target: O(n) time, O(1) space
+fun maxArea(height: IntArray): Int {
+    var left = 0
+    var right = height.lastIndex
+    var best = 0
+
+    while (left < right) {
+        val width = right - left
+        val h = minOf(height[left], height[right])
+        best = maxOf(best, width * h)
+        // Always advance the shorter wall—moving the taller wall can only reduce area
+        if (height[left] <= height[right]) left++ else right--
+    }
+    return best
+}
+
+// 3. Find Middle of Linked List — Pattern: Fast/Slow Pointers | Target: O(n) time, O(1) space
+class ListNode(var value: Int, var next: ListNode? = null)
+
+fun middleNode(head: ListNode?): ListNode? {
+    var slow = head
+    var fast = head
+    while (fast?.next != null) {
+        slow = slow?.next
+        fast = fast.next?.next
+    }
+    return slow
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import java.util.PriorityQueue
+
+// Problems 4–8 (Core Medium Patterns: Sliding Window, Binary Search, Monotonic Stack, Graph, Heap)
+
+// 4. Minimum Window Substring — Pattern: Sliding Window | Target: O(n + m) time, O(1) ASCII space
+fun minWindow(s: String, t: String): String {
+    if (s.length < t.length || t.isEmpty()) return ""
+    val need = IntArray(128)
+    for (ch in t) need[ch.code]++
+
+    var missing = t.length
+    var left = 0
+    var bestStart = 0
+    var bestLen = Int.MAX_VALUE
+
+    for (right in s.indices) {
+        val rc = s[right].code
+        if (need[rc] > 0) missing--
+        need[rc]--
+
+        while (missing == 0) {
+            val len = right - left + 1
+            if (len < bestLen) {
+                bestLen = len
+                bestStart = left
+            }
+            val lc = s[left].code
+            need[lc]++
+            if (need[lc] > 0) missing++
+            left++
+        }
+    }
+    return if (bestLen == Int.MAX_VALUE) "" else s.substring(bestStart, bestStart + bestLen)
+}
+
+// 5. Search in Rotated Sorted Array — Pattern: Binary Search | Target: O(log n) time, O(1) space
+fun searchRotatedSorted(nums: IntArray, target: Int): Int {
+    var left = 0
+    var right = nums.lastIndex
+    while (left <= right) {
+        val mid = left + (right - left) / 2
+        if (nums[mid] == target) return mid
+        if (nums[left] <= nums[mid]) {
+            if (target in nums[left] until nums[mid]) right = mid - 1 else left = mid + 1
+        } else {
+            if (target > nums[mid] && target <= nums[right]) left = mid + 1 else right = mid - 1
+        }
+    }
+    return -1
+}
+
+// 6. Daily Temperatures — Pattern: Monotonic Stack | Target: O(n) time, O(n) space
+fun dailyTemperaturesExtra(temperatures: IntArray): IntArray {
+    val ans = IntArray(temperatures.size)
+    val stack = ArrayDeque<Int>()
+    for (i in temperatures.indices) {
+        while (stack.isNotEmpty() && temperatures[i] > temperatures[stack.last()]) {
+            val prev = stack.removeLast()
+            ans[prev] = i - prev
+        }
+        stack.addLast(i)
+    }
+    return ans
+}
+
+// 7. Number of Islands — Pattern: Grid Graph BFS | Target: O(R * C) time, O(min(R, C)) queue space
+fun countIslands(grid: Array<CharArray>): Int {
+    if (grid.isEmpty()) return 0
+    val rows = grid.size
+    val cols = grid[0].size
+    val dirs = intArrayOf(-1, 0, 1, 0, -1)
+    var count = 0
+
+    for (r in 0 until rows) {
+        for (c in 0 until cols) {
+            if (grid[r][c] == '1') {
+                count++
+                grid[r][c] = '0'
+                val q = ArrayDeque<Int>()
+                q.addLast(r * cols + c)
+                while (q.isNotEmpty()) {
+                    val cell = q.removeFirst()
+                    val cr = cell / cols
+                    val cc = cell % cols
+                    for (d in 0 until 4) {
+                        val nr = cr + dirs[d]
+                        val nc = cc + dirs[d + 1]
+                        if (nr in 0 until rows && nc in 0 until cols && grid[nr][nc] == '1') {
+                            grid[nr][nc] = '0'
+                            q.addLast(nr * cols + nc)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return count
+}
+
+// 8. Kth Largest Element — Pattern: Size-K Min-Heap | Target: O(n log k) time, O(k) space
+fun findKthLargest(nums: IntArray, k: Int): Int {
+    require(k in 1..nums.size)
+    val minHeap = PriorityQueue<Int>(k + 1)
+    for (n in nums) {
+        minHeap.offer(n)
+        if (minHeap.size > k) minHeap.poll()
+    }
+    return minHeap.peek()
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import java.util.PriorityQueue
+
+// Problems 9–12 (Trees LCA, DP Coin Change, Backtracking Combination Sum, Sweep-Line Meeting Rooms II)
+
+// 9. Lowest Common Ancestor of a Binary Tree — Target: O(n) time, O(h) space
+class TreeNode(val value: Int, var left: TreeNode? = null, var right: TreeNode? = null)
+
+fun lowestCommonAncestor(root: TreeNode?, p: TreeNode?, q: TreeNode?): TreeNode? {
+    if (root == null || root === p || root === q) return root
+    val left = lowestCommonAncestor(root.left, p, q)
+    val right = lowestCommonAncestor(root.right, p, q)
+    return when {
+        left != null && right != null -> root
+        left != null -> left
+        else -> right
+    }
+}
+
+// 10. Coin Change — Pattern: Bottom-Up DP | Target: O(n * amount) time, O(amount) space
+fun coinChange(coins: IntArray, amount: Int): Int {
+    if (amount == 0) return 0
+    val inf = amount + 1
+    val dp = IntArray(amount + 1) { inf }
+    dp[0] = 0
+    for (a in 1..amount) {
+        for (coin in coins) {
+            if (coin in 1..a && dp[a - coin] + 1 < dp[a]) {
+                dp[a] = dp[a - coin] + 1
+            }
+        }
+    }
+    return if (dp[amount] > amount) -1 else dp[amount]
+}
+
+// 11. Combination Sum — Pattern: Backtracking with Pruning | Target: Output-dependent
+fun combinationSumExtra(candidates: IntArray, target: Int): List<List<Int>> {
+    candidates.sort()
+    val results = ArrayList<List<Int>>()
+    val path = ArrayList<Int>()
+
+    fun dfs(start: Int, remaining: Int) {
+        if (remaining == 0) {
+            results.add(path.toList())
+            return
+        }
+        for (i in start until candidates.size) {
+            val pick = candidates[i]
+            if (pick > remaining) break
+            path.add(pick)
+            dfs(i, remaining - pick)
+            path.removeAt(path.lastIndex)
+        }
+    }
+
+    dfs(0, target)
+    return results
+}
+
+// 12. Meeting Rooms I & II — Pattern: Interval Sort + Min-Heap Sweep | Target: O(n log n) time, O(n) space
+fun canAttendAllMeetings(intervals: Array<IntArray>): Boolean {
+    if (intervals.size <= 1) return true
+    val sorted = intervals.sortedBy { it[0] }
+    for (i in 1 until sorted.size) {
+        if (sorted[i][0] < sorted[i - 1][1]) return false // Overlap
+    }
+    return true
+}
+
+fun minMeetingRoomsRequired(intervals: Array<IntArray>): Int {
+    if (intervals.isEmpty()) return 0
+    val sorted = intervals.sortedWith(compareBy({ it[0] }, { it[1] }))
+    // Min-heap tracks earliest-ending active room
+    val endTimes = PriorityQueue<Int>(intervals.size)
+    for (meeting in sorted) {
+        val (start, end) = meeting[0] to meeting[1]
+        if (endTimes.isNotEmpty() && endTimes.peek() <= start) {
+            endTimes.poll() // Reuse freed room
+        }
+        endTimes.offer(end)
+    }
+    return endTimes.size
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"In a Senior Android DSA round, I follow a 7-step flow: clarify edge cases and constraints, pitch a brute-force baseline, name the exact pattern (`HashMap`, `Sliding Window`, `Monotonic Stack`, `Min-Heap`, `Kahn's Topo Sort`, or `1D DP`), write clean Kotlin using `ArrayDeque` and `IntArray` without needing autocomplete, state both time and auxiliary/stack space, dry-run edge cases like empty inputs or integer overflow, and highlight production trade-offs like avoiding `StackOverflowError` and GC churn."
+</Callout>
+
+## Quick revision
+- **7-Step Senior Flow:** Clarify -> Brute force -> Pattern -> Clean Kotlin -> Time & Space -> Dry-run edge cases -> Trade-offs.
+- **Kotlin collections without IDE:** `ArrayDeque` (`addLast`, `removeFirst`, `removeLast`), `PriorityQueue` (`compareByDescending`), `IntArray(n)`, `sortedWith(compareBy(...))`.
+- **12 Extra Must-Practice Problems:** Covered end-to-end across HashMap, Two Pointers, Sliding Window, Rotated Binary Search, Monotonic Stack, Linked List Middle, Tree LCA, Islands BFS, Kth Largest Heap, Coin Change DP, Combination Sum Backtracking, and Meeting Rooms I & II.
+- **High-signal edge-case checklist:** Empty array/string, 1 element, all negatives, duplicate values, `Int` sum overflow, cyclic/disconnected graphs, skewed trees.
+
+<QuickCheck
+  question={'In Meeting Rooms II (minimum conference rooms required), what does the Min-Heap store and why do you poll when endTimes.peek() <= start?'}
+  options={[
+    'It stores meeting start times to count overlapping starts in O(n)',
+    'It stores active meeting end times; when the earliest-ending meeting finishes at or before the new meeting starts, that room is freed and reused without allocating an extra room',
+    'It stores room capacities so largest meetings run first',
+    'It stores all intervals sorted by duration to run greedy activity selection'
+  ]}
+  correctIndex={1}
+  explanation={'Sorting meetings by start time and tracking active room end times in a Min-Heap lets you check in O(1) whether the earliest occupied room becomes free before the incoming meeting begins, keeping total rooms equal to peak concurrent overlap in O(n log n) time.'}
+/>
+
+## References
+- [Kotlin Collections Standard Library — Kotlin Docs](https://kotlinlang.org/docs/collections-overview.html)
+- [kotlin.collections.ArrayDeque — Kotlin Docs](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/-array-deque/)
+- [java.util.PriorityQueue — Android Developers API Reference](https://developer.android.com/reference/java/util/PriorityQueue)

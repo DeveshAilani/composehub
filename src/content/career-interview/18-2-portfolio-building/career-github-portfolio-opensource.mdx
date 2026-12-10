@@ -1,0 +1,156 @@
+export const meta = {
+  slug: 'career-github-portfolio-opensource',
+  title: 'Android Portfolio Building: GitHub, ADRs, Architecture Showcase & Open Source',
+  module: '18-2-portfolio-building',
+  difficulty: 'beginner',
+  estimatedMinutes: 12,
+  tags: ['github', 'portfolio', 'adr', 'readme', 'clean-architecture', 'compose', 'open-source'],
+  prerequisites: ['career-resume-portfolio-rounds'],
+  related: [
+    'clean-architecture-layers-usecases',
+    'mvvm-viewmodel',
+    'code-quality-lint-detekt-coverage',
+    'career-interview-rounds-project-deep-dive',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 18',
+  guideTopic: '18.2',
+  order: 1,
+}
+
+# Android Portfolio Building: GitHub, ADRs, Architecture Showcase & Open Source
+
+## Concept
+An **Android engineering portfolio** proves how you structure code, document trade-offs, and test edge cases when your day-job production repositories are closed-source. For Senior and Lead engineers, a single well-documented, tested repository featuring **offline sync, Clean Architecture boundaries, Baseline Profiles, and Architecture Decision Records (ADRs)** carries far more credibility than twenty half-finished tutorial clones.
+
+Think of your GitHub profile like a structural engineer's inspection dossier: hiring managers do not inspect twenty identical sheds—they open one or two flagship bridges to examine the blueprints (**README & ADRs**), load tests (**Unit/Flow/UI tests**), and fault tolerance (**offline & error recovery**).
+
+<Callout type="memory" title="Memory Hook: High-Signal Portfolio Pillars">
+- **Quality Over Count:** Pin **2–4 flagship repos** with clean commit history, CI badges, and zero copied boilerplate clutter.
+- **Prove Production Craft:** Showcase **Room offline sync**, **WorkManager durability**, **Turbine/Compose tests**, and **Baseline Profiles**—not trivial API-to-RecyclerView demos.
+- **Write ADRs:** Document *why* you chose `StateFlow` + Room SSOT or multi-module boundaries, including rejected options and trade-offs.
+- **Open Source Signal:** Reproducible bug reports, test PRs, or a small focused library beat empty fork histories.
+</Callout>
+
+## Why
+Senior Android candidates often say *"All my production work is in private company repos, so my GitHub is blank."* While recruiters understand NDA boundaries, a curated public showcase or technical sample demonstrates your coding style, naming clarity, Jetpack Compose proficiency, and testing discipline *before* an interview loop even starts. It also gives interviewers concrete code to discuss alongside your private-app stories.
+
+## How it works
+
+### 1. Curating Your GitHub Profile
+When an engineering manager clicks your GitHub link, they spend roughly 60 seconds evaluating signal-to-noise:
+- **Pinned Repositories (Top 4–6):** Pin only mature, self-contained projects or focused technical libraries. Unpin abandoned hackathon stubs, forked repos with zero commits, and "Hello Compose" tutorials.
+- **Profile README & Bio:** Include a crisp two-line summary of your focus (e.g., *"Senior Android Engineer — Kotlin, Jetpack Compose, Multi-Module Architecture, Offline-First & Performance"*), and keep links clean.
+- **Commit & Branch Hygiene:** Use atomic, meaningful commits (`feat(checkout): add idempotency key persistence` rather than `fix` x12), include `.gitignore` so `.idea/` or `local.properties` secrets never leak, and configure GitHub Actions CI so every push runs tests and Detekt automatically.
+
+### 2. Project Selection: Production Craft Over Tutorial Clones
+Avoid generic movie/weather/todo apps that merely fetch JSON and bind it to a screen. Instead, build one or two compact apps or modules solving **real production engineering problems**:
+- **Offline-First Catalog / Task Sync:** Room single source of truth, `RemoteMediator` or sync cursor, `WorkManager` retry with exponential backoff, and explicit network/offline UI states.
+- **Performance-Verified Compose App:** Includes `:baselineprofile` + `:benchmark` Macrobenchmark module showing measurable startup/scrolling frames (`FrameTimingMetric`), plus Compose Stability reports.
+- **Focused Android Library / Utility:** E.g., a lightweight Flow retry/backoff helper, resilient pagination wrapper, or custom Android Lint detector demonstrating public API discipline and binary compatibility.
+
+### 3. Project Documentation & Architecture Decision Records (ADRs)
+Senior engineers distinguish themselves by documenting **why**, not just *what*. Adding a `docs/adr/` directory with short Markdown Architecture Decision Records (**MADR format**) shows Lead-level judgment:
+- **Context:** What constraint forced a decision? (e.g., offline cart mutation ordering or slow incremental Gradle builds)
+- **Considered Options:** List 2–3 realistic alternatives (e.g., `Retrofit + Room SSOT` vs `HTTP cache only`).
+- **Decision & Trade-offs:** Explain why the chosen path won and what negative consequences the team accepted (e.g., extra mapper boilerplate in exchange for pure JVM domain testing).
+
+### 4. Writing a Senior-Grade `README.md`
+Your `README.md` is the entry point of your repository. Include:
+1. **Concise Problem Statement:** What user or engineering problem the project demonstrates.
+2. **Architecture & Module Graph:** Clean ASCII or Mermaid diagram showing dependencies (`:app -> :feature:catalog -> :core:domain <- :core:data`) enforcing the [Clean Architecture dependency rule](/topics/clean-architecture-layers-usecases).
+3. **Key Engineering Highlights:** Specific pointers to files demonstrating `StateFlow` UDF, process-death `SavedStateHandle`, idempotency, or custom Lint rules.
+4. **Verification Commands:** Exact terminal commands to build, run unit tests (`./gradlew testDebugUnitTest`), run static analysis (`./gradlew detekt lint`), and execute benchmarks.
+
+### 5. Clean Architecture & Jetpack Compose Showcases
+- **Clean Architecture Showcase:** Keep `:core:domain` pure Kotlin (`java-library` Gradle plugin—zero `android.*` imports!), implement repository interfaces in `:core:data`, and keep feature modules decoupled from one another so modules compile in parallel (`:feature:search` never depends directly on `:feature:cart`). See [Clean Architecture Layers & UseCases](/topics/clean-architecture-layers-usecases).
+- **Jetpack Compose Showcase:** Model screen state as a single immutable `UiState` driven by Unidirectional Data Flow (UDF), hoist state cleanly for `@Preview` rendering across Light/Dark/Font-Scale variants, mark UI models immutable, and test interactions semantically using `createComposeRule()` (`onNodeWithTag` / `assertIsDisplayed`).
+
+### 6. Open Source Contributions & Technical Depth
+You do not need to be a core maintainer of Kotlin or Retrofit to benefit from open source:
+- **High-ROI Contributions:** Submit minimal, reproducible bug reports with failing tests to AndroidX, Coil, OkHttp, or Detekt; fix edge-case documentation or add missing unit tests to widely used libraries.
+- **Internal-to-External Mindset:** Treat every public portfolio repo like an open-source library—clean `api`/`implementation` visibility, explicit KDoc on public entry points, reproducible CI workflow (`.github/workflows/ci.yml`), and zero hardcoded API keys (read optional keys cleanly from `local.properties` or provide offline mock interceptors so anyone can clone and run `./gradlew test` immediately!).
+
+## Code example
+Here is a clean, high-signal `README.md` + `docs/adr/0001-offline-ssot.md` structure you can adapt for a flagship Android portfolio repository:
+
+```markdown
+# ShopPulse — Offline-First Android Architecture Reference
+
+A compact multi-module Kotlin + Jetpack Compose commerce reference demonstrating
+offline-first Single Source of Truth (Room), resilient WorkManager sync,
+Baseline Profiles, and CI-enforced code quality.
+
+## Architecture & Module Dependency Graph
+
+    :app (Hilt DI Assembly + Navigation)
+     ├── :feature:catalog   (Compose UI + CatalogViewModel)
+     ├── :feature:checkout  (Payment Adapter Boundary + State Machine)
+     └── :core:domain       (Pure Kotlin UseCases & Repository Interfaces)
+          ▲
+          │ implements
+         :core:data         (Room SSOT, Retrofit/OkHttp, WorkManager Sync)
+
+## Engineering Highlights
+- **Lifecycle & Process Death:** Active checkout tokens persist in Room + `SavedStateHandle`
+  before external redirects (`/feature/checkout/.../CheckoutViewModel.kt`).
+- **Concurrency & Testing:** `Turbine` + `StandardTestDispatcher` verify `StateFlow`
+  debounce/cancellation without `Thread.sleep`.
+- **Static Quality Gates:** `ktlint`, `Detekt` (with Compose rules), and `:lint` custom checks.
+
+## Verification
+
+    ./gradlew testDebugUnitTest detekt lintDebug
+```
+
+```markdown
+# ADR-0001: Room as Single Source of Truth Over HTTP Cache
+
+* **Status:** Accepted
+* **Context:** Catalog browsing and cart edits must survive flaky mobile networks
+  and app restarts without showing stale or contradictory prices.
+* **Options Considered:**
+  1. OkHttp disk `CacheInterceptor` only
+  2. In-memory LRU repository cache
+  3. Room database as Single Source of Truth (`Flow<List<Product>>`)
+* **Decision:** Chosen Option 3 (`Room SSOT`). UI observes Room exclusively while
+  network refreshes upsert inside `@Transaction`.
+* **Trade-offs:** Adds entity-to-domain mapper boilerplate (`:core:data`), accepted
+  in exchange for reactive local writes, offline cart persistence, and pure JVM domain tests.
+```
+
+## Common mistakes & Best practices
+- **Mistake — Requiring private API keys just to build:** If a reviewer clones your repo and Gradle fails because `TMDB_API_KEY` is missing, they close the tab. **Best practice:** Ship a fake/mock OkHttp interceptor or bundled seed JSON by default so `./gradlew assembleDebug testDebugUnitTest` works out of the box.
+- **Mistake — Over-engineering tiny apps:** Creating 14 Gradle modules and 30 one-line UseCases for a 2-screen notes app signals dogma rather than judgment. **Best practice:** Match module count to true ownership boundaries and explain that boundary choice in an ADR.
+- **Best practice — Prove tests actually run:** Include a minimal `.github/workflows/ci.yml` running `testDebugUnitTest`, `detekt`, and `lintDebug` so green checkmarks validate code health immediately.
+- **Best practice — Show profiling evidence:** Attach a short Perfetto screenshot or Macrobenchmark table comparing baseline vs Baseline-Profile startup metrics inside `README.md`.
+
+## Internals & performance
+Why do interviewers value **pure-JVM `:core:domain` modules**, **mockable build variants**, and **Macrobenchmark artifacts** in portfolio repos?
+- **Gradle Compilation Avoidance:** Putting domain interfaces and pure business models inside a `kotlin("jvm")` module bypasses Android resource merging, manifest processing, and AGP variant transforms—keeping unit test loops sub-second (`test`) and demonstrating real Gradle optimization skill.
+- **Reproducible CI Verification:** Including `BaselineProfile` rules (`baseline-prof.txt`) alongside Macrobenchmark `StartupTimingMetric` numbers proves you understand **ART AOT pre-compilation** rather than guessing performance improvements.
+
+## Quick revision
+- **Portfolio Selection:** 2–4 clean repos proving offline sync, testing, Clean/Compose boundaries, and performance beat 20 shallow clones.
+- **ADRs (`docs/adr/`):** Explain *context, options, chosen solution, and trade-offs* like a Lead engineer.
+- **Zero-Friction Clone:** Ensure anyone can run `./gradlew test` without private API keys or manual setup.
+- **CI & Static Analysis:** Wire `Detekt`, `Android Lint`, and `Turbine` tests in GitHub Actions to validate quality automatically.
+
+<QuickCheck
+  question={'What makes an Android GitHub portfolio project stand out most to a Senior/Lead hiring panel?'}
+  options={[
+    "Pinning 15 tutorial clones covering basic RecyclerViews and weather APIs",
+    "Shipping one or two well-documented projects with Room offline sync, Architecture Decision Records (ADRs), unit/Flow tests, and zero-key CI builds",
+    "Uploading screenshots of the app UI without automated tests or build instructions",
+    "Splitting a single-screen calculator into 18 separate Gradle feature modules"
+  ]}
+  correctIndex={1}
+  explanation={'Hiring panels evaluate engineering depth through clean boundaries, offline/error handling, automated tests, reproducible builds, and documented ADR trade-offs—not tutorial quantity or artificial over-modularization.'}
+/>
+
+## References
+- [Now in Android Architecture Learning Journey — GitHub](https://github.com/android/nowinandroid/blob/main/docs/ArchitectureLearningJourney.md)
+- [MADR (Markdown Architectural Decision Records) — Official Guide](https://adr.github.io/madr/)
+- [Test Compose UI — Android Developers](https://developer.android.com/develop/ui/compose/testing)

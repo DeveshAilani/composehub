@@ -1,0 +1,382 @@
+export const meta = {
+  slug: 'dsa-arrays-strings-sliding-window-kadane',
+  title: "Arrays & Strings: Two Pointers, Sliding Window, Kadane's Algorithm & Prefix Sum",
+  module: '17-2-arrays-strings',
+  difficulty: 'intermediate',
+  estimatedMinutes: 20,
+  tags: [
+    'arrays',
+    'strings',
+    'utf-16',
+    'two-pointers',
+    'sliding-window',
+    'kadane',
+    'prefix-sum',
+    'matrix',
+    'Q93',
+    'Q96',
+    'Q97',
+  ],
+  prerequisites: ['dsa-complexity-arraylist-linkedlist'],
+  related: [
+    'dsa-hashing-hashmap-hashset-twosum',
+    'dsa-stack-queue-deque-monotonic',
+    'dsa-12-extra-problems-senior-protocol',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q93', 'Q96', 'Q97'],
+  interviewCount: 3,
+  guideGroup: 'GROUP 17',
+  guideTopic: '17.2',
+  order: 1,
+}
+
+# Arrays & Strings: Two Pointers, Sliding Window, Kadane's Algorithm & Prefix Sum
+
+## Concept
+Arrays and strings are the most tested DSA category in Android interviews because nearly every linear scan problem shrinks from `O(n^2)` to `O(n)` using one of four core patterns: **Two Pointers**, **Sliding Window**, **Kadane's Algorithm**, or **Prefix Sum**. Imagine reading a ticker tape through an adjustable cardboard cutout: instead of re-reading from index `0` for every substring, you slide the right edge forward and nudge the left edge only when an invariant breaks.
+
+<Callout type="memory" title="Memory Hook: 4 Linear Array/String Patterns">
+- **Two Pointers:** Sorted arrays, palindromes, or partitioning (`left++`, `right--`) in `O(n)` time and `O(1)` space.
+- **Sliding Window:** Contiguous subarrays/substrings with a validity rule (`expand right`, `shrink left` while invalid).
+- **Kadane's Algorithm:** Track `current = maxOf(nums[i], current + nums[i])` initialized with `nums[0]` so all-negative arrays never falsely return `0`.
+- **Prefix Sum + HashMap:** Precompute running totals so any range sum `(l..r)` resolves in `O(1)`, and target-sum subarray counts resolve in `O(n)`.
+</Callout>
+
+## Why
+String parsing, analytics windowing, search autocomplete tokenization, and grid layout calculations all run directly on arrays and strings in Android apps. Knowing when to swap `Array<Int>` for primitive `IntArray`, why `String[i]` indexes UTF-16 code units rather than emoji grapheme clusters, and how to turn nested array scans into single-pass `O(n)` code directly separates Senior/Lead candidates from junior brute-force attempts.
+
+## How it works
+
+### 1. Array Operations & Primitive Layout in Kotlin
+- Use **`IntArray`**, **`LongArray`**, and **`CharArray`** instead of `Array<Int>` or `List<Int>` in algorithmic loops to avoid `Integer` object boxing.
+- Standard operations: index read/write is `O(1)`, linear scan is `O(n)`, in-place reversal or partition takes `O(n)` time and `O(1)` space, and sorting (`nums.sort()`) takes `O(n log n)`.
+- Compare array contents using **`contentEquals()`** (and `contentDeepEquals()` for 2D matrices), never `==`, because `IntArray.equals()` checks reference identity!
+
+### 2. String Manipulation & Unicode Reality
+- Kotlin `String` is **immutable** on JVM/ART (backed by compact `byte[]` in newer runtimes or `char[]` UTF-16). Repeated `result += ch` inside a loop allocates `O(n^2)` memory—always use **`buildString { }`** or a `CharArray`.
+- **UTF-16 vs Unicode Code Points:** `s[i]` returns a `Char` (a 16-bit UTF-16 code unit). Emoji and supplementary characters (like `"🚀"` or `"👨‍👩‍👧"`) occupy **surrogate pairs** (`2` `Char`s per code point) or **grapheme clusters** (multiple code points joined by ZWJ). In Senior interviews, mention that `IntArray(26)` works for lowercase ASCII `'a'..'z'`, while international text requires `codePointAt()` + `Character.charCount(cp)` (or `BreakIterator` for user-perceived graphemes).
+
+### 3. Two Pointers
+Two pointers eliminate an inner loop by moving indices monotonically across an array:
+- **Converging pointers (`left = 0`, `right = n - 1`):** Palindrome checks, sorted pair sums, and `Container With Most Water` (always advance the shorter wall inward because moving the taller wall can only shrink width without increasing height limit).
+- **Same-direction read/write pointers (`slow`, `fast`):** In-place deduplication on sorted arrays or moving zeroes to the end in `O(n)` time and `O(1)` space.
+
+### 4. Sliding Window
+Use a **Sliding Window** when asked for the longest, shortest, or count of **contiguous** subarrays/substrings satisfying a condition:
+- **Fixed-size window:** Maintain a running sum or frequency array of length `k`; add `nums[right]` and subtract `nums[right - k]`.
+- **Variable-size window:** Expand `right` step by step to absorb elements; whenever the window breaks the invariant (e.g., duplicate character or sum exceeds target), advance `left` until valid again, updating the best length at each valid state. Because both `left` and `right` only move forward, total work is **`O(n)`**, not `O(n^2)`.
+
+### 5. Kadane's Algorithm
+For **Maximum Sum Contiguous Subarray**, the decision at index `i` is binary:
+1. Extend the previous subarray (`current + nums[i]`), OR
+2. Abandon the negative prefix and start fresh at `nums[i]`.
+
+Initializing `current = nums[0]` and `best = nums[0]` guarantees correctness when every element in `nums` is negative (returning the least-negative single element instead of `0`).
+
+### 6. Prefix Sum
+A **Prefix Sum** array stores `prefix[i + 1] = prefix[i] + nums[i]`, turning any static subarray range query `sum(l..r)` into `prefix[r + 1] - prefix[l]` in **`O(1)`** time. When combined with a `HashMap<Int, Int>` storing counts of previous prefix sums (seeded with `0 to 1`), you can count all subarrays summing to `k`—even with negative numbers where Sliding Window fails—in `O(n)` time.
+
+### 7. Matrix Problems
+Most 2D matrix problems (`Array<IntArray>`) rely on clean coordinate invariants:
+- **90-degree clockwise rotation in-place:** First **transpose** across the main diagonal (`swap(m[r][c], m[c][r])` for `c > r`), then **reverse** each row.
+- **Spiral traversal / boundary walk:** Maintain four shrinking walls (`top`, `bottom`, `left`, `right`) and check `top <= bottom` and `left <= right` before sweeping bottom/left edges to prevent duplicate reads on non-square matrices.
+
+## Code example
+```kotlin
+// Combining Prefix Sum + HashMap (works with negatives) and In-Place Matrix Rotation
+fun countSubarraysWithSum(nums: IntArray, k: Int): Int {
+    val prefixCounts = HashMap<Long, Int>()
+    prefixCounts[0L] = 1
+
+    var runningSum = 0L
+    var total = 0
+    for (num in nums) {
+        runningSum += num
+        total += prefixCounts[runningSum - k] ?: 0
+        prefixCounts[runningSum] = (prefixCounts[runningSum] ?: 0) + 1
+    }
+    return total
+}
+
+fun rotateMatrix90Clockwise(matrix: Array<IntArray>) {
+    val n = matrix.size
+    // Step 1: Transpose in place
+    for (r in 0 until n) {
+        for (c in r + 1 until n) {
+            val tmp = matrix[r][c]
+            matrix[r][c] = matrix[c][r]
+            matrix[c][r] = tmp
+        }
+    }
+    // Step 2: Reverse each row
+    for (r in 0 until n) {
+        matrix[r].reverse()
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Applying Sliding Window to subarrays with negative numbers:** Variable-size sliding windows assume adding elements monotonically increases sum/cost; with negatives, shrinking might increase sum! Use Prefix Sum + `HashMap` or Kadane's instead.
+- **Mistake — Off-by-one window size (`end - start` vs `end - start + 1`):** Both endpoints are inclusive, so window length is always `end - start + 1`.
+- **Mistake — Initializing Kadane's `best` to `0`:** Fails on `[-5, -2, -9]`, which must return `-2`. Always initialize from `nums[0]`.
+- **Best practice — Declare `IntArray(128)` or `IntArray(26)` when character set is constrained:** Zero boxing and guaranteed `O(1)` lookup without `HashMap` bucket allocations.
+
+## Internals & performance
+Why does `IntArray(26)` beat `HashMap<Char, Int>` in hot string algorithms? `HashMap<Char, Int>` boxes every `Char` into `java.lang.Character` and every count into `java.lang.Integer`, allocating `HashMap$Node` objects (`~32 bytes` each) across the heap. A flat `IntArray(26)` occupies a single contiguous `104`-byte array payload (fitting inside two CPU cache lines) with zero GC allocations after creation.
+
+## Interview Q&A
+
+### Q93. Find the first non-repeating character in a string
+Use a **two-pass frequency map** (`O(n)` time): first count occurrences of every character across the string, then walk left-to-right and return the first index whose count equals `1` (or `-1` if none exists). For constrained lowercase `'a'..'z'`, an `IntArray(26)` delivers `O(1)` auxiliary space; for arbitrary Unicode strings, clarify whether you are counting UTF-16 `Char`s or full Unicode **code points** (`Int`).
+
+#### Simple Example
+```kotlin
+// Brute force: O(n^2) time, O(1) space — easy baseline before optimizing
+fun firstUniqueCharBrute(s: String): Int {
+    for (i in s.indices) {
+        var unique = true
+        for (j in s.indices) {
+            if (i != j && s[i] == s[j]) {
+                unique = false
+                break
+            }
+        }
+        if (unique) return i
+    }
+    return -1
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Optimal for lowercase English ('a'..'z'): O(n) time, O(1) space (26 ints)
+fun firstUniqueChar(s: String): Int {
+    val frequency = IntArray(26)
+
+    for (ch in s) {
+        frequency[ch - 'a']++
+    }
+
+    for (i in s.indices) {
+        if (frequency[s[i] - 'a'] == 1) {
+            return i
+        }
+    }
+
+    return -1
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Unicode-safe version: iterates Unicode code points (handles emojis/surrogates)
+// and stores (count, firstUtf16Index) in a LinkedHashMap so the second pass only scans unique keys.
+fun firstUniqueCodePointIndex(text: String): Int {
+    data class Stat(var count: Int, val firstIndex: Int)
+
+    val stats = LinkedHashMap<Int, Stat>()
+    var offset = 0
+    while (offset < text.length) {
+        val cp = text.codePointAt(offset)
+        val entry = stats[cp]
+        if (entry == null) {
+            stats[cp] = Stat(count = 1, firstIndex = offset)
+        } else {
+            entry.count++
+        }
+        offset += Character.charCount(cp)
+    }
+
+    for (stat in stats.values) {
+        if (stat.count == 1) return stat.firstIndex
+    }
+    return -1
+}
+```
+
+---
+
+### Q96. Maximum sum of a contiguous subarray
+**Kadane's Algorithm** solves this in **`O(n)` time and `O(1)` space**: at each index `i`, decide whether extending the active subarray beats starting fresh at `nums[i]` (`current = maxOf(nums[i], current + nums[i])`), then update `best = maxOf(best, current)`. Initializing both `current` and `best` to `nums[0]` ensures all-negative arrays return the largest single element rather than `0`.
+
+#### Simple Example
+```kotlin
+// Baseline O(n^2) brute force: test every start/end subarray sum
+fun maxSubArrayBrute(nums: IntArray): Int {
+    require(nums.isNotEmpty())
+    var best = nums[0]
+    for (start in nums.indices) {
+        var sum = 0
+        for (end in start until nums.size) {
+            sum += nums[end]
+            if (sum > best) best = sum
+        }
+    }
+    return best
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Optimal Kadane's algorithm: O(n) time, O(1) auxiliary space
+fun maxSubArray(nums: IntArray): Int {
+    require(nums.isNotEmpty())
+
+    var current = nums[0]
+    var best = nums[0]
+
+    for (i in 1 until nums.size) {
+        current = maxOf(nums[i], current + nums[i])
+        best = maxOf(best, current)
+    }
+
+    return best
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production extension: returns sum (Long to avoid Int overflow) plus exact [start..end] indices,
+// useful for time-series analytics windows (e.g., peak network/battery spike window).
+data class SubarrayResult(val maxSum: Long, val startIndex: Int, val endIndex: Int)
+
+fun maxSubArrayWithBounds(nums: IntArray): SubarrayResult {
+    require(nums.isNotEmpty()) { "Input array must not be empty" }
+
+    var currentSum = nums[0].toLong()
+    var bestSum = currentSum
+    var currentStart = 0
+    var bestStart = 0
+    var bestEnd = 0
+
+    for (i in 1 until nums.size) {
+        val value = nums[i].toLong()
+        if (value > currentSum + value) {
+            currentSum = value
+            currentStart = i
+        } else {
+            currentSum += value
+        }
+
+        if (currentSum > bestSum) {
+            bestSum = currentSum
+            bestStart = currentStart
+            bestEnd = i
+        }
+    }
+    return SubarrayResult(bestSum, bestStart, bestEnd)
+}
+```
+
+---
+
+### Q97. Longest substring without repeating characters
+Use a **variable-size Sliding Window** paired with a `HashMap<Char, Int>` (or `IntArray(128)` for ASCII) storing each character's last-seen index (`O(n)` time). As `end` scans forward, if `ch` was seen at `previous >= start`, jump `start = previous + 1` directly so the window immediately becomes duplicate-free without moving `start` one step at a time.
+
+#### Simple Example
+```kotlin
+// Brute force with HashSet: O(n^2) worst-case time
+fun longestUniqueSubstringBrute(s: String): Int {
+    var best = 0
+    for (start in s.indices) {
+        val seen = HashSet<Char>()
+        for (end in start until s.length) {
+            if (!seen.add(s[end])) break
+            best = maxOf(best, end - start + 1)
+        }
+    }
+    return best
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Optimal Sliding Window: O(n) average time, O(k) space (k = distinct characters)
+fun longestUniqueSubstring(s: String): Int {
+    val lastSeen = HashMap<Char, Int>()
+    var start = 0
+    var best = 0
+
+    for (end in s.indices) {
+        val ch = s[end]
+        val previous = lastSeen[ch]
+
+        if (previous != null && previous >= start) {
+            start = previous + 1
+        }
+
+        lastSeen[ch] = end
+        best = maxOf(best, end - start + 1)
+    }
+
+    return best
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production-grade: handles Unicode code points accurately and returns the exact slice,
+// avoiding UTF-16 surrogate pair splitting (e.g., emojis) in user-entered strings.
+fun longestUniqueCodePointSubstring(s: String): String {
+    val lastSeenCpIndex = HashMap<Int, Int>()
+    val offsets = ArrayList<Int>(s.length + 1)
+
+    var idx = 0
+    while (idx < s.length) {
+        offsets.add(idx)
+        idx += Character.charCount(s.codePointAt(idx))
+    }
+    offsets.add(s.length)
+
+    var startCp = 0
+    var bestStartCp = 0
+    var bestLenCp = 0
+
+    for (endCp in 0 until offsets.size - 1) {
+        val cp = s.codePointAt(offsets[endCp])
+        val prev = lastSeenCpIndex[cp]
+        if (prev != null && prev >= startCp) {
+            startCp = prev + 1
+        }
+        lastSeenCpIndex[cp] = endCp
+
+        val windowLen = endCp - startCp + 1
+        if (windowLen > bestLenCp) {
+            bestLenCp = windowLen
+            bestStartCp = startCp
+        }
+    }
+
+    if (bestLenCp == 0) return ""
+    return s.substring(offsets[bestStartCp], offsets[bestStartCp + bestLenCp])
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"Most array and string questions optimize from `O(n^2)` to `O(n)` via four patterns: frequency counting (like `Q93` First Unique Character using `IntArray(26)` or `LinkedHashMap` for Unicode code points), Kadane's algorithm (like `Q96` Maximum Subarray initialized with `nums[0]` to handle all-negative arrays), variable sliding windows (like `Q97` Longest Unique Substring jumping `start` via a `lastSeen` map), and prefix sums for arbitrary range totals."
+</Callout>
+
+## Quick revision
+- **First unique character (`Q93`):** Two passes with `IntArray(26)` gives `O(n)` time, `O(1)` space; switch to `codePointAt` + `LinkedHashMap` for Unicode.
+- **Kadane's algorithm (`Q96`):** Initialize `current = nums[0]` and `best = nums[0]`; decide `maxOf(nums[i], current + nums[i])`.
+- **Sliding window (`Q97`):** Check `previous >= start` before advancing `start` so stale characters left of the window never shrink it.
+- **Prefix Sum + `HashMap`:** Use for subarray sums when negative numbers break sliding-window monotonicity.
+- **Kotlin array hygiene:** Use `IntArray` for primitives, `buildString` for loops, and `contentEquals()` for array equality.
+
+<QuickCheck
+  question={'In Longest Substring Without Repeating Characters (Q97), why MUST you check "previous >= start" before setting "start = previous + 1"?'}
+  options={[
+    'To prevent ArrayIndexOutOfBoundsException when s is empty',
+    'Because lastSeen retains indices from before the current window; without checking previous >= start, start could jump backward and re-introduce duplicates',
+    'Because HashMap keys are evicted automatically once visited',
+    'To ensure Unicode surrogate pairs always count as length 2'
+  ]}
+  correctIndex={1}
+  explanation={'When start moves right past earlier characters, their old positions remain in lastSeen. Checking previous >= start ensures you only shrink the window for duplicates inside the active [start..end] window.'}
+/>
+
+## References
+- [Strings & Characters — Kotlin Docs](https://kotlinlang.org/docs/strings.html)
+- [Arrays (`IntArray`, `Array<T>`) — Kotlin Docs](https://kotlinlang.org/docs/arrays.html)
+- [java.lang.Character (`codePointAt`) — Android Developers](https://developer.android.com/reference/java/lang/Character)

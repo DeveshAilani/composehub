@@ -1,0 +1,275 @@
+export const meta = {
+  slug: 'dsa-stack-queue-deque-monotonic',
+  title: 'Stack, Queue, Circular Ring Buffer, Deque & Monotonic Stack',
+  module: '17-4-stack-queue',
+  difficulty: 'intermediate',
+  estimatedMinutes: 17,
+  tags: [
+    'stack',
+    'queue',
+    'circular-queue',
+    'ring-buffer',
+    'deque',
+    'arraydeque',
+    'monotonic-stack',
+    'priority-queue',
+    'Q94',
+  ],
+  prerequisites: ['dsa-complexity-arraylist-linkedlist'],
+  related: [
+    'dsa-arrays-strings-sliding-window-kadane',
+    'dsa-trees-bst-traversals-depth',
+    'dsa-12-extra-problems-senior-protocol',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q94'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 17',
+  guideTopic: '17.4',
+  order: 1,
+}
+
+# Stack, Queue, Circular Ring Buffer, Deque & Monotonic Stack
+
+## Concept
+Stacks (**LIFO**: last in, first out) and queues (**FIFO**: first in, first out) control *which item gets processed next* without touching elements in the middle. In Kotlin, both map cleanly onto one Swiss-army structure—`kotlin.collections.ArrayDeque`—backed by a **circular ring buffer**, while a **Monotonic Stack** keeps elements sorted inside the stack to answer "next greater/smaller element" queries in a single `O(n)` pass.
+
+<Callout type="memory" title="Memory Hook: ArrayDeque & Monotonic Stacks">
+- **Stack (`LIFO`) in Kotlin:** `ArrayDeque<T>()` with `addLast()` (push), `removeLast()` (pop), and `lastOrNull()` (peek)—never use `java.util.Stack`.
+- **Queue (`FIFO`) in Kotlin:** `ArrayDeque<T>()` with `addLast()` (enqueue) and `removeFirst()` (dequeue).
+- **Circular Queue:** Fixed `IntArray` or `Array` using `(head + size) % capacity` so slots wrap around without copying.
+- **Monotonic Stack:** Pop any taller/shorter element that can never beat the incoming item; every index is pushed once and popped at most once (`O(n)` total).
+</Callout>
+
+## Why
+Navigation backstacks, undo/redo command histories, BFS level traversals, Compose layout/expression parsers, bounded log ring buffers, and sliding-window max/next-warmer-day calculations all rely on stacks, queues, and deques. On Android, knowing why `java.util.Stack` is obsolete (legacy `Vector` `synchronized` lock on every method) and why `kotlin.collections.ArrayDeque` beats `LinkedList` makes your code both cleaner and faster.
+
+## How it works
+
+### 1. Stack (`LIFO`)
+- A **Stack** pushes onto and pops from the same end in `O(1)` time.
+- Classic patterns: balanced bracket validation (`Q94`), postfix/infix expression evaluation, iterative DFS, and tracking `minStack` in `O(1)` alongside each push.
+- **Avoid `java.util.Stack`:** It extends `Vector` (synchronizing every operation unnecessarily) and iterates bottom-to-top in an unintuitive way. Always use **`kotlin.collections.ArrayDeque`**.
+
+### 2. Queue (`FIFO`)
+- A **Queue** enqueues at the tail (`addLast`) and dequeues from the head (`removeFirst` / `removeFirstOrNull`) in amortized `O(1)` time.
+- Classic patterns: Breadth-First Search (`BFS`), Kahn's topological sort, and task scheduling queues.
+
+### 3. Circular Queue (Ring Buffer)
+- A **Circular Queue** wraps a fixed-size array of capacity `K` so writing past index `K - 1` loops back to `0` via modulo arithmetic:
+  - `tail = (head + count) % capacity`
+  - `head = (head + 1) % capacity` on dequeue
+- Advantages in Android audio/telemetry buffers: **zero heap allocations after startup** (predictable memory footprint, no GC pauses) and `O(1)` overwrite-oldest semantics when full.
+
+### 4. Deque (`ArrayDeque` Internals)
+- A **Deque** (Double-Ended Queue) supports `O(1)` insertion and removal at **both ends** (`addFirst`, `removeFirst`, `addLast`, `removeLast`).
+- Under the hood, `kotlin.collections.ArrayDeque` is a **resizable circular array** (`DEFAULT_CAPACITY = 10`, expanding by `1.5x` via `oldCapacity + (oldCapacity shr 1)` when full) that also supports `O(1)` random access (`deque[i]`).
+- Beyond acting as both Stack and Queue, a **Monotonic Deque** solves *Sliding Window Maximum* in `O(n)` by popping smaller values from the back and expired indices from the front.
+
+### 5. Monotonic Stack (`Daily Temperatures` Pattern)
+Suppose you need the **next warmer day** (or next greater element) for every index in an array:
+- Brute force checks `j > i` repeatedly in `O(n^2)`.
+- A **Monotonic Decreasing Stack** stores indices whose warmer day has not yet been found.
+- When `temps[i] > temps[stack.last()]`, pop `prevIdx` and record `answer[prevIdx] = i - prevIdx`.
+- Because each index enters the stack **once** and exits at most **once**, total time across the outer `for` and inner `while` loop is strictly **`O(n)`**!
+
+### 6. Priority Queue Overview
+While a FIFO queue serves by arrival order, a **Priority Queue** (`java.util.PriorityQueue`) serves the smallest (min-heap) or largest (max-heap) item first in **`O(log n)`** per insert/poll. Covered deeply in Lesson `17.7` (Heap and Trie).
+
+## Code example
+```kotlin
+// 1. Fixed-capacity Circular Queue (zero-allocation Ring Buffer)
+class CircularIntQueue(private val capacity: Int) {
+    init { require(capacity > 0) }
+    private val buffer = IntArray(capacity)
+    private var head = 0
+    private var count = 0
+
+    val isEmpty: Boolean get() = count == 0
+    val isFull: Boolean get() = count == capacity
+
+    fun enqueue(value: Int): Boolean {
+        if (isFull) return false
+        val tail = (head + count) % capacity
+        buffer[tail] = value
+        count++
+        return true
+    }
+
+    fun dequeue(): Int? {
+        if (isEmpty) return null
+        val value = buffer[head]
+        head = (head + 1) % capacity
+        count--
+        return value
+    }
+}
+
+// 2. Monotonic Decreasing Stack: Daily Temperatures in O(n) time, O(n) space
+fun dailyTemperatures(temperatures: IntArray): IntArray {
+    val result = IntArray(temperatures.size)
+    val indexStack = ArrayDeque<Int>() // Stores unresolved cooler-day indices
+
+    for (day in temperatures.indices) {
+        val temp = temperatures[day]
+        while (indexStack.isNotEmpty() && temp > temperatures[indexStack.last()]) {
+            val prevDay = indexStack.removeLast()
+            result[prevDay] = day - prevDay
+        }
+        indexStack.addLast(day)
+    }
+    return result
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Calling `removeFirst()` or `removeLast()` on an empty `ArrayDeque`:** Throws `NoSuchElementException`. Check `isEmpty()` first or use `removeFirstOrNull()` / `removeLastOrNull()`.
+- **Mistake — Analyzing a Monotonic Stack nested `while` loop as `O(n^2)`:** Count *total pushes and pops* across the entire run (`<= 2n` operations), which proves `O(n)` amortized time.
+- **Mistake — Using `ArrayDeque` concurrently from multiple coroutines without synchronization:** `kotlin.collections.ArrayDeque` is not thread-safe; guard shared ring buffers with `Mutex` or `synchronized`, or use Kotlin `Channel` for coroutine producer-consumer queues.
+- **Best practice — Store *indices* rather than raw values in a Monotonic Stack:** Indices give you both `values[idx]` and distance (`i - idx`) for free.
+
+## Internals & performance
+Why does `kotlin.collections.ArrayDeque` perform `head` wrap-around cleanly without needing modulo `%` on every single push/pop? Inside the Kotlin stdlib, `positiveMod` and `incremented` / `decremented` helpers check simple boundary wraps (`if (index == elementData.size - 1) 0 else index + 1`), which compiles to a cheap conditional branch without expensive integer division instructions—only resorting to a 1.5x contiguous copy when `size == elementData.size`.
+
+## Interview Q&A
+
+### Q94. Valid parentheses
+Use a **Stack (`ArrayDeque<Char>`)** for **`O(n)` time and `O(n)` worst-case space**: whenever you encounter an opening bracket (`(`, `[`, `{`), push it onto the stack; whenever you encounter a closing bracket (`)`, `]`, `}`), verify the stack is non-empty and its top matches the expected opener (`pairs[ch]`). If any mismatch remains or the stack is non-empty at the end, return `false`.
+
+#### Simple Example
+```kotlin
+// Baseline for a single bracket type '(' and ')': O(n) time, O(1) space
+// (Explain why a single counter FAILS once you mix '()' and '[]', e.g., "([)]"!)
+fun isValidSingleType(s: String): Boolean {
+    var openCount = 0
+    for (ch in s) {
+        when (ch) {
+            '(' -> openCount++
+            ')' -> {
+                if (openCount == 0) return false
+                openCount--
+            }
+        }
+    }
+    return openCount == 0
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Optimal stack solution for (), [], {} using kotlin.collections.ArrayDeque
+fun isValid(s: String): Boolean {
+    if (s.length % 2 != 0) return false // Fast-fail odd lengths when input is brackets-only
+
+    val stack = ArrayDeque<Char>(s.length / 2)
+    val pairs = mapOf(')' to '(', ']' to '[', '}' to '{')
+
+    for (ch in s) {
+        when (ch) {
+            '(', '[', '{' -> stack.addLast(ch)
+            ')', ']', '}' -> {
+                if (stack.isEmpty() || stack.removeLast() != pairs[ch]) return false
+            }
+        }
+    }
+
+    return stack.isEmpty()
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production bracket/JSON validator: ignores brackets inside quoted string literals
+// (respecting backslash escapes) and reports exact line/column mismatch diagnostics.
+sealed interface ValidationResult {
+    data object Valid : ValidationResult
+    data class Error(val message: String, val line: Int, val column: Int) : ValidationResult
+}
+
+fun validateStructuredBrackets(input: String): ValidationResult {
+    data class OpenToken(val bracket: Char, val line: Int, val column: Int)
+
+    val stack = ArrayDeque<OpenToken>()
+    var inString = false
+    var escaped = false
+    var line = 1
+    var col = 0
+
+    for (ch in input) {
+        if (ch == '\n') {
+            line++
+            col = 0
+            escaped = false
+            continue
+        }
+        col++
+
+        if (inString) {
+            if (escaped) {
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == '"') {
+                inString = false
+            }
+            continue
+        }
+
+        when (ch) {
+            '"' -> inString = true
+            '(', '[', '{' -> stack.addLast(OpenToken(ch, line, col))
+            ')', ']', '}' -> {
+                val expected = when (ch) {
+                    ')' -> '('
+                    ']' -> '['
+                    else -> '{'
+                }
+                val top = stack.removeLastOrNull()
+                    ?: return ValidationResult.Error("Unexpected '$ch'", line, col)
+                if (top.bracket != expected) {
+                    return ValidationResult.Error(
+                        "Expected closing for '${top.bracket}' (line ${top.line}:${top.column}), found '$ch'",
+                        line,
+                        col
+                    )
+                }
+            }
+        }
+    }
+
+    val unclosed = stack.lastOrNull()
+    return if (unclosed != null) {
+        ValidationResult.Error("Unclosed '${unclosed.bracket}'", unclosed.line, unclosed.column)
+    } else {
+        ValidationResult.Valid
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"In Kotlin, I use `kotlin.collections.ArrayDeque` for both LIFO stacks (`addLast`/`removeLast`) and FIFO queues (`addLast`/`removeFirst`) because it uses a contiguous resizable ring buffer rather than `LinkedList` node allocations or legacy synchronized `Stack`. For Valid Parentheses (`Q94`), pushing openers and matching closers against the stack top solves mixed brackets in `O(n)` time and `O(n)` space—unlike a plain counter, which fails on interleaved strings like `([)]`."
+</Callout>
+
+## Quick revision
+- **Stack vs Queue in Kotlin:** Both use `ArrayDeque` (`addLast`/`removeLast` for Stack; `addLast`/`removeFirst` for Queue).
+- **Circular ring buffer:** Fixed array wrapping `(head + count) % capacity` avoids GC allocations in bounded audio/log buffers.
+- **Monotonic stack (`Daily Temperatures`):** Each index is pushed once and popped once -> guaranteed `O(n)` time.
+- **Valid parentheses (`Q94`):** A counter only handles one bracket type; mixed `()[]{}` requires a stack to verify LIFO nesting order.
+- **Odd-length shortcut:** Pure bracket inputs with `s.length % 2 != 0` can fail immediately in `O(1)`.
+
+<QuickCheck
+  question={'Why does a simple open/close integer counter fail for "([)]", whereas a Stack catches the error immediately?'}
+  options={[
+    'Because counters overflow when strings exceed 256 characters',
+    'Because a counter tracks total open count without enforcing which bracket type was opened most recently (LIFO order)',
+    'Because ArrayDeque runs in O(log n) while counters run in O(n)',
+    'Because Kotlin Char comparisons fail inside when expressions'
+  ]}
+  correctIndex={1}
+  explanation={'In "([)]", counts balance out to zero at the end, yet ")" closes "[" out of order. A Stack verifies that every closing bracket matches the most recently opened unmatched bracket.'}
+/>
+
+## References
+- [kotlin.collections.ArrayDeque — Kotlin Docs](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/-array-deque/)
+- [Stack — Android Developers (Legacy Note)](https://developer.android.com/reference/java/util/Stack)
+- [Collections Overview — Kotlin Docs](https://kotlinlang.org/docs/collections-overview.html)

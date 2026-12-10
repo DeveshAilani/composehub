@@ -1,0 +1,279 @@
+export const meta = {
+  slug: 'dsa-graphs-bfs-dfs-toposort',
+  title: 'Graphs: Adjacency Lists, BFS vs DFS, Cycle Detection & Topological Sort',
+  module: '17-8-graphs',
+  difficulty: 'intermediate',
+  estimatedMinutes: 19,
+  tags: [
+    'graphs',
+    'bfs',
+    'dfs',
+    'cycle-detection',
+    'topological-sort',
+    'kahn-algorithm',
+    'shortest-path',
+    'connected-components',
+    'Q102',
+  ],
+  prerequisites: ['dsa-stack-queue-deque-monotonic', 'dsa-trees-bst-traversals-depth'],
+  related: [
+    'dsa-heap-priorityqueue-trie',
+    'dsa-algorithms-binary-search-dp-greedy',
+    'dsa-12-extra-problems-senior-protocol',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q102'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 17',
+  guideTopic: '17.8',
+  order: 1,
+}
+
+# Graphs: Adjacency Lists, BFS vs DFS, Cycle Detection & Topological Sort
+
+## Concept
+Unlike trees, **graphs** allow cycles, disconnected islands, and multiple paths between nodes—like city road networks, social connections, or Gradle module dependency DAGs. Mastering graph problems hinges on two traversal engines: **BFS** (expanding outward like ripples in water via a queue to find fewest-hop shortest paths) and **DFS** (exploring one corridor all the way before backtracking via a stack/recursion to detect cycles, count islands, or explore paths).
+
+<Callout type="memory" title="Memory Hook: BFS vs DFS & Kahn's Topo Sort">
+- **Mark visited on ENQUEUE in BFS:** Never wait until dequeue to mark `visited[neighbor] = true`, or the same node gets pushed into `ArrayDeque` dozens of times!
+- **BFS = Shortest Path (unweighted):** Queue guarantees the first time you reach `target`, you did so in minimum hops.
+- **Directed Cycle Detection (3 states):** `0 = Unvisited`, `1 = Visiting (on current DFS recursion stack)`, `2 = Visited (done)`. Hitting state `1` proves a cycle!
+- **Kahn's Topological Sort:** Compute `inDegree[]`, enqueue all `0`-in-degree nodes in `ArrayDeque`, pop and decrement neighbors; if `processedCount != numNodes`, a dependency cycle exists.
+</Callout>
+
+## Why
+Graphs appear continuously behind Android infrastructure: Jetpack **`App Startup`** resolves `Initializer.dependencies()` via topological sorting and throws an error on circular dependencies; **Gradle** and **Dagger/Hilt** validate module and binding DAGs for cycles at compile time; Navigation graphs model reachable screens; and WorkManager `WorkContinuation` chains execute directed task graphs.
+
+## How it works
+
+### 1. Graph Representation
+Choose representation by edge density (`V` vertices, `E` edges):
+- **Adjacency List (`Array<MutableList<Int>>` or `HashMap<T, MutableList<T>>`):** Uses `O(V + E)` space and iterates neighbors fast. Default choice for almost all sparse real-world graphs and interviews.
+- **Adjacency Matrix (`Array<IntArray>`):** Uses `O(V^2)` space; `O(1)` edge existence checks, practical only for small dense graphs (`V <= 1,000`).
+- **Implicit Grid Graph (`Array<CharArray>` / `Array<IntArray>`):** In `Number of Islands` or maze routing, each `(r, c)` cell has 4 neighbors `(r±1, c), (r, c±1)`—no adjacency list allocation required!
+
+### 2. BFS vs DFS
+- **BFS (`ArrayDeque` queue):** Visits nodes level by level (`distance 1, 2, 3...`). Requires `visited` tracking so cycles don't loop infinitely. Ideal for unweighted shortest path and multi-source flood fill.
+- **DFS (recursion or explicit `ArrayDeque` stack):** Explores one branch to completion before backtracking. Ideal for reachability, connected components, topological ordering, cycle detection, and backtracking paths.
+
+### 3. Cycle Detection
+- **Undirected Graph:** In DFS, seeing an already-visited neighbor `v` indicates a cycle **only if `v != parent`** (moving straight back along the undirected edge you arrived from isn't a cycle).
+- **Directed Graph:** Seeing a visited node isn't always a cycle (two branches merging into a diamond DAG is valid!). Use 3 states (`0 = UNVISITED`, `1 = VISITING`, `2 = VISITED`); encountering a `VISITING (1)` ancestor confirms a back-edge cycle.
+
+### 4. Topological Sorting (Kahn's Algorithm)
+Valid only on a **DAG (Directed Acyclic Graph)**:
+1. Count incoming edges `inDegree[v]` for every vertex `v`.
+2. Push all vertices with `inDegree[v] == 0` into an `ArrayDeque`.
+3. Pop `u`, append to result, and decrement `inDegree[v]` for each `u -> v`; whenever `inDegree[v] == 0`, enqueue `v`.
+4. If `result.size < numVertices`, at least one cycle blocked the remaining nodes!
+
+### 5. Shortest Path
+- **Unweighted Graph:** Standard BFS (`O(V + E)`).
+- **Non-negative Weighted Graph:** **Dijkstra's Algorithm** using a Min-Heap `PriorityQueue<Pair<Int, Int>>` (`(dist, node)`) + `dist[]` array + lazy stale-entry skip (`if (d > dist[u]) continue`) in `O((V + E) log V)`.
+- **Negative Weights:** Bellman-Ford (`O(V * E)`).
+
+### 6. Connected Components (`Number of Islands`)
+Loop over every vertex/cell `(r, c)`. Whenever an unvisited land/vertex is discovered, increment `components++` and trigger DFS or BFS to mark the entire connected component visited.
+
+## Code example
+```kotlin
+// Connected Components on a 2D Grid: Number of Islands in O(R * C) time
+fun numIslands(grid: Array<CharArray>): Int {
+    if (grid.isEmpty() || grid[0].isEmpty()) return 0
+    val rows = grid.size
+    val cols = grid[0].size
+    var islands = 0
+
+    val dirs = intArrayOf(-1, 0, 1, 0, -1) // Pairs: (-1,0), (0,1), (1,0), (0,-1)
+
+    fun bfsMarkIsland(startR: Int, startC: Int) {
+        val queue = ArrayDeque<Int>()
+        grid[startR][startC] = '0' // Mark visited immediately on enqueue!
+        queue.addLast(startR * cols + startC)
+
+        while (queue.isNotEmpty()) {
+            val encoded = queue.removeFirst()
+            val r = encoded / cols
+            val c = encoded % cols
+            for (d in 0 until 4) {
+                val nr = r + dirs[d]
+                val nc = c + dirs[d + 1]
+                if (nr in 0 until rows && nc in 0 until cols && grid[nr][nc] == '1') {
+                    grid[nr][nc] = '0'
+                    queue.addLast(nr * cols + nc)
+                }
+            }
+        }
+    }
+
+    for (r in 0 until rows) {
+        for (c in 0 until cols) {
+            if (grid[r][c] == '1') {
+                islands++
+                bfsMarkIsland(r, c)
+            }
+        }
+    }
+    return islands
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Marking `visited` on dequeue instead of enqueue in BFS:** On grids or dense graphs, multiple neighbors can enqueue the same cell concurrently, causing `O(2^(R+C))` duplicate queue explosions and `OutOfMemoryError`! Always mark `visited` **before** `queue.addLast(...)`.
+- **Mistake — Skipping `visited` tracking on general graphs:** Trees never repeat nodes if you only follow children; general graphs contain cycles and diamond paths that cause infinite loops without `visited`.
+- **Mistake — Confusing undirected vs directed cycle rules:** Passing `parent` works only for undirected graphs; directed graphs require 3-color states or Kahn's `inDegree` counter.
+- **Best practice — Pack `(row, col)` into a single `Int` (`row * cols + col`) inside `ArrayDeque<Int>`:** Eliminates allocating `Pair<Int, Int>` objects for every grid cell.
+
+## Internals & performance
+Why does iterative BFS (`grid[nr][nc] = '0'` on enqueue) often outperform recursive DFS on huge 2D grids on Android? A `1,000 x 1,000` snake-shaped land island creates a recursive DFS chain `1,000,000` frames deep—instantly crashing with `StackOverflowError`. Iterative BFS (or iterative DFS using `ArrayDeque<Int>`) moves state onto the heap with predictable `O(min(R, C))` to `O(R * C)` memory.
+
+## Interview Q&A
+
+### Q102. Explain BFS vs DFS.
+Both **BFS** and **DFS** traverse graphs in **`O(V + E)`** time and require `visited` tracking to avoid infinite loops on cycles, but they explore in opposite shapes:
+
+| Dimension | BFS (Breadth-First Search) | DFS (Depth-First Search) |
+| --- | --- | --- |
+| **Data structure** | Queue (`ArrayDeque`, FIFO) | Stack (Call stack or `ArrayDeque`, LIFO) |
+| **Traversal order** | Level by level (all distance-`k` nodes first) | Deep along one branch until leaf/visited, then backtracks |
+| **Shortest path** | **Guarantees shortest path** in unweighted graphs | Does **not** guarantee shortest path |
+| **Best use cases** | Shortest hops, level-order, multi-source spread | Reachability, connected components, cycle detection, topological order, backtracking |
+| **Memory profile** | Proportional to frontier width (`O(V)` worst-case) | Proportional to max recursion depth (`O(V)` worst-case) |
+
+#### Simple Example
+```kotlin
+// Clean Adjacency List BFS vs DFS traversal order starting from `start`
+fun bfsOrder(n: Int, adj: Array<List<Int>>, start: Int): List<Int> {
+    val visited = BooleanArray(n)
+    val queue = ArrayDeque<Int>()
+    val order = ArrayList<Int>(n)
+
+    visited[start] = true
+    queue.addLast(start)
+
+    while (queue.isNotEmpty()) {
+        val u = queue.removeFirst()
+        order.add(u)
+        for (v in adj[u]) {
+            if (!visited[v]) {
+                visited[v] = true
+                queue.addLast(v)
+            }
+        }
+    }
+    return order
+}
+
+fun dfsOrder(n: Int, adj: Array<List<Int>>, start: Int): List<Int> {
+    val visited = BooleanArray(n)
+    val order = ArrayList<Int>(n)
+
+    fun dfs(u: Int) {
+        visited[u] = true
+        order.add(u)
+        for (v in adj[u]) {
+            if (!visited[v]) dfs(v)
+        }
+    }
+
+    dfs(start)
+    return order
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Why BFS wins for unweighted shortest path (minimum hops between screens/nodes)
+// while DFS excels at exploring connected components cleanly.
+fun shortestHopsBfs(n: Int, adj: Array<List<Int>>, src: Int, dst: Int): Int {
+    if (src == dst) return 0
+    val dist = IntArray(n) { -1 }
+    val queue = ArrayDeque<Int>()
+
+    dist[src] = 0
+    queue.addLast(src)
+
+    while (queue.isNotEmpty()) {
+        val u = queue.removeFirst()
+        for (v in adj[u]) {
+            if (dist[v] == -1) {
+                dist[v] = dist[u] + 1
+                if (v == dst) return dist[v] // Early exit: first reach is guaranteed shortest
+                queue.addLast(v)
+            }
+        }
+    }
+    return -1
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Android use case: Kahn's Topological Sort (BFS-driven) with Cycle Detection
+// Example: Resolving initialization order for Android App Startup Initializers / Gradle tasks
+// where edge `prereq -> task` means `prereq` must finish before `task`.
+sealed interface InitPlan {
+    data class Ordered(val tasks: List<Int>) : InitPlan
+    data class CyclicDependency(val remainingCount: Int) : InitPlan
+}
+
+fun planInitializationDag(numTasks: Int, dependencies: List<Pair<Int, Int>>): InitPlan {
+    val adj = Array(numTasks) { ArrayList<Int>() }
+    val inDegree = IntArray(numTasks)
+
+    for ((prereq, dependent) in dependencies) {
+        adj[prereq].add(dependent)
+        inDegree[dependent]++
+    }
+
+    val queue = ArrayDeque<Int>()
+    for (task in 0 until numTasks) {
+        if (inDegree[task] == 0) queue.addLast(task)
+    }
+
+    val executionOrder = ArrayList<Int>(numTasks)
+    while (queue.isNotEmpty()) {
+        val current = queue.removeFirst()
+        executionOrder.add(current)
+        for (next in adj[current]) {
+            inDegree[next]--
+            if (inDegree[next] == 0) {
+                queue.addLast(next)
+            }
+        }
+    }
+
+    return if (executionOrder.size == numTasks) {
+        InitPlan.Ordered(executionOrder)
+    } else {
+        InitPlan.CyclicDependency(numTasks - executionOrder.size)
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"Both BFS and DFS run in `O(V + E)` time and need `visited` state to avoid looping on cycles. BFS uses a FIFO `ArrayDeque` queue to explore level by level—guaranteeing the shortest path in unweighted graphs and driving Kahn's topological sort—while DFS uses recursion or a LIFO stack to dive deep along one path, making it ideal for connected components, backtracking, and 3-state cycle detection. In BFS, always mark nodes visited on enqueue rather than dequeue so you never flood the queue with duplicates."
+</Callout>
+
+## Quick revision
+- **BFS vs DFS (`Q102`):** Queue (level-order, shortest unweighted path) vs Stack/Recursion (components, backtracking, cycle checks); both `O(V + E)`.
+- **BFS duplicate bug:** Always set `visited[v] = true` right before `queue.addLast(v)`.
+- **Cycle checks:** Undirected = visited neighbor `!= parent`; Directed = 3-state DFS (`VISITING` back-edge) or Kahn's `executed < V`.
+- **Kahn's Topological Sort:** Start `ArrayDeque` from `inDegree == 0` nodes; resolves DAG build/startup ordering cleanly.
+- **Dijkstra preview:** Swap `ArrayDeque` for a Min-Heap `PriorityQueue` with lazy stale-skip for weighted non-negative shortest paths.
+
+<QuickCheck
+  question={'In a graph BFS traversal, what happens if you mark a node visited ONLY when popping it from the queue instead of when pushing it?'}
+  options={[
+    'BFS turns into DFS automatically',
+    'The algorithm fails to visit disconnected components',
+    'Multiple already-queued neighbors can push the same node repeatedly before it is popped, causing redundant work and memory spikes',
+    'It prevents shortest-path guarantees only on trees'
+  ]}
+  correctIndex={2}
+  explanation={'On grids or cyclic graphs with shared neighbors, waiting until dequeue allows several parent nodes in the current level to enqueue the same child redundantly, blowing up queue size.'}
+/>
+
+## References
+- [App Startup Library (DAG Initialization Order) — Android Developers](https://developer.android.com/topic/libraries/app-startup)
+- [kotlin.collections.ArrayDeque — Kotlin Docs](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/-array-deque/)

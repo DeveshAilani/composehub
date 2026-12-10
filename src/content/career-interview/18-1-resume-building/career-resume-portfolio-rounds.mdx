@@ -1,0 +1,163 @@
+export const meta = {
+  slug: 'career-resume-portfolio-rounds',
+  title: 'Android Resume Building: Senior & Lead Framing, ATS & Honest Impact',
+  module: '18-1-resume-building',
+  difficulty: 'beginner',
+  estimatedMinutes: 13,
+  tags: ['resume', 'ats', 'senior-android', 'lead-android', 'career', 'impact'],
+  prerequisites: [],
+  related: [
+    'career-github-portfolio-opensource',
+    'career-interview-rounds-project-deep-dive',
+    'career-final-revision-checklists-prep-order',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 18',
+  guideTopic: '18.1',
+  order: 1,
+}
+
+# Android Resume Building: Senior & Lead Framing, ATS & Honest Impact
+
+## Concept
+A Senior or Lead Android resume is not a feature changelog or a laundry list of libraries; it is a concise **engineering evidence document** showing what systems you owned, which technical constraints you navigated, and what measurable reliability or delivery outcomes followed. Instead of listing duties like "Worked on checkout screens," strong resumes communicate **architectural scope, trade-offs, and verified impact**.
+
+Think of your resume as a Play Store app listing and architecture summary combined: **ATS (Applicant Tracking System)** parsers act like automated store indexers checking for exact domain keywords, while hiring managers scan for 10 seconds to see whether you build individual screens or stabilize entire mobile platforms.
+
+<Callout type="memory" title="Memory Hook: Resume Signal at 5–10 YOE">
+- **Role Progression:** Mid-level builds screens; **Senior** owns complex end-to-end flows and reliability; **Lead** multiplies whole squads through architecture, CI quality gates, and technical roadmaps.
+- **Bullet Formula:** `Action Verb + Architecture / Mechanism + Verifiable Outcome`.
+- **ATS Hygiene:** Single-column layout, standard headings, text-selectable PDF, and **grouped technical skills** without outdated buzzword clutter.
+- **Zero Fake Numbers:** Never invent arbitrary percentages (`"improved speed by 87%"`); use verifiable before/after metrics or concrete operational outcomes.
+</Callout>
+
+## Why
+At 5–10 years of experience, recruiters and Staff engineers reject resumes in seconds for two opposite mistakes: writing generic "Responsible for building Android features" duty bullets that look indistinguishable from a 2-year developer, or stuffing unsupported vanity metrics and claiming ownership over entire 40-engineer apps. Framing your resume around **honest ownership boundaries, production stability, and architectural judgment** gets you past both ATS filters and Staff-level resume screens—and sets up effortless deep dives during [Project Deep Dive](/topics/career-interview-rounds-project-deep-dive) interviews.
+
+## How it works
+
+### 1. Android vs Senior vs Lead Resume Framing
+Hiring panels calibrate seniority by the **blast radius of your decisions**, not years alone:
+
+| Experience Tier | Primary Signal Expected on Resume | Typical Bullet Focus |
+|---|---|---|
+| **Android Developer (1–3 YOE)** | Ships reliable screens and features cleanly | Implemented Compose/XML flows, integrated REST APIs, wrote unit tests |
+| **Senior Android Developer (4–7 YOE)** | Owns complex modules, stability, and performance | Isolated payment SDK adapters, resolved process-death bugs, reduced startup/ANRs, mentored peers |
+| **Lead / Staff Android (7–10+ YOE)** | Shapes multi-module architecture and team velocity | Led multi-squad migrations, authored RFCs, enforced Detekt/Lint/CI gates, managed release quality |
+
+When targeting Senior or Lead roles, ensure at least two-thirds of your recent experience bullets reflect **system ownership, reliability, performance, or cross-team leverage** rather than routine UI ticket completion.
+
+### 2. ATS Optimization Without Keyword Stuffing
+Most mid-to-large tech companies pass PDFs through **ATS parsers** before a human reads them:
+- **Clean single-column structure:** Avoid multi-column tables, skill progress bars, sidebar icons, or embedded text images—parsers frequently scramble column text or skip graphics completely.
+- **Standard headings:** Use predictable section headers (`Experience`, `Technical Skills`, `Projects`, `Education`) rather than creative labels (`My Journey`).
+- **Organic domain keywords:** Ensure core Android terms you genuinely use appear in context across both `Technical Skills` and `Experience` bullets (`Kotlin`, `Coroutines`, `Flow`, `Jetpack Compose`, `Hilt`, `Room`, `Retrofit`, `OkHttp`, `WorkManager`, `R8`, `Unit Testing`).
+- **Verify PDF extraction:** Copy-paste your exported PDF text into a plain text editor; if words run together or columns jumble out of order, rebuild the layout cleanly.
+
+### 3. Technical Skills Section Categorization
+An unsorted 40-item comma list dilutes your expertise. Group skills into 5–6 crisp categories and drop obsolete tools unless a legacy migration story depends on them:
+- **Languages & Concurrency:** Kotlin, Java, Kotlin Coroutines, Flow (`StateFlow`, `SharedFlow`), Structured Concurrency
+- **UI & Jetpack:** Jetpack Compose, Material 3, Android Views/RecyclerView, Navigation, Paging 3, Lifecycle
+- **Architecture & DI:** MVVM, MVI, Clean Architecture, Multi-Module Gradle, Hilt, Dagger 2
+- **Data & Networking:** Room, DataStore, SQLite, Offline-First Sync, Retrofit, OkHttp, WorkManager
+- **Quality & Performance:** JUnit, MockK, Turbine, Compose UI Test, Android Lint, Detekt, Baseline Profiles, Perfetto, LeakCanary, Play Vitals
+- **Build & Delivery:** Gradle Kotlin DSL, R8/ProGuard, CI/CD (GitHub Actions / Bitrise), Staged Rollouts, Feature Flags
+
+Avoid listing trivial tools (`Android Studio`, `JSON`, `Logcat`) or deprecated libraries (`AsyncTask`, `ButterKnife`) as primary skills—they signal dated habits rather than Senior depth.
+
+### 4. Project Descriptions (Consumer App Context)
+When describing a large consumer application (such as an e-commerce or eyewear shopping app covering product discovery, cart, checkout, payments, orders, and store journeys):
+1. **State the system scale and domain in one line:** Mention active feature domains without breaching NDAs (e.g., *"Consumer shopping Android app covering product discovery, prescription capture, cart, checkout, and multi-gateway payments"*).
+2. **Clarify your exact squad or module boundary:** Interviewers respect honest scope (*"Owned checkout orchestration and payment SDK integration across 3 squads"* beats *"Architected the entire company app"*).
+3. **Highlight the technical stack where it matters:** Connect technologies directly to constraints (*"Persisted active transaction state locally to survive external UPI app switches and process death"*).
+
+### 5. Achievement-Based Resume Bullets
+Convert passive responsibilities into **Achievement-Based** bullets using the three-part formula:
+
+`Action Verb + Architectural / Engineering Mechanism + Verifiable Outcome`
+
+- **Action Verb:** Choose precise engineering verbs (`Isolated`, `Migrated`, `Eliminated`, `Automated`, `Instrument`, `Stabilized`, `Profiled`) rather than passive fillers (`Worked on`, `Helped with`, `Involved in`).
+- **Mechanism:** Name the pattern or Android internal you applied (`Strangler-Fig adapter`, `Baseline Profiles`, `WorkManager exponential backoff`, `SavedStateHandle + Room transaction`).
+- **Outcome:** State the concrete engineering or user impact—even when exact revenue numbers are confidential.
+
+### 6. Quantifying Impact Honestly
+You do **not** need a percentage on every bullet, and fabricating metrics backfires immediately when an interviewer asks *"How did you measure that 74% improvement?"* Use three honest ways to express impact:
+- **Verified Telemetry & Benchmarks:** Macrobenchmark cold-start median deltas, Gradle build time reductions measured across CI logs, APK/AAB download size savings checked via `bundletool`, or Play Console Android Vitals crash/ANR cluster drops.
+- **Operational & Reliability Outcomes:** Eliminating duplicate payment orders under timeout retries via idempotency keys, preventing stale SDK callbacks with `attemptId` checks, or enabling instant feature-flag rollback across staged rollouts.
+- **Team & Delivery Leverage:** Reducing PR style noise by automating Detekt/custom Lint rules, onboarding engineers across modularized feature packages, or raising domain-layer testability by decoupling Android framework imports.
+
+### 7. Common Resume Mistakes to Avoid
+1. **Duty-only bullets:** *"Developed cart screen and called REST APIs using Retrofit"* tells a Senior panel nothing about error recovery, caching, or state ownership.
+2. **Claiming unowned team achievements:** If another team built the design system or CI pipeline, frame your actual contribution (*"Adopted internal Compose design tokens across checkout screens"*).
+3. **3–4 page biographies:** Keep experience crisp at **1–2 pages**, compressing roles older than 6–7 years into 2–3 high-signal summary lines.
+4. **Unverifiable superlatives:** Phrases like *"Expert in all Android technologies"* or *"Zero-bug code"* invite adversarial questioning.
+5. **Hidden production gaps:** Omitting testing, crash investigation, or Play Store release practices makes Senior candidates read like prototype developers.
+
+## Code example
+Below is a practical before-and-after resume transformation using clean Markdown structure suitable for ATS parsers and Senior/Lead hiring screens:
+
+```markdown
+## Technical Skills
+- **Language & Async:** Kotlin, Coroutines, Flow (StateFlow, SharedFlow), Java
+- **UI & Jetpack:** Jetpack Compose, Material 3, Lifecycle, Navigation, Paging 3
+- **Architecture & DI:** Multi-module Clean Architecture, MVVM, MVI, Hilt, Dagger 2
+- **Data & Network:** Room, DataStore, Offline-First SSOT, Retrofit, OkHttp, WorkManager
+- **Quality & Tooling:** JUnit, MockK, Turbine, Android Lint, Detekt, LeakCanary, Perfetto, Baseline Profiles
+
+## Experience — Senior Android Engineer (Consumer Commerce App)
+
+### Weak (Duty-Based, Vague Ownership)
+- Worked on checkout and payment screens using Kotlin and MVVM.
+- Fixed crashes and improved app performance by 80%.
+- Used Retrofit, Room, and Hilt for API calls and database storage.
+
+### Strong (Achievement-Based, Honest Scope & Mechanism)
+- Isolated third-party payment SDKs (UPI intent, cards, wallets) behind a domain
+  `PaymentGatewayAdapter` contract and explicit `Pending/Success/Failed/Unknown`
+  state machine, enabling new gateway rollouts without modifying checkout UI.
+- Persisted active checkout `orderId` and `attemptId` locally prior to external UPI
+  app switches, preventing duplicate charges and reconciling ambiguous callbacks
+  against authoritative backend status after process death.
+- Automated `Detekt` + custom Android Lint checks on CI and gated `:domain`
+  business logic with `Turbine` + `StandardTestDispatcher` unit tests, catching
+  lifecycle and coroutine cancellation bugs before code review.
+- Diagnosed cold-startup and frame-drop regressions in product listing via Perfetto
+  and Macrobenchmark; added Baseline Profiles and deferred non-critical startup
+  initializers, measurably improving time-to-initial-display in release builds.
+```
+
+## Common mistakes & Best practices
+- **Mistake — Inflating percentages from memory:** Guessing *"reduced ANRs by 90%"* without remembering the baseline cohort or measurement window collapses under one follow-up question. **Best practice:** Quote only telemetry you directly inspected (`Play Vitals foreground ANR cluster`, `Macrobenchmark P50`) or describe the verifiable structural fix clearly.
+- **Mistake — Listing every library ever imported:** Adding 12 deprecated tools (`Volley`, `EventBus`, `SugarORM`) crowds out modern Compose/Coroutines skills. **Best practice:** Emphasize current production stack and keep legacy tools only if highlighting a successful migration away from them.
+- **Best practice — Tailor the top third to the target role:** Place your strongest architectural, stability, and leadership bullets in the top half of page 1, because human reviewers spend their initial scan there.
+- **Best practice — Cross-check every resume claim against Q66–Q70:** If a bullet says *Perfetto*, *Baseline Profiles*, or *Strangler-Fig migration*, prepare a 2-minute real walkthrough of how it worked.
+
+## Internals & performance
+Why does clean structure matter for both **ATS parsing** and **human cognitive load**?
+- **ATS PDF Tokenization:** Standard single-column PDFs store reading-order text streams (`BT...ET` blocks) sequentially. Multi-column tables, floating text boxes, and SVG icon badges often interleave horizontally across lines, causing regex/NLP skill extractors to drop `"Jetpack Compose"` or merge dates into job titles.
+- **Recruiter F-Pattern Scanning:** Eye-tracking studies show reviewers scan top-left headings, company/role durations, and the first 5–6 words of top bullets. Leading each bullet with a strong action verb and system domain (`"Isolated payment SDKs..."`, `"Diagnosed Play Vitals ANR..."`) ensures core seniority signals register immediately.
+
+## Quick revision
+- **Target Scope:** Show **system ownership, reliability, and team leverage** for Senior/Lead roles—not just UI screen delivery.
+- **Bullet Template:** `Action Verb + Architecture/Mechanism + Verifiable Outcome` (zero fabricated percentages).
+- **ATS Layout:** Single column, predictable section titles, categorized Technical Skills, verified selectable PDF text.
+- **Truth Filter:** Every library, metric, and ownership claim on your resume must survive a 10-minute whiteboard deep dive.
+
+<QuickCheck
+  question={'Which resume bullet best demonstrates Senior Android engineering ownership without fabricating metrics?'}
+  options={[
+    "Worked on checkout screens using Kotlin, MVVM, and Retrofit APIs.",
+    "Improved overall app performance by 95% across all Android devices.",
+    "Isolated payment SDKs behind a domain PaymentGatewayAdapter and persisted active orderId/attemptId locally to recover cleanly from external UPI process death.",
+    "Expert in Android Studio, XML, Jetpack Compose, Java, Git, JSON, and Material Design."
+  ]}
+  correctIndex={2}
+  explanation={'A Senior bullet names the architectural mechanism (adapter boundary + persisted recovery state), the exact production constraint (UPI process death), and the real reliability outcome without inventing unverifiable percentages.'}
+/>
+
+## References
+- [Guide to App Architecture — Android Developers](https://developer.android.com/topic/architecture)
+- [Android Vitals Overview — Google Play Console](https://developer.android.com/topic/performance/vitals)
+- [Baseline Profiles Overview — Android Developers](https://developer.android.com/topic/performance/baselineprofiles/overview)

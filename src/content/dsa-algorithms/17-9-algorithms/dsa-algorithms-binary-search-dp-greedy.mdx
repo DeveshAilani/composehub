@@ -1,0 +1,475 @@
+export const meta = {
+  slug: 'dsa-algorithms-binary-search-dp-greedy',
+  title: 'Core Algorithms: Sorting, Binary Search, Greedy, Backtracking & Dynamic Programming',
+  module: '17-9-algorithms',
+  difficulty: 'advanced',
+  estimatedMinutes: 22,
+  tags: [
+    'algorithms',
+    'sorting',
+    'binary-search',
+    'greedy',
+    'intervals',
+    'backtracking',
+    'dynamic-programming',
+    'memoization',
+    'tabulation',
+    'divide-and-conquer',
+    'Q95',
+    'Q98',
+    'Q103',
+    'Q104',
+  ],
+  prerequisites: ['dsa-arrays-strings-sliding-window-kadane'],
+  related: [
+    'dsa-graphs-bfs-dfs-toposort',
+    'dsa-12-extra-problems-senior-protocol',
+    'sequences-vs-collections',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q95', 'Q98', 'Q103', 'Q104'],
+  interviewCount: 4,
+  guideGroup: 'GROUP 17',
+  guideTopic: '17.9',
+  order: 1,
+}
+
+# Core Algorithms: Sorting, Binary Search, Greedy, Backtracking & Dynamic Programming
+
+## Concept
+Once you know basic containers, algorithmic problem-solving comes down to choosing the right decision strategy. **Binary Search** and **Divide & Conquer** cut search space in half at each step (`O(log n)` / `O(n log n)`). **Greedy** locks in the best local choice permanently without looking back (valid only when a mathematical invariant guarantees safety, like merging sorted intervals). **Dynamic Programming (DP)** and **Backtracking** explore multiple branching decisions systematically—DP **caches overlapping subproblems** in a table, whereas backtracking **explores and undoes choices** to build all valid combinations.
+
+<Callout type="memory" title="Memory Hook: Choosing the Right Strategy">
+- **Binary Search (`Q95`):** Always compute `mid = left + (right - left) / 2` (or `(left + right) ushr 1`) to avoid signed `Int` overflow!
+- **Intervals (`Q98`):** Sort by `start` (`O(n log n)`); merge when `next.start <= currentEnd` via `maxOf(currentEnd, next.end)`.
+- **DP 6-Step Formula (`Q103`):** State -> Recurrence -> Base cases -> Order -> Complexity -> Space optimization.
+- **Greedy vs DP (`Q104`):** Greedy locks in one irreversible local choice (`O(n)`/`O(n log n)`); DP evaluates overlapping subproblems when local greediness can fail (e.g., coins `[1, 3, 4]` for `6`).
+</Callout>
+
+## Why
+Senior Android interviews test algorithmic judgment—not just memorized snippets. You might need binary search over monotonic UI scroll offsets or paginated timestamps, interval merging for calendar availability or analytics session stitching, backtracking for multi-filter query expansion, or proving why a greedy cache heuristic fails where DP succeeds.
+
+## How it works
+
+### 1. Sorting
+- JVM/Android `List.sorted()` and `Array.sort()` use **TimSort** (hybrid merge sort + insertion sort) for objects—**stable**, `O(n log n)` worst-case time, `O(n)` space—and **Dual-Pivot Quicksort** for primitive `IntArray.sort()` (`O(n log n)` average, in-place).
+- Use `compareBy { ... }` / `sortedWith(compareBy(...))` instead of subtraction `{ a, b -> a - b }` to avoid integer overflow bugs.
+
+### 2. Binary Search (`Q95` & Variations)
+Binary search works whenever a predicate over a sorted index range (or monotonic numeric answer range) flips from `false` to `true` once:
+- **Exact match (`Q95`):** `while (left <= right)` updating `left = mid + 1` or `right = mid - 1`.
+- **Lower bound (first index `>= target`):** Set `right = nums.size` and `while (left < right)`; if `nums[mid] < target` set `left = mid + 1`, else `right = mid`.
+- **Rotated Sorted Array:** At least one half (`left..mid` or `mid..right`) is strictly sorted! Check which side is sorted, then test whether `target` sits inside that sorted range.
+
+### 3. Greedy Algorithms (`Q98` & `Q104`)
+A **Greedy** algorithm builds a solution step by step, always picking the locally best choice without revisiting past choices:
+- Fast and simple (`O(n)` or `O(n log n)` after sorting), **provided** the problem possesses the **greedy-choice property** and **optimal substructure**.
+- Classic proven greedy cases: **Merge Overlapping Intervals** (sort by `start`), **Activity Selection / Meeting Rooms I** (sort by `end` for max non-overlapping meetings), **Jump Game** (track farthest reachable index).
+
+### 4. Backtracking
+Backtracking builds candidate solutions incrementally and **undoes (`removeLast()`)** the last choice upon returning from recursion:
+```text
+choose(candidate) -> recurse(nextState) -> undo(candidate)
+```
+Used for permutations, subsets, N-Queens, and **Combination Sum** (sorting candidates upfront allows `if (candidate > remaining) break` pruning!).
+
+### 5. Dynamic Programming (`Q103`) & Recursion + Memoization
+**Dynamic Programming** optimizes branching recursion when two conditions hold:
+1. **Optimal Substructure:** Optimal answer can be built from optimal answers to smaller subproblems.
+2. **Overlapping Subproblems:** Naive recursion recomputes the same subproblem state repeatedly (turning `O(2^n)` into polynomial `O(n)` or `O(n * A)`).
+- **Top-Down (Memoization):** Natural recursive code backed by an array or `HashMap` cache (`IntArray(n + 1) { -1 }`); computes only reachable states, though limited by call-stack depth.
+- **Bottom-Up (Tabulation):** Iterative loop filling a DP table from base cases upward—zero recursion stack risk and easy **space compression** (e.g., collapsing a 1D `dp[n]` array into two variables `prev2`, `prev1` for Fibonacci/House Robber).
+
+### 6. Divide and Conquer
+Splits a problem into **independent (non-overlapping)** subproblems, solves each recursively, and combines results—such as Merge Sort (`O(n log n)`), Binary Search (`O(log n)`), and QuickSort. Contrast with DP: Divide & Conquer subproblems do **not** overlap, so memoization isn't needed.
+
+## Code example
+```kotlin
+// 1. Backtracking with Sorted Pruning: Combination Sum (candidates reusable)
+fun combinationSum(candidates: IntArray, target: Int): List<List<Int>> {
+    candidates.sort()
+    val results = ArrayList<List<Int>>()
+    val current = ArrayList<Int>()
+
+    fun backtrack(startIndex: Int, remaining: Int) {
+        if (remaining == 0) {
+            results.add(current.toList()) // Snapshot copy!
+            return
+        }
+        for (i in startIndex until candidates.size) {
+            val pick = candidates[i]
+            if (pick > remaining) break // Prune entire sorted tail
+            current.add(pick)
+            backtrack(i, remaining - pick) // Reuse index `i` allowed
+            current.removeAt(current.lastIndex) // Undo choice
+        }
+    }
+
+    backtrack(0, target)
+    return results
+}
+
+// 2. Binary Search on Rotated Sorted Array in O(log n)
+fun searchRotated(nums: IntArray, target: Int): Int {
+    var left = 0
+    var right = nums.lastIndex
+
+    while (left <= right) {
+        val mid = left + (right - left) / 2
+        if (nums[mid] == target) return mid
+
+        if (nums[left] <= nums[mid]) { // Left half [left..mid] is sorted
+            if (target in nums[left] until nums[mid]) {
+                right = mid - 1
+            } else {
+                left = mid + 1
+            }
+        } else { // Right half [mid..right] is sorted
+            if (target > nums[mid] && target <= nums[right]) {
+                left = mid + 1
+            } else {
+                right = mid - 1
+            }
+        }
+    }
+    return -1
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Computing `(left + right) / 2` in Binary Search:** Overflows to a negative index if `left + right > Int.MAX_VALUE`. Always write `left + (right - left) / 2` (or `(left + right) ushr 1`).
+- **Mistake — Storing a mutable list reference inside backtracking results (`results.add(current)`):** Subsequent `removeAt()` calls wipe out previously saved answers! Always snapshot via **`current.toList()`**.
+- **Mistake — Reaching for Greedy without testing a counterexample:** Always test non-uniform inputs (like coins `[1, 3, 4]` for target `6`) before assuming Greedy is optimal.
+- **Best practice — Verify `start <= end` invariants and empty inputs before running interval sweeps.**
+
+## Internals & performance
+Why does **bottom-up tabulation** often beat **top-down memoization** on Android? Top-down recursion allocates stack frames and often uses boxed `HashMap<Pair<Int, Int>, Int>` keys, creating GC pressure. Bottom-up DP replaces recursive calls with a contiguous `IntArray` loop—eliminating `StackOverflowError` risk, hitting L1 CPU cache linearly, and easily compressing `O(n)` auxiliary memory down to `O(1)` scalar variables when only the previous 1–2 rows are needed.
+
+## Interview Q&A
+
+### Q95. Binary search in a sorted array
+Binary search locates a target in a **sorted array** in **`O(log n)` time and `O(1)` extra space** by comparing the middle element `nums[mid]` against `target` and discarding half the search range every iteration. Compute `mid = left + (right - left) / 2` to prevent signed integer overflow.
+
+#### Simple Example
+```kotlin
+// Recursive binary search baseline: O(log n) time, O(log n) stack space
+fun binarySearchRecursive(nums: IntArray, target: Int, left: Int = 0, right: Int = nums.lastIndex): Int {
+    if (left > right) return -1
+    val mid = left + (right - left) / 2
+    return when {
+        nums[mid] == target -> mid
+        nums[mid] < target -> binarySearchRecursive(nums, target, mid + 1, right)
+        else -> binarySearchRecursive(nums, target, left, mid - 1)
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Optimal iterative binary search: O(log n) time, O(1) space, overflow-safe midpoint
+fun binarySearch(nums: IntArray, target: Int): Int {
+    var left = 0
+    var right = nums.lastIndex
+
+    while (left <= right) {
+        val mid = left + (right - left) / 2
+
+        when {
+            nums[mid] == target -> return mid
+            nums[mid] < target -> left = mid + 1
+            else -> right = mid - 1
+        }
+    }
+
+    return -1
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production variants:
+// 1. Lower-Bound binary search (first index where value >= target) — powers time-series lookups
+//    and binary search on monotonic answer spaces (e.g., min batch size / capacity).
+fun lowerBound(sortedTimestamps: LongArray, targetMs: Long): Int {
+    var left = 0
+    var right = sortedTimestamps.size // Half-open [left, right)
+
+    while (left < right) {
+        val mid = left + (right - left) / 2
+        if (sortedTimestamps[mid] < targetMs) {
+            left = mid + 1
+        } else {
+            right = mid
+        }
+    }
+    return left // Returns insertion point (0..size)
+}
+
+// 2. Binary Search on Answer Space: Minimum max-capacity to ship/sync packages within D days
+fun minSyncBatchCapacity(weights: IntArray, maxDays: Int): Int {
+    var left = weights.max()
+    var right = weights.sum()
+
+    fun canCompleteInDays(capacity: Int): Boolean {
+        var days = 1
+        var load = 0
+        for (w in weights) {
+            if (load + w > capacity) {
+                days++
+                load = w
+            } else {
+                load += w
+            }
+        }
+        return days <= maxDays
+    }
+
+    while (left < right) {
+        val mid = left + (right - left) / 2
+        if (canCompleteInDays(mid)) right = mid else left = mid + 1
+    }
+    return left
+}
+```
+
+---
+
+### Q98. Merge overlapping intervals
+Sort intervals by start coordinate (**`O(n log n)` time, `O(n)` output space**), then perform a single greedy scan comparing each incoming `[start, end]` against the active merged interval's `currentEnd`: if `start <= currentEnd`, extend `currentEnd = maxOf(currentEnd, end)`; otherwise emit the finished interval and open a new one.
+
+#### Simple Example
+```kotlin
+// Baseline check: do two closed intervals [aStart, aEnd] and [bStart, bEnd] overlap?
+fun intervalsOverlap(a: IntArray, b: IntArray): Boolean {
+    return a[0] <= b[1] && b[0] <= a[1]
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Optimal sort + greedy scan: O(n log n) time, O(n) output space
+fun mergeIntervals(intervals: Array<IntArray>): List<IntArray> {
+    if (intervals.isEmpty()) return emptyList()
+
+    val sorted = intervals.sortedBy { it[0] }
+    val result = mutableListOf<IntArray>()
+    var currentStart = sorted[0][0]
+    var currentEnd = sorted[0][1]
+
+    for (i in 1 until sorted.size) {
+        val start = sorted[i][0]
+        val end = sorted[i][1]
+
+        if (start <= currentEnd) {
+            currentEnd = maxOf(currentEnd, end)
+        } else {
+            result.add(intArrayOf(currentStart, currentEnd))
+            currentStart = start
+            currentEnd = end
+        }
+    }
+
+    result.add(intArrayOf(currentStart, currentEnd))
+    return result
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production variants:
+// 1. Validate inverted intervals (`start > end`) and merge using tie-breaker sorting.
+// 2. Insert a single new interval into an ALREADY sorted non-overlapping list in O(n) without re-sorting!
+fun insertInterval(sortedDisjoint: Array<IntArray>, newInterval: IntArray): List<IntArray> {
+    require(newInterval[0] <= newInterval[1]) { "Invalid interval: start > end" }
+    val result = ArrayList<IntArray>(sortedDisjoint.size + 1)
+    var i = 0
+    val n = sortedDisjoint.size
+
+    // Phase 1: Add all intervals strictly ending before newInterval starts
+    while (i < n && sortedDisjoint[i][1] < newInterval[0]) {
+        result.add(sortedDisjoint[i])
+        i++
+    }
+
+    // Phase 2: Merge all overlapping intervals with newInterval
+    var mergedStart = newInterval[0]
+    var mergedEnd = newInterval[1]
+    while (i < n && sortedDisjoint[i][0] <= mergedEnd) {
+        mergedStart = minOf(mergedStart, sortedDisjoint[i][0])
+        mergedEnd = maxOf(mergedEnd, sortedDisjoint[i][1])
+        i++
+    }
+    result.add(intArrayOf(mergedStart, mergedEnd))
+
+    // Phase 3: Append remaining intervals strictly after mergedEnd
+    while (i < n) {
+        result.add(sortedDisjoint[i])
+        i++
+    }
+    return result
+}
+```
+
+---
+
+### Q103. What is dynamic programming?
+**Dynamic Programming (DP)** solves optimization or counting problems by breaking them into **overlapping subproblems** with **optimal substructure**, caching subproblem answers via **top-down memoization** or **bottom-up tabulation** so each state is computed once. In an interview, structure every DP explanation in 6 steps:
+1. Define the **state** (`dp[i]` meaning).
+2. Write the **recurrence relation** transitioning between states.
+3. Establish **base cases**.
+4. Choose **computation order** (top-down vs bottom-up).
+5. Analyze **time and space complexity**.
+6. Compress **space** if transitions only touch recent rows/variables.
+
+#### Simple Example
+```kotlin
+// Classic Fibonacci: Naive O(2^n) recursion vs O(n) top-down memoization
+fun fibMemoized(n: Int, memo: LongArray = LongArray(n + 1) { -1L }): Long {
+    if (n <= 1) return n.toLong()
+    if (memo[n] != -1L) return memo[n]
+    memo[n] = fibMemoized(n - 1, memo) + fibMemoized(n - 2, memo)
+    return memo[n]
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Bottom-up tabulation + O(1) space optimization (Climbing Stairs / Fibonacci)
+fun climbStairs(steps: Int): Long {
+    if (steps <= 2) return steps.toLong().coerceAtLeast(1L)
+    var prev2 = 1L // ways(1)
+    var prev1 = 2L // ways(2)
+
+    for (i in 3..steps) {
+        val current = prev1 + prev2
+        prev2 = prev1
+        prev1 = current
+    }
+    return prev1
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production 1D DP: Coin Change (Minimum Coins) — O(n * amount) time, O(amount) space
+// Demonstrates why DP beats greedy when denominations aren't canonical (e.g., [1, 3, 4] for 6).
+fun minCoinsChange(coins: IntArray, amount: Int): Int {
+    if (amount == 0) return 0
+    val inf = amount + 1 // Sentinel strictly larger than max possible coin count (amount * 1-cent)
+    val dp = IntArray(amount + 1) { inf }
+    dp[0] = 0
+
+    for (target in 1..amount) {
+        for (coin in coins) {
+            if (coin in 1..target && dp[target - coin] + 1 < dp[target]) {
+                dp[target] = dp[target - coin] + 1
+            }
+        }
+    }
+
+    return if (dp[amount] > amount) -1 else dp[amount]
+}
+```
+
+---
+
+### Q104. What is the difference between greedy and dynamic programming?
+A **Greedy algorithm** makes a **single, irreversible locally optimal choice** at each step based on a sorted order or local criterion (typically `O(n)` or `O(n log n)`), whereas **Dynamic Programming** evaluates **all relevant subproblem transitions** and caches their optimal results before selecting the global best. Greedy only produces correct answers when the problem satisfies the **greedy-choice property**; otherwise local greediness traps you in a suboptimal global answer—so always justify *why* Greedy is safe rather than guessing it because it looks shorter.
+
+#### Simple Example
+```kotlin
+// Concrete proof where Greedy FAILS and DP SUCCEEDS:
+// Coins = [1, 3, 4], Target = 6.
+// Greedy picks 4 -> 1 -> 1 (3 coins). DP picks 3 + 3 (2 coins).
+fun coinChangeGreedyWrong(coinsDescending: IntArray, amount: Int): Int {
+    var rem = amount
+    var count = 0
+    for (coin in coinsDescending) { // Assumes descending e.g. [4, 3, 1]
+        count += rem / coin
+        rem %= coin
+    }
+    return if (rem == 0) count else -1 // Returns 3 on [4,3,1], amount=6 (Suboptimal!)
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Where Greedy IS mathematically optimal: Activity Selection / Maximum Non-Overlapping Meetings
+// Proof: Sorting by earliest END time always leaves maximum room for future intervals.
+fun maxNonOverlappingIntervals(intervals: Array<IntArray>): Int {
+    if (intervals.isEmpty()) return 0
+    val sortedByEnd = intervals.sortedBy { it[1] }
+    var count = 1
+    var lastEnd = sortedByEnd[0][1]
+
+    for (i in 1 until sortedByEnd.size) {
+        if (sortedByEnd[i][0] >= lastEnd) {
+            count++
+            lastEnd = sortedByEnd[i][1]
+        }
+    }
+    return count // O(n log n) time, O(n) sort copy — no DP table needed
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production comparison: Weighted Interval Scheduling!
+// Adding weights/values to meetings BREAKS the earliest-end greedy choice;
+// you MUST combine Binary Search + 1D DP (O(n log n)) to find max total value.
+data class WeightedJob(val start: Int, val end: Int, val profit: Int)
+
+fun maxJobSchedulingProfit(jobs: List<WeightedJob>): Int {
+    if (jobs.isEmpty()) return 0
+    val sorted = jobs.sortedBy { it.end }
+    val n = sorted.size
+    val dp = IntArray(n + 1)
+
+    for (i in 1..n) {
+        val job = sorted[i - 1]
+        // Binary search latest prior job finishing <= job.start
+        var lo = 0
+        var hi = i - 1
+        var compatibleIndex = 0
+        while (lo < hi) {
+            val mid = lo + (hi - lo) / 2
+            if (sorted[mid].end <= job.start) {
+                compatibleIndex = mid + 1
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        // Recurrence: max(skip current job, take current job + best compatible prefix)
+        dp[i] = maxOf(dp[i - 1], job.profit + dp[compatibleIndex])
+    }
+    return dp[n]
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"Binary search (`Q95`) cuts sorted or monotonic search spaces in `O(log n)` using overflow-safe `left + (right - left) / 2`. Merge Intervals (`Q98`) sorts by start time in `O(n log n)` and greedily extends `currentEnd` whenever `nextStart <= currentEnd`. Dynamic Programming (`Q103`) caches overlapping subproblems via memoization or bottom-up tabulation using a 6-step state/recurrence/base-case framework—and unlike Greedy (`Q104`), which permanently commits to one local optimum, DP evaluates subproblem trade-offs whenever greedy-choice fails, like non-canonical Coin Change or Weighted Job Scheduling."
+</Callout>
+
+## Quick revision
+- **Binary Search (`Q95`):** `left + (right - left) / 2` avoids signed overflow; also covers `lowerBound` and rotated arrays.
+- **Merge Intervals (`Q98`):** Sort by `start` (`O(n log n)`), merge if `start <= currentEnd`.
+- **Dynamic Programming (`Q103`):** State -> Recurrence -> Base Case -> Order -> Complexity -> Space optimization.
+- **Greedy vs DP (`Q104`):** Greedy commits locally (`O(n)`/`O(n log n)`); DP checks overlapping subproblems when weights or non-canonical choices break greedy proofs.
+- **Backtracking:** `choose -> recurse -> undo`, cloning via `.toList()` before saving results.
+
+<QuickCheck
+  question={'Why does a Greedy coin-picking algorithm fail to return the minimum coins for target = 6 given denominations [1, 3, 4], whereas Dynamic Programming succeeds?'}
+  options={[
+    'Because Greedy always runs in O(n^2) time',
+    'Because Greedy permanently picks the largest coin 4 first (forcing 4 + 1 + 1 = 3 coins), missing the globally optimal 3 + 3 = 2 coins that DP discovers by evaluating subproblems',
+    'Because DP automatically sorts denominations descending',
+    'Because Binary Search cannot find coin 3 in an unsorted array'
+  ]}
+  correctIndex={1}
+  explanation={'Denominations [1, 3, 4] lack the greedy-choice property for target 6. Greedy commits to 4 + 1 + 1 (3 coins), while DP evaluates dp[6 - 4] + 1 vs dp[6 - 3] + 1 and finds 2 coins.'}
+/>
+
+## References
+- [Collections Ordering & Binary Search — Kotlin Docs](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/binary-search.html)
+- [Arrays & Sorting — Kotlin Docs](https://kotlinlang.org/docs/collection-ordering.html)

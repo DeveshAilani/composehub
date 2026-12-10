@@ -1,0 +1,186 @@
+export const meta = {
+  slug: 'dsa-heap-priorityqueue-trie',
+  title: 'Heaps, PriorityQueue & Tries: Top-K Ranking and Prefix Autocomplete',
+  module: '17-7-heap-trie',
+  difficulty: 'intermediate',
+  estimatedMinutes: 16,
+  tags: [
+    'heap',
+    'min-heap',
+    'max-heap',
+    'priority-queue',
+    'trie',
+    'prefix-search',
+    'autocomplete',
+    'top-k',
+  ],
+  prerequisites: ['dsa-trees-bst-traversals-depth'],
+  related: [
+    'dsa-graphs-bfs-dfs-toposort',
+    'dsa-algorithms-binary-search-dp-greedy',
+    'dsa-12-extra-problems-senior-protocol',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 17',
+  guideTopic: '17.7',
+  order: 1,
+}
+
+# Heaps, PriorityQueue & Tries: Top-K Ranking and Prefix Autocomplete
+
+## Concept
+When you don't need an entire collection sorted—just instant access to the **next highest-priority item** or **every word matching a typed prefix**—sorting `O(n log n)` on every update is wasteful. A **Heap (`PriorityQueue`)** acts like an emergency room triage desk keeping only the top urgency item at the front in `O(log n)` per arrival, while a **Trie (Prefix Tree)** acts like a cascading phonebook directory where typing `"and"` jumps straight into the `'a' -> 'n' -> 'd'` branch regardless of how many million total words exist.
+
+<Callout type="memory" title="Memory Hook: Heap vs Sorting & Trie Prefix Lookup">
+- **Top-K rule of thumb:** Keep a **size-`k` Min-Heap** to find the **Kth Largest** element (`O(n log k)` time, `O(k)` space)—the smallest of the top `k` sits at the root ready to evict!
+- **`PriorityQueue` complexity:** `peek()` is `O(1)`, `offer()`/`poll()` are `O(log n)`, while `contains(x)` and `remove(x)` are **`O(n)`** linear scans.
+- **Comparator overflow trap:** Never write `PriorityQueue<Int> { a, b -> a - b }`; use `compareValues(a, b)` or `compareByDescending { ... }`.
+- **Trie complexity:** Lookup and insertion depend strictly on **prefix length `L`** (`O(L)`), completely independent of dictionary size `N`.
+</Callout>
+
+## Why
+In Android production engineering, Priority Queues drive Dijkstra routing, `Meeting Rooms II` interval scheduling, K-way feed merging across paginated network sources, and task prioritization queues. Tries power offline search-as-you-type autocomplete, spellcheckers, and IP/route prefix matchers without running `O(N)` regex or `startsWith()` scans over thousands of strings on every keystroke inside `StateFlow` search pipelines.
+
+## How it works
+
+### 1. Min Heap & Max Heap Internals
+A **Binary Heap** is a **complete binary tree** stored compactly inside a flat array (zero left/right child pointers needed):
+- For index `i`:
+  - `parent = (i - 1) ushr 1`
+  - `leftChild = 2 * i + 1`
+  - `rightChild = 2 * i + 2`
+- **Min Heap invariant:** Every parent is `<=` both children (minimum sits at index `0`).
+- **Max Heap invariant:** Every parent is `>=` both children (maximum sits at index `0`).
+- **Operations:**
+  - `peek()` reads index `0` in **`O(1)`**.
+  - `insert` (`offer`) appends at the end and **sifts up** (`O(log n)`).
+  - `extract` (`poll`) swaps index `0` with the last slot, shrinks size, and **sifts down** (`O(log n)`).
+  - **Bottom-up Heapify (`Floyd's algorithm`):** Passing an existing collection into `PriorityQueue(collection)` builds the heap in **`O(n)`** linear time rather than `O(n log n)`.
+
+### 2. `java.util.PriorityQueue` in Kotlin
+Kotlin relies on `java.util.PriorityQueue<T>` on JVM/Android (or a small hand-rolled binary heap in Kotlin Multiplatform common code):
+- **Min Heap:** `PriorityQueue<Int>()` (natural `Comparable` order, default initial capacity `11`).
+- **Max Heap:** `PriorityQueue<Int>(compareByDescending { it })` or `PriorityQueue<Int>(reverseOrder())`.
+- **Custom objects:** Always pass `compareBy<Task>({ it.priority }, { it.createdAt })`. Ensure your comparator obeys **strict weak ordering** (anti-symmetric and transitive) and **never** subtracts arbitrary integers (`a - b` overflows when `a = Int.MIN_VALUE` and `b = 1`!).
+- **Thread safety:** `PriorityQueue` is **not** thread-safe (use `PriorityBlockingQueue` or guard with a lock). Also, iterating a `PriorityQueue` with `for (x in pq)` does **not** yield elements in sorted order—you must `poll()` sequentially.
+
+### 3. Trie (Prefix Tree)
+A **Trie** stores strings character by character along tree edges, sharing common prefixes across words:
+- Each `TrieNode` holds:
+  - Child links: either a fixed `Array<TrieNode?>(26)` (`O(1)` child indexing, fast CPU access, though `26` nullable slots per node uses more RAM if sparse) OR a `HashMap<Char, TrieNode>` (compact for sparse Unicode/emoji alphabets).
+  - `isEndOfWord: Boolean` (plus optional metadata like search frequency/popularity score).
+- Memory optimization in production: **Radix Tree / Patricia Trie** compresses single-child chains (`"c"->"a"->"r"->"d"` into `"card"`) to slash node allocations.
+
+### 4. Prefix Search & Autocomplete Pipeline
+To power offline search-as-you-type on Android:
+1. Walk down the Trie matching characters of the user's `prefix` in `O(L)` time (`L = prefix.length`). If any character is missing, return `emptyList()` immediately.
+2. From the `prefix` terminal node, run a bounded DFS (or maintain top-K cached suggestions on each node!) to return the top `limit` completions.
+3. Combine with Flow `debounce(200)` and `distinctUntilChanged()` so UI never thrashes on rapid typing.
+
+## Code example
+```kotlin
+import java.util.PriorityQueue
+
+// 1. Top-K Frequent Items in O(n log k) using a size-k Min-Heap
+fun topKFrequent(nums: IntArray, k: Int): IntArray {
+    if (k <= 0 || nums.isEmpty()) return intArrayOf()
+    val freq = HashMap<Int, Int>()
+    for (n in nums) freq[n] = (freq[n] ?: 0) + 1
+
+    // Min-Heap ordered by frequency: smallest frequency sits at top for O(1) eviction check
+    val minHeap = PriorityQueue<Map.Entry<Int, Int>>(compareBy { it.value })
+    for (entry in freq.entries) {
+        minHeap.offer(entry)
+        if (minHeap.size > k) {
+            minHeap.poll()
+        }
+    }
+
+    return IntArray(minHeap.size) { minHeap.poll().key }
+}
+
+// 2. Trie supporting insert, exact search, and bounded prefix autocomplete suggestions
+class AutocompleteTrie {
+    private class Node {
+        val children = HashMap<Char, Node>()
+        var isWord = false
+    }
+
+    private val root = Node()
+
+    fun insert(word: String) {
+        var curr = root
+        for (ch in word) {
+            curr = curr.children.getOrPut(ch) { Node() }
+        }
+        curr.isWord = true
+    }
+
+    fun search(word: String): Boolean = findNode(word)?.isWord == true
+
+    fun startsWith(prefix: String): Boolean = findNode(prefix) != null
+
+    fun suggest(prefix: String, limit: Int = 5): List<String> {
+        val start = findNode(prefix) ?: return emptyList()
+        val results = ArrayList<String>(limit)
+        val buffer = StringBuilder(prefix)
+
+        fun dfs(node: Node) {
+            if (results.size >= limit) return
+            if (node.isWord) results.add(buffer.toString())
+
+            for ((ch, child) in node.children) {
+                if (results.size >= limit) break
+                buffer.append(ch)
+                dfs(child)
+                buffer.deleteCharAt(buffer.length - 1) // Backtrack
+            }
+        }
+
+        dfs(start)
+        return results
+    }
+
+    private fun findNode(str: String): Node? {
+        var curr = root
+        for (ch in str) {
+            curr = curr.children[ch] ?: return null
+        }
+        return curr
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Using a Max-Heap of size `n` instead of a Min-Heap of size `k` for Kth Largest:** Storing all `n` items takes `O(n log n)` time and `O(n)` heap memory; capping a Min-Heap at `k` cuts work to `O(n log k)` and space to `O(k)`.
+- **Mistake — Writing `{ a, b -> a - b }` inside `PriorityQueue`:** Integer subtraction overflows on extreme bounds (e.g., `Int.MIN_VALUE - 5` becomes positive!), corrupting heap ordering silently. Always use `compareValues(a, b)` or `compareBy { ... }`.
+- **Mistake — Calling `priorityQueue.remove(item)` inside Dijkstra or lazy caching:** `PriorityQueue.remove(Object)` performs an `O(n)` linear scan. Use **lazy deletion** (push updated distance pair, skip stale entries when popped) to preserve `O(log n)` speed.
+- **Best practice — Bound Trie autocomplete DFS with a `limit` (and pre-sort or cache top suggestions per node):** Prevents typing `"a"` from walking 50,000 sub-nodes on the main thread.
+
+## Internals & performance
+Why is `PriorityQueue` backed by a flat `Object[]` array faster than a pointer-linked binary tree? Because computing `2*i + 1` and `(i - 1) ushr 1` keeps parent and child slots tightly packed near the front of one array, giving excellent CPU cache locality during sift-up and sift-down without allocating `Left`/`Right`/`Parent` node objects. Meanwhile, for small ASCII-only Tries on Android (`'a'..'z'`), weigh `Array<TrieNode?>(26)` (`~120 bytes` per node even when 1 child exists!) against `HashMap<Char, TrieNode>` or sorted small `CharArray`/`TrieNode[]` pairs when keeping heap footprint tight.
+
+## Quick revision
+- **Binary heap array formulas:** `parent = (i - 1) ushr 1`, `left = 2i + 1`, `right = 2i + 2`.
+- **`PriorityQueue` speeds:** `peek()` `O(1)`, `offer()`/`poll()` `O(log n)`, `remove(obj)`/`contains(obj)` `O(n)`, bulk heapify `O(n)`.
+- **Kth Largest (`Top-K`):** Maintain a **Min-Heap** of size `k` (`O(n log k)`); poll whenever `size > k`.
+- **Comparator safety:** Always use `compareBy` / `compareValues` / `reverseOrder()`, never `a - b`.
+- **Trie lookup:** `O(L)` time by prefix length `L`, independent of total words `N` stored in the dictionary.
+
+<QuickCheck
+  question={'To find the 5th largest integer in a stream of 1,000,000 scores using minimal memory, which heap configuration should you maintain?'}
+  options={[
+    'A Max-Heap containing all 1,000,000 elements',
+    'A Min-Heap capped at size 5, polling whenever size exceeds 5',
+    'A Max-Heap capped at size 5, polling whenever size exceeds 5',
+    'A PriorityQueue sorted by { a, b -> a - b } with unlimited size'
+  ]}
+  correctIndex={1}
+  explanation={'A Min-Heap capped at size 5 keeps only the 5 largest values seen so far; its root is the smallest of those 5—which is the 5th largest overall—using just O(5) = O(1) extra space and O(n log 5) time.'}
+/>
+
+## References
+- [java.util.PriorityQueue — Android Developers API Reference](https://developer.android.com/reference/java/util/PriorityQueue)
+- [Comparisons and Ordering (`compareBy`) — Kotlin Docs](https://kotlinlang.org/docs/collection-ordering.html)

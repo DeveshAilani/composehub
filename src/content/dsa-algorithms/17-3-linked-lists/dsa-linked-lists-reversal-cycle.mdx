@@ -1,0 +1,282 @@
+export const meta = {
+  slug: 'dsa-linked-lists-reversal-cycle',
+  title: 'Linked Lists: Singly, Doubly, Circular, Fast-Slow Pointers & Reversal',
+  module: '17-3-linked-lists',
+  difficulty: 'intermediate',
+  estimatedMinutes: 16,
+  tags: [
+    'linked-list',
+    'singly-linked-list',
+    'doubly-linked-list',
+    'circular-linked-list',
+    'fast-slow-pointers',
+    'floyd-cycle',
+    'reversal',
+    'Q99',
+    'Q100',
+  ],
+  prerequisites: ['dsa-complexity-arraylist-linkedlist'],
+  related: [
+    'mc-payment-manager-and-lru-cache',
+    'dsa-stack-queue-deque-monotonic',
+    'dsa-12-extra-problems-senior-protocol',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q99', 'Q100'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 17',
+  guideTopic: '17.3',
+  order: 1,
+}
+
+# Linked Lists: Singly, Doubly, Circular, Fast-Slow Pointers & Reversal
+
+## Concept
+A **linked list** stores elements as independent nodes connected by object references rather than in one contiguous memory block—like train cars linked by hitches instead of numbered seats in one bus. While Android apps rarely use `java.util.LinkedList` directly, linked-list pointer mechanics power `O(1)` LRU caches, navigation backstacks, and classic interview challenges centered on **in-place reversal** and **Floyd's fast-slow pointers**.
+
+<Callout type="memory" title="Memory Hook: Sentinels, 3-Pointer Reversal & Tortoise-Hare">
+- **Save `next` before rewiring:** In reversal (`curr.next = prev`), always cache `val next = curr.next` first so you never lose the remainder of the list.
+- **Dummy sentinel node eliminates head bugs:** Attach `val dummy = ListNode(0, head)` whenever the head itself might change (merges, removals, partial reversals).
+- **Fast/Slow pointers solve 3 problems in `O(1)` space:** Cycle detection (`slow === fast`), middle node (`fast` moves `2x`), and `k`-th from end (fixed `k` lead).
+- **Android production default:** Prefer `ArrayDeque` or `ArrayList` over `java.util.LinkedList`; build a custom sentinel DLL only for `O(1)` node eviction in caches.
+</Callout>
+
+## Why
+Linked-list questions reveal whether an engineer can mutate nullable object graphs carefully without losing references or triggering `NullPointerException`s. In production Android systems, `HashMap` + doubly linked list forms the backbone of **`android.util.LruCache`** (`LinkedHashMap`), Android's `MessageQueue` uses a singly linked list of `Message` nodes ordered by timestamp (`Message.next`) to avoid array shifts on timed `postDelayed` inserts, and `Okio` `Segment` buffers form a circular doubly linked list for zero-copy streaming!
+
+## How it works
+
+### 1. Singly, Doubly, and Circular Linked Lists
+- **Singly Linked List:** Each node holds `value` and `next: ListNode?`. Traverses forward only; deleting a node requires knowing its `prev` predecessor (unless using the copy-next-value trick on non-tail nodes).
+- **Doubly Linked List:** Each node holds `prev` and `next`. Given a direct `Node` reference, unlinking takes **`O(1)`** with no traversal—ideal when paired with a `HashMap` in an LRU cache. Using **dummy `head` and `tail` sentinels** removes `null` edge cases when unlinking the first or last element.
+- **Circular Linked List:** The tail's `next` points back to `head` (or a doubly linked ring like Okio's `SegmentPool`). Always track a stop sentinel or counter during traversal to avoid infinite loops.
+
+### 2. Why Android Prefers `ArrayDeque` and `ArrayList` Over `java.util.LinkedList`
+Unlike `MessageQueue` or `SegmentPool` (which reuse pooled node objects), `java.util.LinkedList` allocates a brand-new `Node` object on every `add()` and hides its internal `Node` class behind `List<E>`, stripping away the `O(1)` handle-based unlink benefit. `kotlin.collections.ArrayDeque` and `ArrayList` store references contiguously with **zero per-element node allocations**, better ART cache locality, and lower GC overhead.
+
+### 3. Fast and Slow Pointers (Tortoise & Hare)
+Moving `slow` by `1` step and `fast` by `2` steps unlocks several `O(n)` time, `O(1)` space algorithms:
+- **Find Middle of Linked List:** When `fast?.next == null`, `slow` rests on the middle node (for even lengths, loop condition `fast != null && fast.next != null` lands on the second middle; `fast?.next?.next != null` lands on the first middle).
+- **Detect a Cycle (`Q100`):** If there is a cycle of length `C`, inside the cycle `fast` closes the gap to `slow` by `1` node per iteration, guaranteeing collision in `<= C` steps. Always compare nodes using referential equality **`slow === fast`** (or node identity) rather than `.value`.
+- **Find Cycle Entry Node:** Once `slow === fast`, reset `slow = head` and advance both `slow` and `fast` by **1 step**; their meeting point is mathematically guaranteed to be the cycle start (`dist(head -> entry) == remainder around cycle`).
+
+### 4. Reversal Problems
+- **Iterative Reversal (`Q99`):** Keep `prev = null`, `curr = head`. Each step saves `next = curr.next`, points `curr.next = prev`, and advances `prev = curr`, `curr = next`. Runs in `O(n)` time, `O(1)` space.
+- **Recursive Reversal:** Reverses `head.next` first, then executes `head.next?.next = head; head.next = null`. Concise, yet uses **`O(n)` call stack space**—risking `StackOverflowError` on long chains (`> 10,000` nodes).
+- **Partial / K-Group Reversal (`reverseBetween`):** Use a dummy sentinel node to locate `beforeLeft`, perform `right - left` head-insertion swaps, and stitch tails back cleanly.
+
+## Code example
+```kotlin
+class ListNode(
+    var value: Int,
+    var next: ListNode? = null,
+)
+
+// Finding middle node + checking palindrome in O(n) time and O(1) space
+fun isPalindromeList(head: ListNode?): Boolean {
+    if (head?.next == null) return true
+
+    // 1. Find end of first half using slow/fast pointers
+    var slow = head
+    var fast = head
+    while (fast?.next != null && fast.next?.next != null) {
+        slow = slow?.next
+        fast = fast.next?.next
+    }
+
+    // 2. Reverse second half in place
+    var secondHalf = reverseSinglyList(slow?.next)
+    var firstHalf = head
+    var secondCursor = secondHalf
+
+    var matches = true
+    while (secondCursor != null) {
+        if (firstHalf?.value != secondCursor.value) {
+            matches = false
+            break
+        }
+        firstHalf = firstHalf.next
+        secondCursor = secondCursor.next
+    }
+
+    // 3. Restore original list structure (production hygiene)
+    slow?.next = reverseSinglyList(secondHalf)
+    return matches
+}
+
+private fun reverseSinglyList(start: ListNode?): ListNode? {
+    var prev: ListNode? = null
+    var curr = start
+    while (curr != null) {
+        val next = curr.next
+        curr.next = prev
+        prev = curr
+        curr = next
+    }
+    return prev
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Overwriting `curr.next` before saving `next`:** Calling `curr.next = prev` first permanently disconnects the remaining list.
+- **Mistake — Using `==` instead of `===` when checking cycle collision:** If `ListNode` is converted to a `data class`, `slow == fast` performs structural value comparison (and crashes with `StackOverflowError` if there's a cycle!). Always check **`slow === fast`** for node identity.
+- **Mistake — Forgetting `slow?.next = null` when splitting a list:** Causes cycles or duplicate tail scans during merge sort on linked lists.
+- **Best practice — Use a `dummy` sentinel head (`ListNode(0, head)`):** Eliminates separate `if (head == null)` and `if (left == 1)` branches.
+
+## Internals & performance
+Why does Android's `Looper` / `MessageQueue` use a custom singly linked list instead of `ArrayList`? `MessageQueue` frequently inserts delayed messages into the middle of the queue sorted by `when` (`uptimeMillis`), and removes messages from the head at high frequency. With `Message` objects drawn from a synchronized object pool (`Message.obtain()`), zero new `Node` wrappers are allocated on enqueue—giving `O(1)` head pops without `ArrayList` element shifting or GC pressure.
+
+## Interview Q&A
+
+### Q99. Reverse a linked list
+Reverse a singly linked list iteratively in **`O(n)` time and `O(1)` extra space** using three pointers (`previous`, `current`, `next`): before pointing `current.next` back to `previous`, store `val next = current.next`, then slide `previous` and `current` one step forward until `current == null`. Once finished, `previous` is the new head.
+
+#### Simple Example
+```kotlin
+// Baseline iterative 3-pointer reversal: O(n) time, O(1) space
+fun reverseList(head: ListNode?): ListNode? {
+    var previous: ListNode? = null
+    var current = head
+
+    while (current != null) {
+        val next = current.next
+        current.next = previous
+        previous = current
+        current = next
+    }
+
+    return previous
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Recursive reversal: O(n) time, O(n) call-stack space (note stack overflow risk on huge lists)
+fun reverseListRecursive(head: ListNode?): ListNode? {
+    if (head?.next == null) return head
+
+    val newHead = reverseListRecursive(head.next)
+    head.next?.next = head
+    head.next = null // Break original forward link to avoid creating a 2-node cycle
+    return newHead
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production variant: reverse only nodes in 1-based range [left..right] in a single pass
+// using a dummy sentinel node so reversing from index 1 requires no special-case branches.
+fun reverseBetween(head: ListNode?, left: Int, right: Int): ListNode? {
+    if (head == null || left >= right) return head
+
+    val dummy = ListNode(0, head)
+    var pre: ListNode? = dummy
+    for (step in 1 until left) {
+        pre = pre?.next ?: return head
+    }
+
+    val start = pre?.next ?: return head
+    var then = start.next
+
+    // Repeatedly move `then` directly after `pre`
+    for (step in 0 until (right - left)) {
+        val nextThen = then?.next
+        start.next = nextThen
+        then?.next = pre.next
+        pre.next = then
+        then = nextThen
+    }
+
+    return dummy.next
+}
+```
+
+---
+
+### Q100. Detect a cycle in a linked list
+Use **Floyd's Cycle Detection Algorithm (Fast and Slow Pointers)** for **`O(n)` time and `O(1)` extra space**: initialize `slow = head` and `fast = head`, advancing `slow` by `1` node and `fast` by `2` nodes per loop. If `fast` reaches `null`, there is no cycle; if `slow === fast`, a cycle exists. Avoid `HashSet<ListNode>` in production unless you specifically need `O(n)` auxiliary memory.
+
+#### Simple Example
+```kotlin
+// HashSet baseline: O(n) time, O(n) space — wraps visited node references
+fun hasCycleWithSet(head: ListNode?): Boolean {
+    val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ListNode, Boolean>())
+    var current = head
+    while (current != null) {
+        if (!visited.add(current)) return true
+        current = current.next
+    }
+    return false
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Optimal Floyd's Tortoise & Hare: O(n) time, O(1) space
+fun hasCycle(head: ListNode?): Boolean {
+    var slow = head
+    var fast = head
+
+    while (fast?.next != null) {
+        slow = slow?.next
+        fast = fast.next?.next
+
+        if (slow === fast) return true // Referential identity, not structural ==
+    }
+
+    return false
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production extension: detect cycle AND return the exact entry node where the loop starts
+// (plus safely break the cycle if corrupting a navigation/message chain).
+fun detectCycleEntry(head: ListNode?): ListNode? {
+    var slow = head
+    var fast = head
+
+    while (fast?.next != null) {
+        slow = slow?.next
+        fast = fast.next?.next
+        if (slow === fast) {
+            // Distance from head to cycle entry == distance from meeting point to cycle entry (mod C)
+            var finder = head
+            while (finder !== slow) {
+                finder = finder?.next
+                slow = slow?.next
+            }
+            return finder
+        }
+    }
+    return null
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"To reverse a linked list in `O(n)` time and `O(1)` space, I maintain `previous`, `current`, and a temporary `next` pointer before flipping `current.next = previous`, returning `previous` at the end—or using a dummy sentinel for partial reversals. To detect a cycle in `O(1)` space, I use Floyd's slow and fast pointers advancing by 1 and 2 steps and compare node identity with `===`; once they meet, resetting one pointer to `head` and stepping both by 1 finds the exact cycle entry."
+</Callout>
+
+## Quick revision
+- **Reversal invariant (`Q99`):** Always store `val next = current.next` before `current.next = previous`.
+- **Cycle detection (`Q100`):** `while (fast?.next != null)` + `slow === fast` guarantees `O(1)` space without `StackOverflowError` from `data class` `equals`.
+- **Cycle entry math:** Reset one pointer to `head` after collision and move both by 1 step to meet at the loop start.
+- **Dummy sentinels:** Prevent null-head edge cases when splicing or reversing sublists.
+- **Android collections:** Stick to `ArrayList` / `ArrayDeque`; reserve custom DLLs for `HashMap` + `Node` structures like LRU caches.
+
+<QuickCheck
+  question={'Why should you compare slow === fast instead of slow == fast when detecting a cycle on ListNode objects in Kotlin?'}
+  options={[
+    'Because === is faster than == only on Int primitives',
+    'Because if ListNode overrides equals() structurally (e.g., data class), == traverses next pointers infinitely and triggers StackOverflowError on a cyclic list',
+    'Because == always returns false for nullable types',
+    'Because === checks whether the two nodes have identical Int values'
+  ]}
+  correctIndex={1}
+  explanation={'Cycle detection tests whether two pointers reference the exact same node object in memory (===). Structural equality (==) on a cyclic data class recurses along next pointers until the stack overflows.'}
+/>
+
+## References
+- [LinkedList — Android Developers API Reference](https://developer.android.com/reference/java/util/LinkedList)
+- [MessageQueue — Android Open Source Project / Developers](https://developer.android.com/reference/android/os/MessageQueue)
+- [Equality (`==` vs `===`) — Kotlin Docs](https://kotlinlang.org/docs/equality.html)

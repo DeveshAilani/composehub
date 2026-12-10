@@ -1,0 +1,330 @@
+export const meta = {
+  slug: 'career-interview-rounds-project-deep-dive',
+  title: 'Android Interview Rounds & Project Architecture Deep Dive (Q66)',
+  module: '18-3-interview-preparation',
+  difficulty: 'intermediate',
+  estimatedMinutes: 18,
+  tags: ['interview-rounds', 'project-deep-dive', 'architecture', 'ecommerce', 'checkout', 'Q66'],
+  prerequisites: ['career-resume-portfolio-rounds', 'mvvm-viewmodel', 'clean-architecture-layers-usecases'],
+  related: [
+    'sd-scalable-checkout-and-mobile-systems',
+    'mc-approach-structure',
+    'career-debugging-refactoring-code-review',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q66'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 18',
+  guideTopic: '18.3',
+  order: 1,
+}
+
+# Android Interview Rounds & Project Architecture Deep Dive (Q66)
+
+## Concept
+Senior and Lead Android interview loops evaluate multiple distinct competencies across **HR screening, technical screens, Kotlin/Android internals, Architecture, Machine Coding, System Design, DSA, Project Deep Dive (`Q66`), Managerial, and Leadership rounds**. Each round tests a different lens: depth under ambiguity, production battle-testing, clean coding speed, and honest architectural ownership.
+
+Think of the full interview loop like inspecting a production vehicle from every angle: **DSA** checks raw mechanical reasoning, **Machine Coding** tests whether you can assemble clean parts under a timer, **System Design** inspects blueprint trade-offs, and **Project Deep Dive (`Q66`)** puts your actual daily vehicle on a lift to verify you understand how every subsystem really works under load.
+
+<Callout type="memory" title="Memory Hook: Interview Loop & Q66 Architecture Story">
+- **Calibrate Per Round:** Never give a 10-minute system lecture in a 30-minute fast screen, and never give a textbook one-liner in a Senior Architecture deep dive.
+- **Q66 Ownership Rule:** Only claim architecture components you genuinely built or owned; draw a clean box-and-arrow flow and trace **one concrete user journey end to end**.
+- **Consumer App Priorities:** Separation of UI & business logic, predictable UDF state, reusable components, reliable network integration, and **safe payment handling** (lifecycle, external SDKs, recovery, idempotency).
+- **Adaptability Signal:** Show that architectural choices depend on **existing codebase constraints, business risk, and change blast radius**—not dogma.
+</Callout>
+
+## Why
+Experienced Android engineers frequently fail Senior/Lead interviews despite strong daily coding skills because they misunderstand what each round grades—or ramble unstructurally when asked *"Walk me through your current app's architecture"* (`Q66`). If you dive straight into random Retrofit annotations without framing user journeys, state boundaries, external SDK isolation, and failure recovery, panels assume you operated at a narrow ticket level rather than owning system reliability.
+
+<AndroidGuideDiagram
+  type="clean-arch-dependency-rule"
+  caption="Clean Architecture Inward Dependency Rule used to frame Senior/Lead project deep-dive boundaries."
+/>
+
+## How it works
+
+### 1. Anatomy of Senior & Lead Android Interview Rounds (`18.3`)
+Understanding every round lets you prepare the exact depth and communication format required:
+
+1. **HR / Recruiter Screening (20–30 min):** Verifies role alignment, years of Android/Kotlin/Compose experience, notice period, location/compensation expectations, and career motivation. Keep answers concise, warm, and consistent with your resume.
+2. **Technical Screening (30–45 min):** Fast breadth filter covering Kotlin basics (`val`/`const`, `inline`, null safety), Coroutines (`launch` vs `async`, cancellation), Lifecycle/Process Death, Compose recomposition, and sometimes one quick coding or debugging exercise. Use crisp 30-second to 2-minute explanations.
+3. **Android Technical Round (45–60 min):** Probes platform internals: Activity/Fragment lifecycle, configuration changes vs process death (`SavedStateHandle`), `Looper`/`Handler`/`MessageQueue` & ANRs, Services/WorkManager, Memory leaks, and App Startup.
+4. **Kotlin Technical Round (45–60 min):** Deep dive into Kotlin language mechanics (`sealed` vs `enum`, generics variance, `StateFlow` vs `SharedFlow`, structured concurrency, `SupervisorJob`, CPS state machine, Java interop) plus output-prediction puzzles.
+5. **Architecture Round (60 min):** Evaluates [MVVM vs MVI trade-offs](/topics/mvvm-viewmodel), [Clean Architecture dependency rules](/topics/clean-architecture-layers-usecases), Hilt/Dagger scoping, multi-module boundaries, and testing strategies.
+6. **Machine Coding Round (60–90 min):** Hands-on feature build (debounced search, product listing + filter, shopping cart, offline cache, payment manager). Evaluators grade clean state modeling, race-condition safety, separation of concerns, and working edge-case handling over UI polish ([Machine Coding Approach](/topics/mc-approach-structure)).
+7. **System Design Round (45–60 min):** Mobile HLD/LLD problems (Image Loader, Durable File Downloader, Scalable Checkout Module, Analytics SDK, Dynamic SDUI, WhatsApp/Nearby Friends). Frame requirements, APIs, persistence, failure modes, and scale trade-offs ([Scalable Checkout & Mobile Systems](/topics/sd-scalable-checkout-and-mobile-systems)).
+8. **DSA Round (45–60 min):** Pattern-based problem solving in Kotlin (Sliding Window, Two Pointers, HashMap, Stack/Queue, Trees, Graphs, Intervals, DP). Clarify constraints first, state time/space complexity aloud, write bug-free Kotlin, and walk through edge cases.
+9. **Project Deep Dive (`Q66`, 45–60 min):** Whiteboard walkthrough of your current production application, focusing on real architectural boundaries, difficult trade-offs, and tracing one non-trivial flow (such as checkout/payment or offline cart sync) end to end.
+10. **Managerial Round (45 min):** Assesses execution reliability, estimating ambiguous projects, handling production incidents (`Q67`), refactoring legacy modules safely (`Q68`), and collaborating with Product, Design, and Backend teams.
+11. **Leadership / Bar-Raiser Round (45–60 min):** Evaluates technical multipliers—resolving architectural disagreements (`Q69`), raising engineering standards via code reviews (`Q70`), mentoring engineers, and shaping multi-quarter technical roadmaps.
+
+### 2. Structuring Your Project Deep Dive (`Q66`)
+When asked to describe your current application, follow a predictable 4-step whiteboard cadence so the interviewer can interrupt cleanly anywhere:
+1. **Context & Scale (30 seconds):** Describe the domain and journeys (e.g., consumer shopping/eyewear app covering product discovery, prescription/store flows, cart, checkout, payments, and post-order tracking) and clarify **which parts you personally own**.
+2. **Macro Architecture & Stack (1–2 minutes):** Outline UI (`Compose`/Views), Presentation (`ViewModel` + `StateFlow` UDF), Domain (pure Kotlin UseCases where boundaries add value), Data (Repositories, `Retrofit`/`OkHttp`, `Room`/`DataStore`), DI (`Hilt`/Dagger), and Modularization.
+3. **Architectural Priorities & Trade-Offs (2 minutes):** Explain *why* your team chooses pragmatic boundaries—for example, skipping thin pass-through UseCases on simple CRUD screens while enforcing strict UseCases, adapters, and state machines on high-risk checkout/payment journeys.
+4. **End-to-End Feature Trace (5–10 minutes):** Pick one high-signal flow—such as Checkout & Payment—and trace every step from button tap through backend order validation, external payment SDK adapter invocation, process-death recovery, and authoritative server verification ([Checkout System Design](/topics/sd-scalable-checkout-and-mobile-systems)).
+
+## Code example
+The Kotlin snippet below demonstrates how a consumer shopping app structures clean MVVM/Clean boundaries with `StateFlow` UDF, an isolated payment adapter, and `SavedStateHandle` recovery across external app redirects:
+
+```kotlin
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+sealed interface CheckoutUiState {
+    data object Idle : CheckoutUiState
+    data class Ready(val cartSummary: String, val isSubmitting: Boolean = false) : CheckoutUiState
+    data class PendingVerification(val orderId: String) : CheckoutUiState
+    data class Confirmed(val orderId: String) : CheckoutUiState
+    data class Error(val message: String, val recoverable: Boolean) : CheckoutUiState
+}
+
+interface CheckoutRepository {
+    suspend fun createOrder(cartId: String, idempotencyKey: String): String
+    suspend fun launchGateway(orderId: String, providerId: String): GatewayOutcome
+    suspend fun verifyOrderStatus(orderId: String): Boolean
+}
+
+sealed interface GatewayOutcome {
+    data object Completed : GatewayOutcome
+    data object Cancelled : GatewayOutcome
+    data object AmbiguousTimeout : GatewayOutcome
+}
+
+class ConsumerCheckoutViewModel(
+    private val savedStateHandle: SavedStateHandle,
+    private val repository: CheckoutRepository,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow<CheckoutUiState>(CheckoutUiState.Idle)
+    val uiState: StateFlow<CheckoutUiState> = _uiState.asStateFlow()
+
+    init {
+        // Recover automatically if Android killed the process during an external UPI/3DS switch
+        savedStateHandle.get<String>(KEY_PENDING_ORDER)?.let { pendingOrderId ->
+            reconcileOrder(pendingOrderId)
+        }
+    }
+
+    fun submitOrder(cartId: String, idempotencyKey: String, providerId: String) {
+        val current = _uiState.value
+        if (current is CheckoutUiState.PendingVerification) return
+        if (current is CheckoutUiState.Ready && current.isSubmitting) return
+
+        viewModelScope.launch {
+            _uiState.value = CheckoutUiState.Ready("Validating cart...", isSubmitting = true)
+            runCatching {
+                val orderId = repository.createOrder(cartId, idempotencyKey)
+                savedStateHandle[KEY_PENDING_ORDER] = orderId
+                val outcome = repository.launchGateway(orderId, providerId)
+                orderId to outcome
+            }.onSuccess { (orderId, outcome) ->
+                when (outcome) {
+                    GatewayOutcome.Cancelled -> {
+                        savedStateHandle.remove<String>(KEY_PENDING_ORDER)
+                        _uiState.value = CheckoutUiState.Error("Payment cancelled", recoverable = true)
+                    }
+                    GatewayOutcome.Completed, GatewayOutcome.AmbiguousTimeout -> {
+                        reconcileOrder(orderId)
+                    }
+                }
+            }.onFailure { throwable ->
+                if (throwable is kotlinx.coroutines.CancellationException) throw throwable
+                _uiState.value = CheckoutUiState.Error("Unable to reach checkout", recoverable = true)
+            }
+        }
+    }
+
+    private fun reconcileOrder(orderId: String) {
+        viewModelScope.launch {
+            _uiState.value = CheckoutUiState.PendingVerification(orderId)
+            val paid = try {
+                repository.verifyOrderStatus(orderId)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                false
+            }
+            if (paid) {
+                savedStateHandle.remove<String>(KEY_PENDING_ORDER)
+                _uiState.value = CheckoutUiState.Confirmed(orderId)
+            } else {
+                _uiState.value = CheckoutUiState.Error(
+                    "Verification pending — check Order History before retrying",
+                    recoverable = false,
+                )
+            }
+        }
+    }
+
+    private companion object {
+        const val KEY_PENDING_ORDER = "pending_order_id"
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Describing the whole company org chart instead of your code:** Claiming credit for every platform layer backfires as soon as the interviewer probes a module you never touched. **Best practice:** Explicitly distinguish *"team-wide standard"* from *"modules I personally designed and shipped"*.
+- **Mistake — Dogmatic Clean Architecture everywhere:** Wrapping every single 1-line DAO query in `GetFooUseCase` without business logic signals boilerplate memorization. **Best practice:** Explain *where* Clean boundaries add real value (multi-source orchestration, shared payment rules, pure JVM testing) and where lean ViewModel-to-Repository suffices.
+- **Best practice — Prepare one whiteboard-ready flow end to end:** Draw the UI -> ViewModel -> UseCase/Orchestrator -> Adapter -> Network/DB -> Recovery loop clearly before the interview.
+- **Best practice — Always address failure modes:** Senior panels look specifically for cancellation safety (`CancellationException` rethrow), double-tap prevention, external SDK lifecycle disconnects, and process-death recovery.
+
+## Internals & performance
+Why does **external SDK isolation + persisted transaction state** matter internally in large consumer Android apps?
+- **Process Death During External App Switches:** When checkout launches a UPI intent or custom browser tab (`Chrome Custom Tabs`), your shopping app moves to `onStop()` and enters the background cached/foreground-inactive LRU list. Under memory pressure, Android's `lmkd` (Low Memory Killer Daemon) terminates the process cleanly without calling `onDestroy()`. Persisting active transaction IDs in `SavedStateHandle`/Room *before* launching the external app ensures `ViewModel` re-initializes directly into reconciliation mode instead of letting the user pay twice.
+- **Compile & Module Boundaries:** Keeping payment vendor SDKs inside adapter implementation modules prevents vendor transitive dependencies and annotation processors from polluting every UI feature module's classpath.
+
+## Interview Q&A
+
+### Q66. Describe the architecture of your current application.
+I work on a large consumer Android application supporting shopping and eyewear-related customer journeys—including product discovery, prescription/cart management, checkout, payments, post-order tracking, and store-related experiences.
+
+My architectural priorities center on:
+- **Separation of UI and business logic:** Keeping Compose/View UI purely declarative and driving screen rendering from predictable, immutable `StateFlow` UI models via Unidirectional Data Flow (UDF).
+- **Pragmatic MVVM & Clean Architecture boundaries:** Using Kotlin, Jetpack components, Coroutines/Flow, and Hilt DI, applying Domain UseCases and strict interfaces where complex coordination, shared business rules, or multi-source orchestration justify the boundary—rather than forcing boilerplate everywhere.
+- **Reusable components & maintainability:** Shared design-system components, automated static checks, unit/Flow tests, production crash analysis, and startup/rendering optimization.
+- **Safe handling of complex, high-risk flows (especially Checkout & Payments):** Isolating external payment SDKs behind clean adapter interfaces, handling configuration changes and process death cleanly, recovering from ambiguous timeouts, and preventing duplicate operations via idempotency keys and state guards.
+
+Most importantly, my architectural decisions depend on the **existing codebase constraints, business risk, and blast radius of the change**. Always be honest about which modules you directly owned versus shared platform conventions, and be ready to sketch one end-to-end feature on a whiteboard.
+
+#### Simple Example
+```kotlin
+// 30-second baseline architectural pitch in code:
+// Compose UI observes immutable StateFlow exposed by a lifecycle-aware ViewModel,
+// delegating data fetching to a Repository boundary.
+class ProductListViewModel(
+    private val catalogRepository: CatalogRepository,
+) : ViewModel() {
+    val uiState: StateFlow<CatalogUiState> = catalogRepository.observeProducts()
+        .map { products -> CatalogUiState.Content(products) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CatalogUiState.Loading)
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// MVVM / Clean + Flow + Offline SSOT Boundary:
+// Domain stays pure Kotlin; Data merges Room SSOT with network sync.
+interface CartRepository {
+    fun observeCart(): Flow<CartSummary>
+    suspend fun syncCart(): Result<Unit>
+}
+
+class SyncAndObserveCartUseCase(
+    private val cartRepository: CartRepository,
+) {
+    fun execute(): Flow<CartSummary> = cartRepository.observeCart()
+    suspend fun refresh(): Result<Unit> = cartRepository.syncCart()
+}
+
+// Data layer (Room DAO + Retrofit API) implements CartRepository behind DIP:
+class OfflineFirstCartRepository(
+    private val localDao: CartDao,
+    private val remoteApi: CartApi,
+) : CartRepository {
+    override fun observeCart(): Flow<CartSummary> = localDao.observeActiveCart().map { it.toDomain() }
+    override suspend fun syncCart(): Result<Unit> = try {
+        val remote = remoteApi.fetchCart()
+        localDao.replaceCart(remote.toEntities())
+        Result.success(Unit)
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Senior end-to-end Checkout & Payment boundary:
+// Isolates external payment SDKs behind an adapter, guards against stale attempt callbacks,
+// enforces backend price/status truth, and survives UPI/3DS process death.
+enum class CheckoutStatus { Confirmed, Pending, Cancelled, Failed, IgnoredStaleCallback }
+
+interface PaymentGatewayAdapter {
+    val providerId: String
+    suspend fun launchSession(orderId: String, attemptId: String, token: String): GatewayResult
+}
+
+sealed interface GatewayResult {
+    data class Returned(val attemptId: String) : GatewayResult
+    data class Cancelled(val attemptId: String) : GatewayResult
+}
+
+class ProductionCheckoutCoordinator(
+    private val api: CheckoutApi,
+    private val txStore: TransactionLocalStore,
+    private val adapters: Map<String, PaymentGatewayAdapter>,
+) {
+    private var activeAttemptId: String? = null
+
+    suspend fun pay(cartId: String, providerId: String, idempotencyKey: String): CheckoutStatus {
+        val adapter = adapters[providerId] ?: error("Unsupported gateway: $providerId")
+        // 1. Server validates cart prices/promos and creates authoritative order
+        val session = api.createOrder(cartId, idempotencyKey)
+        val attemptId = java.util.UUID.randomUUID().toString()
+        activeAttemptId = attemptId
+
+        // 2. Persist active attempt BEFORE switching to an external UPI/3DS app
+        txStore.saveInFlight(orderId = session.orderId, attemptId = attemptId)
+
+        // 3. Invoke provider SDK behind adapter boundary
+        val callback = adapter.launchSession(session.orderId, attemptId, session.gatewayToken)
+
+        // 4. Reject late callbacks from superseded attempts
+        val returnedAttemptId = when (callback) {
+            is GatewayResult.Returned -> callback.attemptId
+            is GatewayResult.Cancelled -> callback.attemptId
+        }
+        if (returnedAttemptId != activeAttemptId) return CheckoutStatus.IgnoredStaleCallback
+
+        if (callback is GatewayResult.Cancelled) {
+            txStore.clear(session.orderId)
+            return CheckoutStatus.Cancelled
+        }
+
+        // 5. Never trust client SDK callback alone — reconcile authoritative backend state
+        return reconcileWithBackend(session.orderId)
+    }
+
+    suspend fun reconcileWithBackend(orderId: String): CheckoutStatus {
+        val verified = api.fetchAuthoritativeOrderStatus(orderId)
+        if (verified.isFinal) txStore.clear(orderId)
+        return verified.status
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"I work on a large consumer Android app covering discovery, cart, checkout, payments, orders, and store journeys. We organize features around Kotlin, Jetpack Compose, Coroutines/Flow, and Hilt using pragmatic MVVM and Clean Architecture boundaries—keeping UI stateless via `StateFlow` UDF while reserving strict UseCases and adapter interfaces for high-risk flows like payments. For checkout specifically, I focus on isolating third-party payment SDKs behind adapters, persisting active transaction state for process-death recovery across UPI redirects, preventing duplicate operations with idempotency keys, and always verifying final payment status with the backend before confirming an order."
+</Callout>
+
+## Quick revision
+- **Interview Loop Fit:** Tailor answer depth to the specific round (breadth in Screening, internals in Android/Kotlin, clean code in Machine Coding, trade-offs in System Design/Deep Dive).
+- **Q66 Core Narrative:** Domain scale -> Honest ownership -> Pragmatic MVVM/Clean + UDF -> End-to-end high-risk feature trace.
+- **Payment Safety Checklist:** Server price validation -> Adapter isolation -> Pre-redirect persistence -> `attemptId` guard -> Backend status reconciliation.
+- **Trade-Off Mindset:** Architectural complexity must justify itself against business risk, team velocity, and testability.
+
+<QuickCheck
+  question={'When describing your current app architecture in a Senior Project Deep Dive (Q66), what most strongly signals Lead/Senior judgment?'}
+  options={[
+    "Claiming you personally architected every single screen and library across a 40-person app",
+    "Adding empty UseCase classes for every one-line Room query regardless of complexity",
+    "Explaining honest ownership boundaries, concrete state/error isolation trade-offs, and tracing one high-risk flow like checkout through process death and server verification",
+    "Reciting every Jetpack library name from memory without explaining how data flows"
+  ]}
+  correctIndex={2}
+  explanation={'Senior panels look for honest ownership boundaries, pragmatic trade-offs (applying heavier Clean/Adapter abstractions where risk warrants it), and end-to-end mastery of failure scenarios like process death and idempotency.'}
+/>
+
+## References
+- [Recommendations for Android Architecture — Android Developers](https://developer.android.com/topic/architecture/recommendations)
+- [Saving UI States & Process Death — Android Developers](https://developer.android.com/topic/libraries/architecture/saving-states)
+- [Scalable Checkout & Payment Module — DroidHub](/topics/sd-scalable-checkout-and-mobile-systems)

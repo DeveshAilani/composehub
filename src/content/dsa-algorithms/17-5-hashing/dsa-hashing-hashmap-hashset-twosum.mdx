@@ -1,0 +1,217 @@
+export const meta = {
+  slug: 'dsa-hashing-hashmap-hashset-twosum',
+  title: 'Hashing: HashMap, HashSet, Collision Handling & Frequency Counting',
+  module: '17-5-hashing',
+  difficulty: 'intermediate',
+  estimatedMinutes: 16,
+  tags: [
+    'hashing',
+    'hashmap',
+    'hashset',
+    'collisions',
+    'equals-hashcode',
+    'frequency-counting',
+    'two-sum',
+    'Q92',
+  ],
+  prerequisites: ['dsa-complexity-arraylist-linkedlist'],
+  related: [
+    'dsa-arrays-strings-sliding-window-kadane',
+    'mc-payment-manager-and-lru-cache',
+    'mem-heap-gc-references',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q92'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 17',
+  guideTopic: '17.5',
+  order: 1,
+}
+
+# Hashing: HashMap, HashSet, Collision Handling & Frequency Counting
+
+## Concept
+Hashing turns a linear `O(n)` search ("have I seen this item before?") into an **`O(1)` average-time** lookup by mapping keys into bucket indices inside an array—much like a coat-check ticket pointing straight to shelf `#42` rather than inspecting every coat on the rack. Whenever two keys land on the same shelf (**collision**), `HashMap` resolves them via linked buckets or balanced trees.
+
+<Callout type="memory" title="Memory Hook: HashMap Internals & Android Memory">
+- **Lookup before insert (`Two Sum`):** Check `seen[target - nums[i]]` *before* writing `seen[nums[i]] = i` so an element never pairs with itself.
+- **Load factor `0.75f` & power-of-2 capacity:** Pre-size with `HashMap<K, V>((expected / 0.75f).toInt() + 1)` to prevent expensive resize rehashes.
+- **Collision treeification (JVM/ART):** Bucket chains (`Node`) become Red-Black trees (`O(log n)`) at **`TREEIFY_THRESHOLD = 8`** once capacity `>= 64`, and untreeify at `6`.
+- **`equals()` + `hashCode()` contract:** Never mutate a key field used in `hashCode()` after inserting it into a `HashMap` or `HashSet`.
+</Callout>
+
+## Why
+Hashing powers almost every fast Android optimization: deduplicating RecyclerView/Compose item IDs, grouping network events, building `O(1)` LRU caches (`HashMap` + doubly linked list), and turning `O(n^2)` matching loops into `O(n)` linear passes. At the same time, careless `HashMap<Int, V>` usage autoboxes every integer key and allocates `32+`-byte `HashMap$Node` wrappers on the ART heap—making pre-sizing and Android's `SparseArray`/`ArrayMap` alternatives essential Senior talking points.
+
+## How it works
+
+### 1. HashMap Capacity, Rehash & Primitive Boxing
+- A `java.util.HashMap` (backing Kotlin's `hashMapOf`) maintains a power-of-2 table (default capacity `16`) and a load factor of **`0.75f`**. When `size` exceeds `capacity * 0.75` (`12` initially), the table **doubles** capacity and rehashes every entry (`O(n)` spike).
+- **Pre-sizing:** Pass `((expectedSize / 0.75f) + 1).toInt()` to the constructor when size is known upfront.
+- **Android primitive trade-off:** `HashMap<Int, T>` boxes each `Int` into `java.lang.Integer` (`16+` bytes) plus a `HashMap$Node` (`~32` bytes). For small primitive-keyed maps (`< ~1,000` entries), Android's `SparseArray<T>` or `ArrayMap` avoids node wrappers entirely at the cost of `O(log n)` binary search.
+
+### 2. HashSet
+- `HashSet<E>` is backed internally by a `HashMap<E, Any>` where all keys share a single static dummy `PRESENT` object value.
+- Provides `O(1)` average `add`, `remove`, and `contains` for deduplication, seen-state tracking in BFS/DFS, and fast membership checks (note: `LinkedHashSet` preserves insertion order and is Kotlin's default for `mutableSetOf()`).
+
+### 3. Hash Functions & the `equals` / `hashCode` Contract
+- `HashMap` takes `key.hashCode()`, smears high bits downward (`h xor (h ushr 16)`) so upper entropy isn't lost in small tables, and computes the bucket index via bitwise AND: **`(table.size - 1) and smearedHash`**.
+- **Invariant rules:**
+  1. Equal objects (`a == b`) **must** return identical `hashCode()`.
+  2. Never mutate properties included in `hashCode()` while the object is stored as a `HashMap` key or `HashSet` element (otherwise lookups compute the wrong bucket and leak the entry forever!).
+
+### 4. Collision Handling (Separate Chaining + Tree Bins vs Open Addressing)
+- **Separate Chaining (JVM/ART `HashMap`):** Multiple keys mapping to the same bucket share a linked list of `Node` entries (`O(1)` average when load factor `<= 0.75`). To defend against adversarial hash-flooding attacks (`O(n)` worst-case bucket scans), Java 8 / modern Android `libcore` converts any chain reaching **`TREEIFY_THRESHOLD = 8`** nodes (provided table capacity is at least **`MIN_TREEIFY_CAPACITY = 64`**; otherwise it resizes first) into a self-balancing **Red-Black tree** (`O(log n)` worst-case lookup). When shrinking below **`UNTREEIFY_THRESHOLD = 6`**, it converts back to a linked list.
+- **Open Addressing (Linear/Quadratic Probing):** Stores entries directly inside a flat array (no `Node` objects—used by Android `ArrayMap` hashes or Jetpack Compose's internal slot maps). Better cache locality, though sensitive to clustering when load grows past ~0.7.
+
+### 5. Frequency Counting
+Counting item frequencies (`Map<K, Int>` or `IntArray`) unlocks anagrams (`Group Anagrams`), majority elements, top-k frequent items, and substring sliding windows:
+- In Kotlin, prefer **`counts[key] = (counts[key] ?: 0) + 1`** (avoids allocating a boxed `Integer` lambda on every bump compared to `merge` in tight inner loops) or `groupingBy { it }.eachCount()` for clean non-hot-path code.
+
+## Code example
+```kotlin
+// Frequency Counting + Group Anagrams in O(n * k) using fixed 26-letter frequency signatures
+fun groupAnagrams(words: List<String>): List<List<String>> {
+    val buckets = HashMap<String, MutableList<String>>(words.size)
+    val counts = IntArray(26)
+
+    for (word in words) {
+        counts.fill(0)
+        for (ch in word) {
+            counts[ch - 'a']++
+        }
+
+        // Canonical key with separator avoids ambiguity like [1, 11] vs [11, 1]
+        val signature = buildString(26 * 2) {
+            for (c in counts) {
+                append('#').append(c)
+            }
+        }
+        buckets.getOrPut(signature) { ArrayList() }.add(word)
+    }
+
+    return buckets.values.toList()
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Using `mutableListOf` / `ArrayList` in a loop for membership tests (`if (x in list)`):** Linear `O(n)` scan turns the loop into `O(n^2)`. Put lookup items in a `HashSet` first.
+- **Mistake — Putting `IntArray` directly as a `HashMap` key (`HashMap<IntArray, ...>`):** `IntArray` inherits `Any.equals()` / `Any.hashCode()` (reference identity!), so two identical arrays map to different buckets! Wrap in a `List<Int>` or serialized string signature instead.
+- **Mistake — Mutating a `var` field of a `data class` used as a `HashMap` key:** Corrupts bucket placement so `map.containsKey(key)` and `map.remove(key)` fail silently. Always use immutable keys (`val`).
+- **Best practice — Know `mutableMapOf()` vs `hashMapOf()`:** In Kotlin on JVM/Android, `mutableMapOf()` creates a `LinkedHashMap` (preserving insertion order with slightly more per-node pointer memory), whereas `hashMapOf()` / `HashMap()` creates an unordered `HashMap`.
+
+## Internals & performance
+Why is `HashMap` capacity always a power of two? Because `n - 1` produces a bitmask of all `1`s (`15 = 0b1111`), replacing expensive integer modulo `%` with a single-cycle CPU bitwise AND: `(n - 1) and hash`. Mixing `(h xor (h ushr 16))` ensures upper bits of `hashCode()` participate even when `n` is small (`16` or `32`), minimizing bucket collisions.
+
+## Interview Q&A
+
+### Q92. Two Sum — find two indices whose values equal the target
+Use a single-pass **`HashMap<Int, Int>`** mapping each visited number to its index (**`O(n)` average time, `O(n)` auxiliary space**). At each index `i`, compute `complement = target - nums[i]` and check `seen[complement]` **before** inserting `seen[nums[i]] = i`; checking first handles duplicate numbers (e.g., `nums = [3, 3], target = 6`) cleanly without matching an element to itself.
+
+#### Simple Example
+```kotlin
+// Brute force baseline: O(n^2) time, O(1) extra space
+fun twoSumBrute(nums: IntArray, target: Int): IntArray {
+    for (i in nums.indices) {
+        for (j in i + 1 until nums.size) {
+            if (nums[i] + nums[j] == target) {
+                return intArrayOf(i, j)
+            }
+        }
+    }
+    return intArrayOf()
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Optimal single-pass HashMap: O(n) average time and O(n) space
+fun twoSum(nums: IntArray, target: Int): IntArray {
+    val seen = HashMap<Int, Int>()
+
+    for (i in nums.indices) {
+        val complement = target - nums[i]
+        val previous = seen[complement]
+
+        if (previous != null) {
+            return intArrayOf(previous, i)
+        }
+
+        seen[nums[i]] = i
+    }
+
+    return intArrayOf()
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production variants:
+// 1. Pre-sized HashMap + Long complement arithmetic prevents Int overflow when nums[i] is Int.MIN_VALUE
+fun twoSumSafe(nums: IntArray, target: Int): IntArray {
+    if (nums.size < 2) return intArrayOf()
+    val initialCap = ((nums.size / 0.75f) + 1).toInt()
+    val seen = HashMap<Long, Int>(initialCap)
+
+    for (i in nums.indices) {
+        val current = nums[i].toLong()
+        val complement = target.toLong() - current
+        val prevIndex = seen[complement]
+        if (prevIndex != null) return intArrayOf(prevIndex, i)
+        seen[current] = i
+    }
+    return intArrayOf()
+}
+
+// 2. Follow-up: Find all UNIQUE value pairs summing to target in O(n log n) time, O(1) extra space
+fun allUniqueTwoSumPairs(nums: IntArray, target: Int): List<Pair<Int, Int>> {
+    nums.sort()
+    val pairs = ArrayList<Pair<Int, Int>>()
+    var left = 0
+    var right = nums.lastIndex
+
+    while (left < right) {
+        val sum = nums[left].toLong() + nums[right].toLong()
+        when {
+            sum == target.toLong() -> {
+                pairs.add(nums[left] to nums[right])
+                val leftVal = nums[left]
+                val rightVal = nums[right]
+                while (left < right && nums[left] == leftVal) left++
+                while (left < right && nums[right] == rightVal) right--
+            }
+            sum < target -> left++
+            else -> right--
+        }
+    }
+    return pairs
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"For Two Sum (`Q92`), I avoid the `O(n^2)` nested loop using a single-pass `HashMap` that maps each seen number to its index in `O(n)` average time and `O(n)` space. The key detail is looking up `target - nums[i]` before inserting `nums[i]` so an element never pairs with itself, while handles duplicate values like `[3, 3]` cleanly. Under the hood, `HashMap` uses power-of-2 buckets with a `0.75` load factor and converts collision chains of length 8 into Red-Black trees once table capacity reaches 64."
+</Callout>
+
+## Quick revision
+- **Two Sum (`Q92`):** Check `seen[target - nums[i]]` before `seen[nums[i]] = i`; `O(n)` time, `O(n)` space.
+- **Pre-sizing:** Allocate `HashMap((expected / 0.75f).toInt() + 1)` when size is known to eliminate rehashes.
+- **Tree bins:** `TREEIFY_THRESHOLD = 8`, `MIN_TREEIFY_CAPACITY = 64`, `UNTREEIFY_THRESHOLD = 6` guarantee `O(log n)` worst-case bucket lookup.
+- **Array keys trap:** Never use raw `IntArray`/`ByteArray` as `HashMap` keys because arrays use reference equality (`===`).
+- **Android heap tuning:** Consider `SparseArray<T>` or `ArrayMap` for small `< 1,000`-entry maps to avoid `HashMap$Node` and boxed `Integer` pressure.
+
+<QuickCheck
+  question={'Why does a JVM/Android HashMap require BOTH TREEIFY_THRESHOLD = 8 AND MIN_TREEIFY_CAPACITY = 64 before converting a bucket to a Red-Black tree?'}
+  options={[
+    'Because Red-Black trees cannot hold fewer than 64 elements',
+    'Because when total capacity is under 64, collisions are resolved more cheaply by doubling/resizing the bucket array rather than allocating heavier TreeNode objects',
+    'Because Android ART disables treeification for maps smaller than 64 MB',
+    'Because load factor changes from 0.75 to 1.0 above 64 buckets'
+  ]}
+  correctIndex={1}
+  explanation={'When a HashMap is still small (< 64 buckets), clustered keys are usually caused by too few buckets. Resizing redistributes keys across twice as many buckets without paying TreeNode memory overhead.'}
+/>
+
+## References
+- [java.util.HashMap — Android Developers API Reference](https://developer.android.com/reference/java/util/HashMap)
+- [SparseArray & ArrayMap — Android Developers](https://developer.android.com/reference/android/util/SparseArray)
+- [Collections Overview (Map & Set) — Kotlin Docs](https://kotlinlang.org/docs/collections-overview.html)

@@ -1,0 +1,325 @@
+export const meta = {
+  slug: 'dsa-complexity-arraylist-linkedlist',
+  title: 'DSA Fundamentals: Big O Complexity, ArrayList vs LinkedList & Recursion',
+  module: '17-1-dsa-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 16,
+  tags: [
+    'dsa',
+    'big-o',
+    'time-complexity',
+    'space-complexity',
+    'arraylist',
+    'linkedlist',
+    'arraydeque',
+    'recursion',
+    'Q90',
+    'Q91',
+  ],
+  prerequisites: [],
+  related: [
+    'dsa-arrays-strings-sliding-window-kadane',
+    'dsa-linked-lists-reversal-cycle',
+    'sequences-vs-collections',
+    'mem-heap-gc-references',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q90', 'Q91'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 17',
+  guideTopic: '17.1',
+  order: 1,
+}
+
+# DSA Fundamentals: Big O Complexity, ArrayList vs LinkedList & Recursion
+
+## Concept
+Data Structures and Algorithms (**DSA**) measure how cleanly your code scales when an input grows from 20 items in debug tests to 200,000 items in production. Think of **time complexity** as how many steps a courier takes as a city expands, and **space complexity** as how large a backpack they carry along the route. Choosing the right backing container—like a contiguous `ArrayList` or `ArrayDeque` instead of a pointer-heavy `LinkedList`—keeps mobile scrolling smooth and heap churn low.
+
+<Callout type="memory" title="Memory Hook: Growth Curves & Backing Arrays">
+- **Big O tracks the dominant growth term:** Drop constants (`3n + 10` -> `O(n)`) and focus on what blows up when `n` reaches `10^5` or `10^6`.
+- **Space includes call stack frames:** Recursive DFS on a tree of height `h` uses `O(h)` stack space even when it allocates zero heap objects.
+- **ArrayList wins on Android:** Contiguous backing arrays give `O(1)` random access, CPU L1 cache hits, and zero per-element node wrappers.
+- **LinkedList trap in Kotlin/JVM:** `java.util.LinkedList` allocates a heap `Node` object per element plus boxed wrappers for primitives, hurting ART GC and cache locality.
+</Callout>
+
+## Why
+On Android, frame budgets are unforgiving (`16.6 ms` at 60 Hz and `8.3 ms` at 120 Hz). An accidental `O(n^2)` nested loop while diffing search filters or a pointer-chasing `LinkedList` scan during `LazyColumn` measurement freezes the main thread and spikes Young-Gen garbage collection. Senior and Lead interviews expect you to quantify growth rates upfront, explain amortized resizing, and justify memory layout trade-offs on ART.
+
+## How it works
+
+### 1. Time Complexity & Big O Notation
+**Time complexity** counts how primitive operations scale relative to input size `n`, rather than raw wall-clock milliseconds (which depend on device CPU speed and JIT warm-up):
+- **`O(1)` (Constant):** Array index lookup `nums[i]`, average `HashMap` lookup, `ArrayDeque.addLast()`.
+- **`O(log n)` (Logarithmic):** Binary search on a sorted array (`1,000,000` items take at most ~20 comparisons).
+- **`O(n)` (Linear):** Single pass over a list, two pointers, sliding window.
+- **`O(n log n)` (Linearithmic):** Merge sort, TimSort (`List.sorted()`), or building a heap via repeated inserts.
+- **`O(n^2)` (Quadratic):** Nested loops checking every pair (`n = 10,000` means `100,000,000` iterations—usually too slow for UI or tight API limits).
+- **`O(2^n)` / `O(n!)` (Exponential / Factorial):** Unmemoized branching recursion, subset enumeration, or permutations (`n <= 20` territory).
+
+Always distinguish **worst-case** (guaranteed upper bound), **average-case** (e.g., `HashMap` assuming uniform hashing), and **amortized** complexity (e.g., `ArrayList.add()` occasionally triggers an `O(n)` resize copy, yet averages `O(1)` per append across `n` appends).
+
+### 2. Space Complexity (Auxiliary vs Total)
+**Space complexity** measures extra memory required relative to `n`:
+- **Total space** includes the input buffer itself; interviews usually ask for **auxiliary space**—the extra memory your algorithm allocates (`HashMap`, `IntArray`, or recursion stack).
+- In-place algorithms mutate the existing array using a handful of scalar pointers (`O(1)` auxiliary space).
+- Every active recursive call pushes a **stack frame** holding parameters, local variables, and the return address (`O(depth)` space).
+
+### 3. ArrayList vs LinkedList Complexity & Hardware Reality
+On paper, both are `List<T>` implementations, yet their memory layout and complexity profiles diverge sharply:
+
+| Operation | `ArrayList` (Dynamic Array) | `LinkedList` (Doubly Linked) | Kotlin `ArrayDeque` (Ring Buffer) |
+| --- | --- | --- | --- |
+| Indexed access `get(i)` | `O(1)` | `O(n)` | `O(1)` |
+| Append at end `addLast` | Amortized `O(1)` | `O(1)` | Amortized `O(1)` |
+| Prepend at front `addFirst` | `O(n)` (shifts all elements) | `O(1)` | Amortized `O(1)` |
+| Remove at front `removeFirst` | `O(n)` (shifts all elements) | `O(1)` | Amortized `O(1)` |
+| Insert/delete at known iterator/node | `O(n)` (array shift) | `O(1)` (pointer relink) | `O(n)` (half-array shift) |
+| Memory per element (64-bit ART) | ~4 bytes ref (contiguous) | ~24–32 bytes `Node` + 3 refs | ~4 bytes ref (contiguous) |
+| CPU cache locality | High (spatial locality) | Poor (pointer chasing) | High (contiguous buffer) |
+
+Why does `ArrayList` resize in **amortized `O(1)`**? Starting from default capacity `10`, `ArrayList` grows by `1.5x` (`oldCapacity + (oldCapacity shr 1)`) using `Arrays.copyOf` (`System.arraycopy`, a native intrinsic). Over `n` appends, total copied elements form a geometric series bounded by `~3n`, so average work per `add` stays `O(1)`. For head+tail queues or BFS, use **`kotlin.collections.ArrayDeque`**, which stores elements in a contiguous circular array so both `addFirst`/`removeFirst` and `addLast`/`removeLast` run in amortized `O(1)`.
+
+### 4. Recursion vs Iteration
+- **Recursion** expresses divide-and-conquer, trees, and backtracking cleanly because the JVM/ART call stack remembers pending work automatically. However, deep recursion (`> 5,000–10,000` frames depending on Android thread stack size, typically `~1 MB`) risks **`StackOverflowError`**.
+- **Tail recursion (`tailrec`)** lets the Kotlin compiler rewrite self-recursive tail calls into a zero-stack `while` loop—provided the recursive call is literally the last operation (no `+ 1` or `maxOf` wrapping it).
+- **Iteration** with an explicit `ArrayDeque` stack eliminates `StackOverflowError` risk on skewed trees or arbitrary graphs and avoids per-frame call overhead.
+
+### 5. Systematic Problem-Solving Approach
+Before touching code in an interview, apply this repeatable pipeline:
+1. **Clarify constraints:** Value range (`Int` vs `Long` overflow), empty/null inputs, sorted vs unsorted, duplicates, Unicode vs ASCII.
+2. **State brute force first:** Establish a correct baseline (`O(n^2)`) in 30 seconds so you have a fallback.
+3. **Spot the bottleneck:** Ask what repeated work can be eliminated (usually nested scans -> `HashMap` or sorting + Two Pointers / Sliding Window / Binary Search).
+4. **Code clean Kotlin & trace edge cases:** Walk through `[]`, `[1]`, duplicates, negatives, and boundaries before claiming completion.
+
+## Code example
+```kotlin
+// Comparing recursive vs tail-recursive vs iterative execution,
+// plus choosing ArrayList / ArrayDeque over LinkedList in Kotlin.
+
+// 1. Standard recursion: O(n) stack frames (risks StackOverflowError for n = 100_000)
+fun sumRecursive(nums: IntArray, index: Int = 0): Long {
+    if (index == nums.size) return 0L
+    return nums[index] + sumRecursive(nums, index + 1)
+}
+
+// 2. Kotlin tailrec: compiled to an O(1)-space loop in bytecode
+tailrec fun sumTailRec(nums: IntArray, index: Int = 0, acc: Long = 0L): Long {
+    if (index == nums.size) return acc
+    return sumTailRec(nums, index + 1, acc + nums[index])
+}
+
+// 3. Using ArrayDeque as an O(1) FIFO queue & LIFO stack without LinkedList Node overhead
+fun processEventsFifo(events: List<String>, batchLimit: Int): List<String> {
+    val queue = ArrayDeque<String>(events.size)
+    events.forEach { queue.addLast(it) }
+
+    val processed = ArrayList<String>(minOf(events.size, batchLimit))
+    while (queue.isNotEmpty() && processed.size < batchLimit) {
+        processed.add(queue.removeFirst()) // Amortized O(1), contiguous ring buffer
+    }
+    return processed
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Ignoring hidden complexity inside Kotlin stdlib helpers:** Calling `list.contains(x)` inside a loop turns `O(n)` into `O(n^2)` because `List.contains` is linear; convert lookup targets to a `HashSet` first. Similarly, `string + ch` in a loop allocates `O(n^2)` characters—use `buildString { }`.
+- **Mistake — Using `java.util.LinkedList` as a queue on Android:** Every `offer()` allocates a `Node` wrapper object on the ART heap, triggering extra GC cycles. Prefer `kotlin.collections.ArrayDeque`.
+- **Mistake — Assuming `tailrec` works on tree recursion:** `1 + maxOf(depth(left), depth(right))` has two recursive calls plus post-processing, so `tailrec` cannot apply; convert deep tree walks to an explicit `ArrayDeque` stack.
+- **Best practice — Pre-size collections when final size is known:** `ArrayList<T>(expectedSize)` avoids intermediate 1.5x reallocations and `System.arraycopy` passes.
+
+## Internals & performance
+Why does CPU cache locality make `ArrayList` dramatically faster than `LinkedList` even when scanning sequentially (`O(n)` vs `O(n)`)? Modern mobile ARM CPUs fetch memory into L1/L2 cache in **64-byte cache lines**. Because `ArrayList` stores element references back-to-back in a single `Object[]` array, a single cache fetch preloads up to 16 adjacent references (`4`-byte compressed oops). By contrast, `LinkedList` nodes are allocated at scattered heap addresses, forcing frequent cache misses (memory stalls) plus `24–32` bytes of per-node header and pointer overhead. Furthermore, if you store primitive integers, `IntArray` eliminates `Integer` autoboxing entirely (`4` bytes per `Int` vs `16+` bytes per boxed `Integer` inside `List<Int>`).
+
+## Interview Q&A
+
+### Q90. What are time and space complexity?
+Time complexity describes how an algorithm's operation count scales as input size `n` grows, while space complexity measures how its memory footprint (especially **auxiliary space**—extra heap structures and call stack frames) scales with `n`. In Senior Android interviews, you should distinguish **worst-case** bounds, **average-case** hashing assumptions, and **amortized** resizing costs, because a `16 ms` UI frame budget cannot tolerate hidden `O(n^2)` work or unbounded auxiliary allocations.
+
+#### Simple Example
+```kotlin
+// O(1) time, O(1) space: single indexed read
+fun getMiddleElement(nums: IntArray): Int? {
+    if (nums.isEmpty()) return null
+    return nums[nums.size / 2]
+}
+
+// O(n) time, O(1) space: single pass without extra collections
+fun maxScore(scores: IntArray): Int {
+    require(scores.isNotEmpty())
+    var best = scores[0]
+    for (i in 1 until scores.size) {
+        if (scores[i] > best) best = scores[i]
+    }
+    return best
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Trade-off: trading O(n) auxiliary space to drop time from O(n^2) to O(n)
+// Example: checking whether two UI filter lists share any tag ID.
+
+// Brute force: O(n * m) time, O(1) extra space
+fun hasCommonTagBrute(a: List<String>, b: List<String>): Boolean {
+    for (tag in a) {
+        if (tag in b) return true // Linear scan of b on every iteration
+    }
+    return false
+}
+
+// Hash-optimized: O(n + m) average time, O(min(n, m)) auxiliary space
+fun hasCommonTagFast(a: List<String>, b: List<String>): Boolean {
+    val (smaller, larger) = if (a.size <= b.size) a to b else b to a
+    val seen = HashSet<String>(smaller.size)
+    for (tag in smaller) seen.add(tag)
+    for (tag in larger) {
+        if (tag in seen) return true // O(1) average lookup
+    }
+    return false
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Hidden O(h) recursion stack space vs bounded O(1)/explicit-stack execution,
+// plus amortized O(1) append analysis.
+class DynamicRingBuffer<T>(initialCapacity: Int = 8) {
+    @Suppress("UNCHECKED_CAST")
+    private var buffer: Array<Any?> = arrayOfNulls(initialCapacity.coerceAtLeast(1))
+    var size: Int = 0
+        private set
+
+    // Worst-case single add = O(n) when copying; Amortized across n adds = O(1).
+    // Space complexity = O(n) heap array.
+    fun add(item: T) {
+        if (size == buffer.size) {
+            val newCap = buffer.size + (buffer.size ushr 1).coerceAtLeast(1) // 1.5x growth
+            buffer = buffer.copyOf(newCap)
+        }
+        buffer[size++] = item
+    }
+}
+
+// Iterative deep tree traversal avoids O(n) call-stack StackOverflowError
+// while keeping auxiliary space explicit in heap memory.
+class UiNode(val id: String, val children: List<UiNode> = emptyList())
+
+fun countNodesIterative(root: UiNode?): Int {
+    if (root == null) return 0
+    val stack = ArrayDeque<UiNode>()
+    stack.addLast(root)
+    var count = 0
+    while (stack.isNotEmpty()) {
+        val current = stack.removeLast()
+        count++
+        for (child in current.children) stack.addLast(child)
+    }
+    return count
+}
+```
+
+---
+
+### Q91. ArrayList vs LinkedList — what is the complexity difference?
+For a dynamic array like Kotlin's `ArrayList`, indexed access (`get(i)`) is **`O(1)`**, appending at the end is **amortized `O(1)`**, and inserting or removing in the middle or at index `0` is **`O(n)`** because subsequent elements must shift in memory. For a doubly `LinkedList`, indexed access is **`O(n)`** (requiring pointer traversal), while inserting or deleting at a **known node or iterator** is **`O(1)`**—though finding that position first is still **`O(n)`**. On Android, `ArrayList` (and `ArrayDeque` for queues/deques) strongly outperforms `LinkedList` because contiguous arrays leverage CPU cache lines and avoid allocating `Node` objects on the ART heap.
+
+#### Simple Example
+```kotlin
+fun compareBasicOperations() {
+    val arrayList = ArrayList<Int>(100)
+    arrayList.add(10)          // Amortized O(1)
+    val item = arrayList[0]    // O(1) direct index offset
+
+    val linkedList = java.util.LinkedList<Int>()
+    linkedList.addFirst(10)    // O(1) pointer update, allocates Node + boxed Integer
+    val fetched = linkedList[0] // O(n) traversal from head/tail in general
+    check(item == fetched)
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Real Android scenario: Maintaining a sliding queue of the latest N telemetry logs
+// Do NOT use ArrayList.removeAt(0) (O(n) shift) or LinkedList (Node GC churn).
+// Use kotlin.collections.ArrayDeque for O(1) front/back operations AND O(1) indexing.
+class BoundedTelemetryBuffer(private val maxCapacity: Int) {
+    private val deque = ArrayDeque<String>(maxCapacity)
+
+    fun record(event: String) {
+        if (deque.size == maxCapacity) {
+            deque.removeFirst() // Amortized O(1) circular-index advance
+        }
+        deque.addLast(event)    // Amortized O(1)
+    }
+
+    fun snapshot(): List<String> = deque.toList()
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production nuance: When IS O(1) node unlinking actually needed on Android?
+// In an LRU Cache (HashMap<K, Node> + Doubly Linked List) where you ALREADY hold
+// the direct Node reference in O(1) via HashMap, so you never traverse O(n) to find it.
+// (Contrast with java.util.LinkedList, which hides its Node class privately!)
+class FastO1RemovalList<T> {
+    class Node<T>(val value: T, var prev: Node<T>? = null, var next: Node<T>? = null)
+
+    private val head = Node<T?>(null) // Dummy sentinel
+    private val tail = Node<T?>(null) // Dummy sentinel
+
+    init {
+        head.next = tail
+        tail.prev = head
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun append(value: T): Node<T> {
+        val node = Node(value) as Node<T>
+        val last = tail.prev as Node<T>
+        last.next = node
+        node.prev = last
+        node.next = tail as Node<T>
+        tail.prev = node
+        return node
+    }
+
+    // True O(1) unlink because caller already holds Node<T> (e.g., from HashMap)
+    fun removeNode(node: Node<T>) {
+        node.prev?.next = node.next
+        node.next?.prev = node.prev
+        node.prev = null
+        node.next = null
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"Time complexity measures how steps scale with input size `n`, and space complexity measures extra memory including recursion stack frames, distinguishing worst-case, average-case, and amortized bounds. Comparing `ArrayList` and `LinkedList`: `ArrayList` gives `O(1)` indexing, amortized `O(1)` append, and `O(n)` mid-insertions, whereas `LinkedList` gives `O(n)` indexing and `O(1)` splice only when you already hold the node. In production Android code, `ArrayList` and `ArrayDeque` dominate because contiguous arrays get CPU cache locality and avoid per-node heap allocations."
+</Callout>
+
+## Quick revision
+- **Big O tiers:** `O(1) < O(log n) < O(n) < O(n log n) < O(n^2) < O(2^n)`; drop constants and measure dominant growth.
+- **Space complexity:** Always mention auxiliary data structures **plus** recursion stack depth `O(h)`.
+- **Amortized `O(1)`:** `ArrayList` and `ArrayDeque` grow by `1.5x` on full capacity so append work averages `O(1)`.
+- **`ArrayList` vs `LinkedList`:** Use `ArrayList` for random reads/iteration, `ArrayDeque` for queues/stacks, and a custom sentinel DLL + `HashMap` only when `O(1)` middle node unlinking is strictly required.
+- **Recursion vs Iteration:** Use `tailrec` for linear chains or an explicit `ArrayDeque` stack on deep trees to avoid `StackOverflowError`.
+
+<QuickCheck
+  question={'Why does Kotlin/Android engineering strongly prefer ArrayList and ArrayDeque over java.util.LinkedList even for frequent front/back queue operations?'}
+  options={[
+    'Because ArrayList supports O(1) removeAt(0) without shifting elements',
+    'Because LinkedList has O(n) append at the tail',
+    'Because ArrayDeque gives amortized O(1) front/back operations on a contiguous array with CPU cache locality and zero per-node GC wrapper objects',
+    'Because LinkedList cannot store nullable types in Kotlin'
+  ]}
+  correctIndex={2}
+  explanation={'java.util.LinkedList allocates a separate Node object per element scattered across the heap, causing poor cache locality and GC pressure. kotlin.collections.ArrayDeque uses a contiguous resizable ring buffer for amortized O(1) addFirst/removeFirst/addLast/removeLast.'}
+/>
+
+## References
+- [Kotlin Collections Overview — Kotlin Docs](https://kotlinlang.org/docs/collections-overview.html)
+- [kotlin.collections.ArrayDeque API Reference — Kotlin Docs](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/-array-deque/)
+- [Tail Recursive Functions (`tailrec`) — Kotlin Docs](https://kotlinlang.org/docs/functions.html#tail-recursive-functions)
+- [java.util.ArrayList — Android Developers API Reference](https://developer.android.com/reference/java/util/ArrayList)

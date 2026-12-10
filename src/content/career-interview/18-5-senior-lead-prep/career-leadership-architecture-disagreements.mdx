@@ -1,0 +1,203 @@
+export const meta = {
+  slug: 'career-leadership-architecture-disagreements',
+  title: 'Senior & Lead Android Engineering: Leadership, Estimation, Roadmaps & Architecture Disagreements (Q69)',
+  module: '18-5-senior-lead-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 17,
+  tags: [
+    'technical-leadership',
+    'mentoring',
+    'rfc',
+    'conflict-resolution',
+    'estimation',
+    'roadmaps',
+    'architecture-ownership',
+    'Q69',
+  ],
+  prerequisites: ['career-debugging-refactoring-code-review', 'clean-architecture-layers-usecases'],
+  related: [
+    'career-interview-rounds-project-deep-dive',
+    'career-final-revision-checklists-prep-order',
+    'code-quality-lint-detekt-coverage',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q69'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 18',
+  guideTopic: '18.5',
+  order: 1,
+}
+
+# Senior & Lead Android Engineering: Leadership, Estimation, Roadmaps & Architecture Disagreements (Q69)
+
+## Concept
+Moving from mid-level contributor to **Senior or Lead Android Engineer** shifts your primary value from personal coding speed to **team leverage and architectural clarity**. It means mentoring engineers through mental models rather than solving tickets for them, giving realistic risk-adjusted estimations, shaping technical roadmaps alongside product goals, owning cross-team API/design boundaries, and resolving **architecture disagreements (`Q69`)** objectively through requirements, trade-off matrices, and reversibility analysis.
+
+Think of technical leadership like conducting an orchestra rather than playing every instrument loudest: your job is aligning tempo (**project estimation & roadmaps**), ensuring sheet music contracts stay compatible across sections (**cross-team APIs & architecture ownership**), coaching newer players (**mentoring**), and settling interpretation debates (**RFCs & reversible experiments**) so the whole group ships harmoniously.
+
+<Callout type="memory" title="Memory Hook: Lead Mindset & Q69 Disagreement Framework">
+- **Q69 Decision Flow:** Establish **requirements & constraints** first -> compare options with **measurable criteria** -> choose the **simplest sufficient option** -> **experiment** if reversible, **deep design review** if hard to reverse -> commit & revisit on evidence.
+- **Two-Way vs One-Way Doors:** Spend hours, not weeks, debating reversible choices (UI helper structure); invest deep RFC rigor in irreversible choices (DB schema, public SDK API, multi-module navigation).
+- **Multiply, Don't Hero-Code:** Mentoring, clear ADRs/RFCs, and automated quality standards outscale individual late-night bug fixes.
+- **End-to-End Accountability:** Ownership extends past PR merge through staged rollout, Vitals monitoring, and cross-team incident follow-ups.
+</Callout>
+
+## Why
+At 5–10 years of experience, technical skill alone no longer differentiates candidates—almost every finalist knows Coroutines, Compose, and MVVM. Hiring bars at Senior and Lead levels turn heavily on whether you elevate other engineers, align conflicting opinions without ego, give Product honest estimates that include testing and rollout risk, and take unprompted accountability when cross-squad initiatives hit snags.
+
+## How it works
+
+### 1. Technical Leadership & Architecture Ownership
+- **Technical Leadership:** Create clarity amid ambiguity—break down multi-week platform efforts into safe incremental milestones, remove technical blockers across squads, and keep teams grounded in user reliability rather than chasing shiny trends.
+- **Architecture Ownership:** Own module contracts (`:core:network`, `:core:analytics`, `:feature:checkout`), backward-compatible schema rules, and dependency hygiene so teams move independently without stepping on shared state.
+
+### 2. Mentoring Junior & Mid-Level Developers
+Effective mentoring builds **independent problem-solvers**, not dependent followers:
+- **Teach Diagnosis, Not Just Fixes:** When a teammate gets stuck on a Compose recomposition storm or Coroutine leak, pair with them in Layout Inspector or LeakCanary so they learn how to inspect the root cause themselves.
+- **Delegate Meaningful Ownership:** Break large features into bounded, safe modules with clear interface contracts and let mid-level engineers write the initial design doc while you review risks.
+- **Psychological Safety in Reviews:** Praise clean simplifications, frame critique around code invariants rather than personal style, and share brief "why it works" notes ([Code Quality & Static Analysis](/topics/code-quality-lint-detekt-coverage)).
+
+### 3. Code Quality Standards & Engineering Best Practices
+A Lead engineer scales quality through **lightweight, enforceable systems**:
+- Shared team **Definition of Done** (unit tests for domain/ViewModel logic, process-death check on stateful screens, analytics verification, release flag gating).
+- Automated baseline enforcement (`ktlint`, `Detekt`, custom Lint, `koverVerify` on critical logic) so standards stay objective.
+- Living runbooks, blameless postmortems, and Architecture Decision Records (**ADRs**) documenting major choices.
+
+### 4. Project Estimation & Technical Roadmaps
+- **Realistic Android Estimation:** Never quote "just coding days." Break estimates into:
+  1. Backend/API & Design System contract alignment
+  2. Core implementation & state/offline edge cases
+  3. Unit, Flow, and UI testing
+  4. OEM/legacy compatibility & Play Store review/staged rollout validation
+  Surface unknowns explicitly as ranges (`3–5 days pending payment webhook spec`) and flag dependencies early.
+- **Technical Roadmaps:** Translate tech debt into **user and business value** so Product leadership prioritizes it—tie Kotlin 2.x/AGP upgrades to CI speed, Baseline Profiles to startup latency, and modularization to parallel squad shipping velocity.
+
+### 5. Conflict Resolution & Architecture Disagreements (`Q69`)
+Disagreements between experienced engineers usually happen because each person is optimizing for a **different implicit priority** (delivery speed vs purity vs familiarity). Resolve them systematically:
+1. **Align on Requirements & Constraints First:** Define the latency budget, offline need, team skill mix, and delivery deadline before debating patterns.
+2. **Score Options on Measurable Criteria:** Compare alternatives across reliability, performance, maintainability, onboarding cost, and delivery time.
+3. **Separate Reversible vs Irreversible Decisions:**
+   - **Reversible (Two-Way Door):** E.g., internal screen state helper or local paging wrapper—run a **2-day timeboxed spike**, measure testability/ergonomics, and decide fast.
+   - **Irreversible / High-Blast-Radius (One-Way Door):** E.g., public SDK contract, persistent Room schema migration, multi-module DI overhaul—run a structured **RFC (Request for Comments)** review involving the engineers who will maintain it long term.
+4. **Choose the Simplest Sufficient Option & Commit:** Pick the least complex solution that meets constraints, align behind it cleanly ("disagree and commit"), support consistent implementation, and define objective metrics for when to **revisit the decision**.
+
+### 6. Cross-Team Collaboration & Ownership/Accountability
+- **Cross-Team Collaboration:** Establish explicit API contracts (nullability, error codes, idempotency headers) with Backend and iOS early using OpenAPI/JSON fixtures so mobile never stalls waiting for staging servers; partner with Product Design on Material tokens and edge states (loading, empty, offline, accessibility font scaling).
+- **Ownership & Accountability:** Avoid *"my PR merged so it's QA's problem."* Follow critical releases through `1% -> 10% -> 100%` Play Vitals monitoring, own post-incident root-cause actions cleanly, and communicate risks transparently to stakeholders early rather than hiding delays.
+
+## Code example
+Below is a practical **Android Architecture RFC & Weighted Trade-Off Matrix** template used by Lead/Staff engineers to resolve multi-squad architecture disagreements objectively (`Q69`):
+
+```markdown
+# RFC-014: Checkout State Management Strategy (Screen-Scoped MVI Reducer vs Standard MVVM StateFlow)
+
+* **Author:** Lead Android Engineer | **Reviewers:** Checkout, Core Platform, Payments Squads
+* **Reversibility:** Medium (per-feature reversible; shared conventions carry onboarding cost)
+
+## 1. Requirements & Constraints
+- Must survive configuration changes and external UPI process death (`SavedStateHandle` / Room).
+- Must prevent duplicate payment submissions and reject stale SDK callbacks.
+- Team consists of 2 Senior and 4 Mid-Level engineers shipping biweekly releases.
+
+## 2. Measurable Evaluation Matrix
+| Criterion | Pure MVVM + Sealed `UiState` | Strict Redux/MVI Library |
+|---|---|---|
+| **Predictable State & UDF** | High (single `StateFlow<CheckoutUiState>`) | High (explicit `Intent -> Reducer`) |
+| **Learning Curve / Velocity** | Low (standard Jetpack pattern) | Medium (middleware + effect boilerplate) |
+| **Debuggability & Stack Traces** | Direct `ViewModel` method calls | Extra action-dispatch indirection |
+| **Testability (`Turbine`)** | High with pure domain orchestrator | High with pure reducer function |
+
+## 3. Decision & Revisit Criteria
+- **Decision:** Adopt **MVVM + Sealed `UiState` + Pure Kotlin `CheckoutCoordinator`** (simplest
+  option meeting all constraints). Keep heavy side-effect logic in testable domain classes.
+- **Revisit Trigger:** Re-evaluate MVI reducer extraction if checkout flows grow past 8
+  mutually interacting sub-steps or exhibit state-transition race regressions within 2 quarters.
+```
+
+## Common mistakes & Best practices
+- **Mistake — Winning architectural debates by seniority rank ("I'm the Lead, do it my way"):** Pulling rank breeds resentment and forces engineers to maintain abstractions they don't understand. **Best practice:** Ground every choice in shared requirements, written pros/cons, and feedback from the daily maintainers.
+- **Mistake — Endlessly bike-shedding reversible choices:** Spending three architecture meetings debating minor naming or local helper placement kills velocity. **Best practice:** Classify decisions upfront as reversible (timeboxed experiment) vs hard-to-reverse (RFC review).
+- **Mistake — Giving optimistic "happy-path coding" estimates:** Ignoring test automation, design review, backend drift, and Play rollout leaves teams constantly missing sprints. **Best practice:** Include testing, edge cases, and rollout validation in every estimate.
+- **Best practice — Frame technical roadmaps around user metrics:** Pair tech-debt tasks directly with crash reduction, faster builds, or reduced QA regressions.
+
+## Internals & performance
+Why does **reversibility classification + RFC documentation** dramatically improve Android engineering velocity at scale?
+- **Build & Cognitive Scalability:** Over-engineered consensus patterns (e.g., adopting a heavy compiler-plugin framework or extra Gradle sub-layers across 15 modules without measurable gains) permanently slows Gradle configuration, annotation processing (`KSP`/`Kapt`), and onboarding. Recording **decision drivers and revisit criteria** prevents teams from repeating the same debate every six months while allowing fast course-correction when real telemetry changes.
+
+## Interview Q&A
+
+### Q69. How do you handle disagreements about architecture?
+I steer architectural disagreements away from personal preference toward **shared requirements, measurable trade-offs, and reversibility**:
+1. **Establish requirements and constraints first:** Clarify reliability targets, latency/memory limits, timeline, and who will maintain the code.
+2. **Compare options on objective criteria:** Evaluate reliability, performance, maintainability, delivery speed, and team familiarity.
+3. **Document trade-offs and consult maintainers:** Write a brief ADR/RFC summarizing pros, cons, and risks, and invite candid input from the engineers working in the code daily.
+4. **Match review rigor to reversibility:** Choose the **simplest option** that meets requirements; for **reversible** decisions run a small timeboxed experiment, and for **hard-to-reverse** decisions invest in thorough design review and risk assessment.
+5. **Commit and revisit on evidence:** Once decided, align behind consistent execution across the team and revisit calmly if new production telemetry or constraints invalidate earlier assumptions.
+
+#### Simple Example
+```text
+Two engineers disagree on whether a new Settings screen needs a 3rd-party MVI framework
+versus standard ViewModel + StateFlow.
+-> Resolution: Check requirements (4 toggles, low concurrency risk, reversible within one
+   module). Choose standard ViewModel + StateFlow—simplest option matching team familiarity.
+```
+
+#### Mid-Level Example
+```kotlin
+// Timeboxed Prototype (Reversible Decision):
+// Disagreement: Can Compose LazyColumn handle 500 product filter chips smoothly, or do we
+// need custom View caching? Run a 1-day benchmark comparison on a mid-tier release build
+// before committing across all discovery screens.
+data class SpikeBenchmarkComparison(
+    val approach: String,
+    val p95FrameDurationMs: Double,
+    val jankyFramesPercent: Double,
+    val implementationDays: Int,
+)
+// Decision follows real Macrobenchmark FrameTimingMetric numbers instead of guesses.
+```
+
+#### Complex / Production Example
+```text
+Multi-Squad Architecture Disagreement (Irreversible / High-Blast-Radius Decision):
+Four feature squads disagree on splitting `:core:network` and adopting KMP shared domain
+models vs keeping Android-only Retrofit/Room contracts ahead of a Q3 payments revamp.
+
+Lead Resolution Workflow:
+1. Constraints: Payments reliability & Q3 deadline are non-negotiable; iOS team cannot adopt
+   shared Kotlin Gradle dependencies until Q4.
+2. Criteria Matrix: Scored CI build impact, KSP/Xcode integration risk, test coverage, and
+   rollback safety across both options.
+3. Decision: Keep pure Kotlin `:core:domain` interfaces JVM-ready today (low-risk, prepares
+   future KMP boundary cleanly) while deferring cross-platform iOS/XCFramework wiring until
+   after the Q3 payments milestone.
+4. Alignment & Revisit: Documented in RFC with all squad leads signing off; scheduled a Q4
+   checkpoint once payment stability metrics hit target over two full releases.
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"When architecture disagreements arise, I start by aligning everyone on the actual requirements and constraints, then compare options against measurable criteria like reliability, performance, maintainability, delivery speed, and team familiarity. I document the trade-offs in a short RFC and gather input from the engineers who will maintain the code, picking the simplest option that satisfies the requirements. For reversible decisions I favor a small timeboxed experiment; for hard-to-reverse choices I invest more in design review and risk assessment. Once decided, I help the team execute consistently and revisit when new evidence appears."
+</Callout>
+
+## Quick revision
+- **Q69 Core Pattern:** Constraints first -> measurable criteria matrix -> simplest sufficient solution -> experiment vs deep RFC based on reversibility -> commit & revisit on evidence.
+- **Leadership Leverage:** Mentor through root-cause pairing, enforce quality via shared standards/CI gates, and protect cross-team API contracts.
+- **Estimation & Roadmaps:** Quote full lifecycle effort (contract, state/offline edges, tests, rollout) and tie tech debt to reliability/velocity gains.
+- **Ownership:** Stay accountable from RFC kickoff through 100% Play Vitals rollout verification.
+
+<QuickCheck
+  question={'Two teams strongly disagree on a hard-to-reverse architectural boundary affecting four feature modules and public SDK contracts. What should a Senior/Lead engineer do first (Q69)?'}
+  options={[
+    "Escalate immediately to management to impose the senior-most engineer's personal preference",
+    "Let each squad implement whichever architecture they prefer independently",
+    "Align on requirements and constraints first, document measurable trade-offs in an RFC with maintainer feedback, and conduct a thorough risk assessment before committing",
+    "Flip a coin and rewrite the module later if it causes production crashes"
+  ]}
+  correctIndex={2}
+  explanation={'Hard-to-reverse decisions carry high blast radius; aligning on requirements, comparing objective trade-offs in an RFC with maintainer feedback, and evaluating risk produces durable team alignment.'}
+/>
+
+## References
+- [Now in Android Modularization Learning Journey — GitHub](https://github.com/android/nowinandroid/blob/main/docs/ModularizationLearningJourney.md)
+- [MADR Architecture Decision Records — Official Documentation](https://adr.github.io/madr/)
+- [Code Quality & Static Analysis — DroidHub](/topics/code-quality-lint-detekt-coverage)

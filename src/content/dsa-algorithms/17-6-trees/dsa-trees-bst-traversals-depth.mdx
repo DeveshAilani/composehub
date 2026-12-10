@@ -1,0 +1,228 @@
+export const meta = {
+  slug: 'dsa-trees-bst-traversals-depth',
+  title: 'Trees & BSTs: Traversals, BFS vs DFS, Depth & Lowest Common Ancestor',
+  module: '17-6-trees',
+  difficulty: 'intermediate',
+  estimatedMinutes: 18,
+  tags: [
+    'trees',
+    'binary-tree',
+    'bst',
+    'bfs',
+    'dfs',
+    'traversals',
+    'lca',
+    'depth',
+    'Q101',
+  ],
+  prerequisites: ['dsa-stack-queue-deque-monotonic'],
+  related: [
+    'dsa-graphs-bfs-dfs-toposort',
+    'dsa-heap-priorityqueue-trie',
+    'dsa-12-extra-problems-senior-protocol',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q101'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 17',
+  guideTopic: '17.6',
+  order: 1,
+}
+
+# Trees & BSTs: Traversals, BFS vs DFS, Depth & Lowest Common Ancestor
+
+## Concept
+A **tree** is a connected, acyclic hierarchy of parent-child nodes—exactly like an Android `ViewGroup` hierarchy or Jetpack Compose `LayoutNode` tree. Every binary tree problem boils down to choosing the right traversal direction: **DFS** (pre-order, in-order, post-order) dives deep down one branch before returning, while **BFS** sweeps level by level using a queue.
+
+<Callout type="memory" title="Memory Hook: Tree Traversals, BSTs & Depth">
+- **DFS Orders:** **Pre-order** (`Root -> Left -> Right`) copies trees; **In-order** (`Left -> Root -> Right`) outputs BST values sorted; **Post-order** (`Left -> Right -> Root`) aggregates child heights/sizes bottom-up.
+- **BFS Level-Order:** Snapshot `val levelSize = queue.size` at the start of each outer loop iteration before draining children.
+- **Depth vs Height:** **Depth** measures steps down from the root (`0` or `1`-based); **Height** measures longest path down to a leaf.
+- **StackOverflow guard:** Recursive DFS takes `O(h)` stack space (`O(n)` on skewed trees); switch to iterative `ArrayDeque` when nesting can grow large.
+</Callout>
+
+## Why
+Every Android engineer works with trees daily: `View` hierarchies (`measure`/`layout`/`draw`), Compose `SlotTable` and `LayoutNode` trees, JSON DOM trees, and navigation graphs. In interviews, tree problems test whether you can reason recursively about **base cases and return values** (post-order aggregation like height, balance, and LCA) AND switch cleanly to iterative BFS/DFS when stack overflow or level boundaries matter.
+
+## How it works
+
+### 1. Binary Tree & Binary Search Tree (BST)
+- **Binary Tree:** Each node has at most two children (`left` and `right`), with no ordering constraint.
+- **Binary Search Tree (BST):** For every node `x`, every value in `x.left` is strictly less than `x.value`, and every value in `x.right` is strictly greater than `x.value` (clarify whether duplicates are disallowed or placed consistently).
+  - Average search/insert/delete on a **balanced** BST is **`O(log n)`**; on a **skewed** BST (e.g., inserting sorted keys `[1, 2, 3, 4, 5]`), height becomes `n` and operations degrade to **`O(n)`**.
+  - Validating a BST requires propagating `(minBound, maxBound)` ranges down the recursion—checking only `left.value < root.value < right.value` is wrong because a grandchild can violate an ancestor's bound!
+
+### 2. Tree Traversals (Pre-Order, In-Order, Post-Order)
+- **Pre-order (`Root, Left, Right`):** Process node before children. Used for serialization, cloning, and top-down path tracking.
+- **In-order (`Left, Root, Right`):** Yields elements in **non-decreasing sorted order** on a valid BST.
+- **Post-order (`Left, Right, Root`):** Compute children first, then combine at parent. Used for **height/depth (`Q101`)**, subtree sizes, tree deletion, and **Lowest Common Ancestor**.
+
+### 3. BFS (Level-Order Traversal)
+Use an `ArrayDeque<TreeNode>` queue:
+1. Enqueue `root` if non-null.
+2. While queue is non-empty, capture `val levelSize = queue.size`.
+3. Loop `repeat(levelSize)` times: dequeue node, record it, enqueue non-null `left` and `right`.
+Runs in `O(n)` time and `O(w)` space where `w` is maximum tree width (up to `n / 2` in a full binary tree).
+
+### 4. DFS vs BFS in Trees
+- **Prefer DFS** for path sums, subtree aggregation, height/balance, and serialization (`O(h)` space—much smaller than `O(n)` BFS queue on wide balanced trees).
+- **Prefer BFS** for minimum depth to a leaf, level-by-level grouping, right-side view, or finding the nearest target node without traversing an entire deep branch.
+
+### 5. Height and Depth
+- **Depth of node `u`:** Number of nodes (or edges, depending on convention—always clarify `0` vs `1` for empty/root) along the path from `root` down to `u`.
+- **Height / Max Depth (`Q101`):** `0` for `null`, `1 + maxOf(maxDepth(left), maxDepth(right))` for a non-null node (counting nodes; edge-count convention returns `-1` for `null` and `0` for a single root).
+
+### 6. Lowest Common Ancestor (LCA)
+- **In a BST (`O(h)` time, `O(1)` iterative space):** Starting from `root`, if both `p` and `q` are smaller than `curr.value`, step left; if both are larger, step right; the first split node (or equality with `p`/`q`) is the LCA!
+- **In a General Binary Tree (`O(n)` time, `O(h)` space):** Post-order DFS asks left and right subtrees for matches. If both sides return non-null, `root` is the LCA; otherwise return whichever side is non-null (or `root` itself when `root === p || root === q`).
+
+## Code example
+```kotlin
+class TreeNode(
+    val value: Int,
+    var left: TreeNode? = null,
+    var right: TreeNode? = null,
+)
+
+// 1. Validate BST using propagated Long bounds (handles Int.MIN_VALUE / Int.MAX_VALUE nodes)
+fun isValidBst(
+    node: TreeNode?,
+    minExclusive: Long = Long.MIN_VALUE,
+    maxExclusive: Long = Long.MAX_VALUE,
+): Boolean {
+    if (node == null) return true
+    val v = node.value.toLong()
+    if (v <= minExclusive || v >= maxExclusive) return false
+    return isValidBst(node.left, minExclusive, v) &&
+        isValidBst(node.right, v, maxExclusive)
+}
+
+// 2. Iterative In-Order Traversal using ArrayDeque stack (returns sorted values for BST)
+fun inorderIterative(root: TreeNode?): List<Int> {
+    val result = ArrayList<Int>()
+    val stack = ArrayDeque<TreeNode>()
+    var curr = root
+
+    while (curr != null || stack.isNotEmpty()) {
+        while (curr != null) {
+            stack.addLast(curr)
+            curr = curr.left
+        }
+        val node = stack.removeLast()
+        result.add(node.value)
+        curr = node.right
+    }
+    return result
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Validating BST by only comparing `node.left.value < node.value < node.right.value`:** Fails on `[5, 1, 6, null, null, 3, 7]` where `3` is in the right subtree of `5`! Always pass `(min, max)` bounds recursively.
+- **Mistake — Confusing node count depth vs edge count depth:** State explicitly at the start: *"Counting nodes: empty tree = `0`, single root = `1`."*
+- **Mistake — Using `LinkedList` allowing `null` elements vs `ArrayDeque`:** `kotlin.collections.ArrayDeque<TreeNode>` rejects nothing unexpected if typed non-null and stays allocation-light during BFS.
+- **Best practice — Use a sentinel `-1` return in bottom-up tree checks (like `isBalanced`):** Computing height and balance in **one `O(n)` post-order pass** avoids naive `O(n^2)` top-down re-measurements.
+
+## Internals & performance
+Why does Android avoid deep recursion when walking `View` or Compose trees? On ART, each thread stack is bounded (typically around `1 MB`, yielding roughly `4,000–10,000` frames depending on local variable slots). Deeply nested XML layouts or pathologically skewed trees can blow past the thread stack with `StackOverflowError`—which is why production layout traversals, tree serializers, and inspection tools convert DFS recursion to an explicit heap `ArrayDeque` stack.
+
+## Interview Q&A
+
+### Q101. Find the maximum depth of a binary tree
+Maximum depth (counting nodes along the longest root-to-leaf path) is solved in **`O(n)` time** via post-order DFS: return `0` for `null`, otherwise `1 + maxOf(maxDepth(root.left), maxDepth(root.right))`. Recursion uses **`O(h)` auxiliary call-stack space** (`O(log n)` for a balanced tree, `O(n)` worst case for a skewed chain), so switch to BFS or an explicit `ArrayDeque` stack when deep skewed trees risk `StackOverflowError`.
+
+#### Simple Example
+```kotlin
+// Concise Post-Order Recursive DFS: O(n) time, O(h) call stack space
+fun maxDepth(root: TreeNode?): Int {
+    if (root == null) return 0
+
+    return 1 + maxOf(
+        maxDepth(root.left),
+        maxDepth(root.right)
+    )
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Iterative BFS Level-Order using ArrayDeque: O(n) time, O(maxWidth) space
+// Zero recursion stack; naturally stops level-by-level.
+fun maxDepthBfs(root: TreeNode?): Int {
+    if (root == null) return 0
+    val queue = ArrayDeque<TreeNode>()
+    queue.addLast(root)
+    var depth = 0
+
+    while (queue.isNotEmpty()) {
+        val levelSize = queue.size
+        repeat(levelSize) {
+            val node = queue.removeFirst()
+            node.left?.let { queue.addLast(it) }
+            node.right?.let { queue.addLast(it) }
+        }
+        depth++
+    }
+    return depth
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production safe iterative DFS + single-pass Height-Balance verification:
+// 1. Iterative explicit-stack DFS avoids StackOverflowError on deep skewed UI/DOM trees.
+fun maxDepthIterativeDfs(root: TreeNode?): Int {
+    if (root == null) return 0
+    val stack = ArrayDeque<Pair<TreeNode, Int>>()
+    stack.addLast(root to 1)
+    var maxDepth = 0
+
+    while (stack.isNotEmpty()) {
+        val (node, depth) = stack.removeLast()
+        if (depth > maxDepth) maxDepth = depth
+        node.left?.let { stack.addLast(it to depth + 1) }
+        node.right?.let { stack.addLast(it to depth + 1) }
+    }
+    return maxDepth
+}
+
+// 2. Follow-up: Check if tree is height-balanced in a single O(n) pass (-1 sentinel = unbalanced)
+fun isHeightBalanced(root: TreeNode?): Boolean = balancedHeightOrMinusOne(root) != -1
+
+private fun balancedHeightOrMinusOne(node: TreeNode?): Int {
+    if (node == null) return 0
+    val leftH = balancedHeightOrMinusOne(node.left)
+    if (leftH == -1) return -1
+    val rightH = balancedHeightOrMinusOne(node.right)
+    if (rightH == -1) return -1
+
+    if (kotlin.math.abs(leftH - rightH) > 1) return -1
+    return 1 + maxOf(leftH, rightH)
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"To find the maximum depth of a binary tree (`Q101`), recursive post-order DFS returns `0` for `null` and `1 + maxOf(maxDepth(left), maxDepth(right))` in `O(n)` time and `O(h)` call-stack space. In production or for skewed trees where `h` approaches `n`, I avoid `StackOverflowError` by converting to iterative BFS level-order (`ArrayDeque` with `repeat(queue.size)`) or an explicit heap `ArrayDeque` DFS stack."
+</Callout>
+
+## Quick revision
+- **Max Depth (`Q101`):** `1 + maxOf(left, right)` in `O(n)` time and `O(h)` space; use iterative `ArrayDeque` if skewed `StackOverflowError` is a risk.
+- **BST invariant:** Propagate `(min, max)` bounds top-down (`Long` bounds avoid `Int.MIN_VALUE` edge bugs).
+- **In-order BST:** Left -> Root -> Right outputs sorted values (`O(n)`).
+- **BFS level snapshot:** Capture `val levelSize = queue.size` before looping over one tree level.
+- **LCA shortcut:** In a BST, walk down in `O(h)` time and `O(1)` space toward the first split between `p` and `q`.
+
+<QuickCheck
+  question={'What is the worst-case auxiliary space complexity of recursive maxDepth(root) on an unbalanced binary tree with n nodes?'}
+  options={[
+    'O(1)',
+    'O(log n)',
+    'O(n) because a completely skewed tree builds n nested call-stack frames',
+    'O(n log n)'
+  ]}
+  correctIndex={2}
+  explanation={'Only a height-balanced binary tree bounds recursion depth to O(log n). When every node has only one child (a skewed chain), height h equals n, consuming O(n) call-stack frames and risking StackOverflowError.'}
+/>
+
+## References
+- [kotlin.collections.ArrayDeque — Kotlin Docs](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/-array-deque/)
+- [View Hierarchy & Layout Performance — Android Developers](https://developer.android.com/topic/performance/rendering/optimizing-view-hierarchies)

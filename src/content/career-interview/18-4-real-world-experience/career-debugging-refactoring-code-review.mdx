@@ -1,0 +1,353 @@
+export const meta = {
+  slug: 'career-debugging-refactoring-code-review',
+  title: 'Real-World Android Engineering: Production Debugging, Refactor vs Rewrite & Code Reviews (Q67, Q68, Q70)',
+  module: '18-4-real-world-experience',
+  difficulty: 'advanced',
+  estimatedMinutes: 22,
+  tags: [
+    'production-debugging',
+    'play-vitals',
+    'r8-retrace',
+    'refactor-vs-rewrite',
+    'strangler-fig',
+    'code-review',
+    'release-management',
+    'Q67',
+    'Q68',
+    'Q70',
+  ],
+  prerequisites: [
+    'career-interview-rounds-project-deep-dive',
+    'code-quality-lint-detekt-coverage',
+    'mem-leakcanary-profiler-hprof',
+    'perf-profiler-perfetto-benchmarks',
+  ],
+  related: [
+    'career-leadership-architecture-disagreements',
+    'sd-scalable-checkout-and-mobile-systems',
+    'mvvm-viewmodel',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q67', 'Q68', 'Q70'],
+  interviewCount: 3,
+  guideGroup: 'GROUP 18',
+  guideTopic: '18.4',
+  order: 1,
+}
+
+# Real-World Android Engineering: Production Debugging, Refactor vs Rewrite & Code Reviews (Q67, Q68, Q70)
+
+## Concept
+Real-world Senior Android engineering begins *after* code merges: diagnosing crashes across fragmented OEM devices in **Google Play Android Vitals**, fixing **root causes instead of surface symptoms (`Q67`)**, migrating brittle legacy modules safely via incremental **Strangler-Fig refactoring (`Q68`)**, enforcing staged rollouts and CI/CD guardrails, and conducting high-leverage **code reviews (`Q70`)** that raise the entire team's engineering bar.
+
+Think of production Android systems like commercial aviation maintenance: you never swap out an entire wing mid-flight (**full rewrite without safety harnesses**), you distinguish an instrument warning light (**symptom**) from a fuel-line leak (**root cause**), and your pre-flight checklist (**CI + code review**) catches structural flaws long before takeoff (**1% staged rollout**).
+
+<Callout type="memory" title="Memory Hook: Production Craft (Q67, Q68, Q70)">
+- **Q67 (STAR + Root Cause):** Separate **observed symptom** (`NullPointerException` or ANR timeout) from **root cause** (killed process clearing in-memory token or Main-thread lock). Never invent fake impact percentages.
+- **Q68 (Refactor vs Rewrite):** Assess business risk, defect frequency, coupling, and test coverage. Migrate high-risk modules like payments **behind a stable interface** with feature flags and staged monitoring.
+- **Q70 (Senior Code Review):** Prioritize **correctness, lifecycle safety, concurrency, security, contracts, and tests** over style nits; convert repeat issues into **Detekt / Lint rules**.
+- **Play Vitals Guardrails:** Monitor `1.09%` crash and `0.47%` ANR bad-behavior thresholds across staged cohorts (`1% -> 5% -> 25% -> 100%`).
+</Callout>
+
+## Why
+Interviewers ask experience-based questions (`Q67`, `Q68`, `Q70`) to separate engineers who have only built greenfield features from Senior/Lead developers who have carried production pager risk. Patching a crash by slapping a null check over corrupted state creates silent data loss; rewriting an entire checkout module from scratch causes months of feature freeze and regression bugs; nitpicking variable names in PRs misses lifecycle leaks and concurrency races. Mastering systematic investigation, incremental migration, and force-multiplying reviews protects both users and delivery velocity.
+
+<AndroidGuideDiagram
+  type="looper-handler-anr"
+  caption="Main-thread Looper & MessageQueue bottlenecks frequently surface as Play Vitals ANR clusters during production debugging."
+/>
+
+## How it works
+
+### 1. Production Bug Debugging & STAR Storytelling (`Q67`)
+When debugging a live incident—or presenting one in an interview—structure both the investigation and story around **STAR**:
+- **Situation:** What failed, on which user flow or Android version/OEM, and what users experienced.
+- **Task:** Your specific ownership scope (triage, root-cause isolation, fix, verification).
+- **Action:** How you separated **symptom from root cause** using deobfuscated traces, breadcrumbs, reproducers, and options considered.
+- **Result:** How you verified the fix across staged rollout monitoring and regression tests—stating only real observed evidence without inventing percentages.
+
+### 2. App Crash Investigation (Play Vitals & R8 Traces)
+Production Android telemetry relies on disciplined crash hygiene:
+- **Play Console Android Vitals:** Track user-perceived crash rate (`1.09%` overall bad-behavior threshold) and user-perceived ANR rate (`0.47%` overall, `8%` per specific device model). Filter foreground user-perceived clusters first.
+- **R8 Deobfuscation & Symbols:** Upload `mapping.txt` and native debug symbols with every `.aab` build so Play Console and Crashlytics retrace obfuscated frames (`a.b.c`) back to exact Kotlin lines and line numbers (`retrace`).
+- **Privacy-Safe Breadcrumbs:** Log screen transitions, active state transitions, and HTTP error classes as custom crash keys—never PII, passwords, card details, or UPI VPAs.
+
+### 3. Performance Issues & Memory Leak Investigations
+- **UI Jank & Startup Regressions:** Capture **Perfetto** system traces on release (`profileable`) builds to inspect `Choreographer#doFrame`, lock contention (`MonitorContention`), binder IPC stalls on the Main thread, and disk I/O (`StrictMode`). See [Profiling Tools: Perfetto & Benchmarks](/topics/perf-profiler-perfetto-benchmarks).
+- **Memory Leaks & OOMs:** When `OutOfMemoryError` or rising `GC` pause clusters appear, inspect **LeakCanary** reference chains in QA and capture `.hprof` heap dumps in Android Profiler to trace shortest strong paths from GC roots (`static` singletons, uncancelled scopes, `Handler` callbacks). See [LeakCanary, Profiler & HPROF](/topics/mem-leakcanary-profiler-hprof).
+
+### 4. Architecture Migration & Technical Debt (`Q68`)
+Deciding between **incremental refactoring** and a **module rewrite** is a risk-management calculation across five factors:
+1. **Business risk & blast radius:** Can a bug double-charge customers or break login?
+2. **Defect frequency & change velocity:** Are engineers scared to touch the module?
+3. **Existing test coverage & coupling:** Can current behavior be pinned by characterization tests?
+4. **Underlying architectural constraints:** Is legacy coupling blocking core needs (e.g., Java callbacks hard-tied to `Activity` preventing Compose/Coroutines migration)?
+5. **Migration cost vs product roadmap:** Does rewriting pause critical business delivery for months?
+
+For high-risk domains like payments, apply the **Strangler-Fig pattern**: extract a stable domain interface, route callers to the interface, keep the legacy implementation intact behind a feature flag, compare behavior/telemetry across a staged rollout, and retire legacy code only after parity is proven.
+
+### 5. Code Review as a Technical Multiplier (`Q70`)
+Senior code reviews examine layers in priority order:
+1. **Correctness & Edge Cases:** Nullability, race conditions, process death, empty/retry states.
+2. **Lifecycle & Concurrency Safety:** `repeatOnLifecycle`, avoiding `GlobalScope`, rethrowing `CancellationException`, avoiding blocking I/O on `Dispatchers.Main`.
+3. **Security & Privacy:** Token handling, WebView exposure, exported components, PII scrubbing in logs.
+4. **API Contracts & Modularity:** Backward-compatible Room migrations, stable interface boundaries, no leaking third-party SDK types.
+5. **Tests & Maintainability:** Meaningful unit/Flow assertions (not tautological mocks) and clear naming.
+
+Separate **blocking issues** (`[Blocker]`) from **optional preferences** (`[Nit]`), explain *why* an issue matters, propose an actionable fix, and convert recurring patterns into automated **Detekt / custom Android Lint** rules ([Code Quality & Static Analysis](/topics/code-quality-lint-detekt-coverage)).
+
+### 6. Release Management, CI/CD & Cross-Team Collaboration
+- **Staged Rollouts & Feature Flags:** Roll production `.aab` releases progressively (`1% -> 5% -> 10% -> 25% -> 50% -> 100%`). Halt immediately if Play Vitals spikes; remember Play Console **never reuses a `versionCode`**, so hotfixes require incrementing `versionCode` or toggling a remote kill switch.
+- **CI/CD Pipelines:** Keep PR pipelines fast (`ktlint`, `Detekt`, `:domain` JVM unit tests, Android Lint) while scheduling heavy instrumentation, Compose UI suites, and Macrobenchmarks on merge/nightly runs; archive signed `.aab` + R8 `mapping.txt` per release tag.
+- **Team Collaboration & Technical Decision Making:** Align QA on testability hooks and feature-flag edge cases, coordinate backward-compatible schemas with Backend, and run blameless postmortems focused on systemic prevention (`Lint` rules, automated tests, monitoring alerts) rather than individual blame.
+
+## Code example
+Below is a **Strangler-Fig legacy payment migration** behind a stable interface and remote feature flag, plus a **CI/PR quality catch** showing how a Senior reviewer fixes silent coroutine cancellation bugs:
+
+```kotlin
+// 1. Strangler-Fig Migration Behind a Stable Interface (Q68)
+interface PaymentEngine {
+    suspend fun execute(orderId: String, amountPaise: Long): EngineResult
+}
+
+sealed interface EngineResult {
+    data class Verified(val receiptId: String) : EngineResult
+    data class Declined(val reason: String) : EngineResult
+    data object NeedsReconciliation : EngineResult
+}
+
+interface LegacyPaymentSdkWrapper {
+    fun startBlockingFlow(orderId: String, amountPaise: Long): Boolean
+}
+
+class LegacyPaymentEngineAdapter(
+    private val legacyWrapper: LegacyPaymentSdkWrapper,
+) : PaymentEngine {
+    override suspend fun execute(orderId: String, amountPaise: Long): EngineResult =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            // Isolate legacy synchronous wrapper off Main while refactoring callers
+            if (legacyWrapper.startBlockingFlow(orderId, amountPaise)) {
+                EngineResult.NeedsReconciliation
+            } else {
+                EngineResult.Declined("Legacy gateway declined")
+            }
+        }
+}
+
+class FeatureFlaggedPaymentRouter(
+    private val legacyEngine: PaymentEngine,
+    private val modernEngine: PaymentEngine,
+    private val isModernFlowEnabled: () -> Boolean,
+    private val telemetry: (engine: String, outcome: String) -> Unit,
+) : PaymentEngine {
+    override suspend fun execute(orderId: String, amountPaise: Long): EngineResult {
+        val useModern = isModernFlowEnabled()
+        val selected = if (useModern) modernEngine else legacyEngine
+        val result = selected.execute(orderId, amountPaise)
+        telemetry(if (useModern) "modern" else "legacy", result::class.simpleName.orEmpty())
+        return result
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Fixing the crash symptom instead of the root cause:** Wrapping a `NullPointerException` in `?.let {}` hides missing state initialization and causes silent broken checkouts. **Best practice:** Trace *why* the value became null (e.g., process death wiping singleton memory) and restore state cleanly from `SavedStateHandle` or Room.
+- **Mistake — Big-bang rewrites under active product shipping:** Rebuilding a live module in parallel for four months creates a diverging feature treadmill. **Best practice:** Refactor incrementally behind a domain interface, protect existing contracts with tests, and roll out behind a kill-switch flag.
+- **Mistake — Passive-aggressive or style-obsessed PR reviews:** Leaving 25 formatting comments without catching a leaked `CoroutineScope` wastes everyone's time. **Best practice:** Automate formatting with `ktlint`/`Detekt`, label blocking vs non-blocking comments clearly, and explain concurrency/lifecycle risks constructively.
+
+## Internals & performance
+- **Why R8 `mapping.txt` & Line-Number Preservation Matter:** Aggressive R8 optimization inlines small functions, merges classes, and strips source line tables unless `keepattributes SourceFile,LineNumberTable` is configured. Keeping line tables (with negligible DEX overhead) plus uploading `mapping.txt` enables Play Vitals and `retrace` to pinpoint exact Kotlin suspension state-machine labels inside production crashes.
+- **Why `runCatching` Swallows Structured Cancellation (`Q70`):** Kotlin's `runCatching { ... }` catches `Throwable`, which includes `CancellationException`. Inside `viewModelScope` or `coroutineScope`, swallowing `CancellationException` prevents parent cancellation from stopping orphaned work—causing ghost network mutations after a user navigates away.
+
+## Interview Q&A
+
+### Q67. Tell me about a difficult production issue you solved.
+Use the **STAR** structure while clearly separating the **observed symptom** from the **underlying root cause** and avoiding fabricated percentages:
+- **Situation:** Identify the broken production journey, affected user cohort/devices, and visible symptom (such as Play Vitals crash spike, checkout failure, or startup ANR).
+- **Task:** Define your investigation and remediation responsibility.
+- **Action:** Explain how you isolated root cause—retraced R8 traces, inspected breadcrumbs/Perfetto/heap dumps, checked recent feature flags or OS lifecycle edge cases, evaluated fix options, and wrote regression tests.
+- **Result:** Describe verification across QA reproduction, staged rollout (`1% -> 5% -> 25% -> 100%`), and Play Vitals cluster stabilization based solely on observed telemetry.
+
+#### Simple Example
+```kotlin
+// Symptom: Duplicate payment orders reported when users tapped Pay twice on slow 3G.
+// Root Cause: ViewModel launched a new request on every click without an in-flight guard
+// or persistent idempotency key.
+class SimplePayFix {
+    private var inFlight = false
+
+    fun onPayClicked(runPayment: () -> Unit) {
+        if (inFlight) return // Guard immediate duplicate UI dispatch
+        inFlight = true
+        runPayment()
+    }
+}
+```
+
+#### Mid-Level Example
+```text
+STAR Template (Honest Lifecycle / Process-Death Production Incident)
+- Situation: Users returning from an external UPI payment app landed back on an empty
+  cart/checkout error screen on low-RAM devices, causing anxious retry attempts.
+- Task: Identify why completed UPI payments appeared lost on return and ship a safe fix.
+- Action: Separated symptom ("UI shows blank state") from root cause (Android lmkd killed
+  the backgrounded app process during the UPI switch, wiping in-memory orderId).
+  Evaluated SharedPreferences vs SavedStateHandle/Room; persisted active {orderId,
+  attemptId} before starting the external intent and added on-resume status reconciliation.
+- Result: Verified deterministic recovery via "adb shell am kill" process-death tests,
+  shipped behind a staged rollout, and confirmed order-reconciliation events resolved
+  in production telemetry without duplicate-charge tickets on that path.
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Incident: Coroutine flow kept submitting stale analytics/checkout retries
+// after screen navigation, causing intermittent IllegalStateException crashes in Play Vitals.
+// Root Cause: Repository caught Throwable via runCatching without rethrowing CancellationException,
+// breaking structured cancellation when viewModelScope cleared.
+suspend fun safeVerifyOrder(api: suspend () -> Boolean): Result<Boolean> =
+    try {
+        Result.success(api())
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        throw ce // Preserve structured concurrency propagation!
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
+```
+
+### Q68. How do you decide whether to refactor or rewrite a legacy module?
+I weigh **business risk, defect frequency, change velocity, test coverage, coupling, and maintenance cost**:
+- **Prefer incremental refactoring** when existing business rules are valuable, poorly documented edge cases live in the current code, and behavior can be wrapped in tests and stabilized step by step.
+- **Consider a rewrite** only when fundamental structural constraints make safe evolution impractical (for instance, deeply entangled global singletons or legacy threading tied directly to UI classes) **and** the expected reliability or velocity gain outweighs migration risk.
+- **High-risk payment/checkout strategy:** Migrate behind a **stable domain interface (Strangler-Fig)**, keep the legacy implementation intact during transition, gate traffic via remote **feature flags**, compare behavior/telemetry in parallel, and roll out incrementally with monitoring.
+
+#### Simple Example
+```kotlin
+// Step 1 of incremental refactoring: wrap legacy helper behind a clean interface
+// so callers stop depending on legacy implementation details immediately.
+interface AddressValidator {
+    fun isValidPinCode(pin: String): Boolean
+}
+
+class LegacyAddressValidatorAdapter : AddressValidator {
+    override fun isValidPinCode(pin: String): Boolean =
+        LegacyGeoUtils.checkIndianPin(pin) // Legacy static call isolated here
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Step 2: Contract test suite verifies identical behavior for both Legacy & Refactored
+// implementations before switching production callers over.
+class AddressValidatorContractTest {
+    fun verifyContract(validator: AddressValidator) {
+        check(validator.isValidPinCode("560001")) { "Valid Bengaluru PIN must pass" }
+        check(!validator.isValidPinCode("000")) { "Short PIN must fail" }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Strangler-Fig migration for a legacy Payment module:
+// Traffic routes by remote flag with instant rollback and shadow parity logging.
+interface PaymentMigrationFlag {
+    fun rolloutBucket(): Bucket
+    enum class Bucket { LEGACY_ONLY, SHADOW_COMPARE, MODERN_PRIMARY }
+}
+
+class SafePaymentMigrationCoordinator(
+    private val legacy: PaymentEngine,
+    private val modern: PaymentEngine,
+    private val flag: PaymentMigrationFlag,
+    private val logMismatch: (String) -> Unit,
+) {
+    suspend fun process(orderId: String, amountPaise: Long): EngineResult =
+        when (flag.rolloutBucket()) {
+            PaymentMigrationFlag.Bucket.LEGACY_ONLY -> legacy.execute(orderId, amountPaise)
+            PaymentMigrationFlag.Bucket.SHADOW_COMPARE -> {
+                // Execute safe read-only pre-checks or compare status mapping before cutting over
+                val primary = legacy.execute(orderId, amountPaise)
+                logMismatch("compare_ready:$orderId:${primary::class.simpleName}")
+                primary
+            }
+            PaymentMigrationFlag.Bucket.MODERN_PRIMARY -> modern.execute(orderId, amountPaise)
+        }
+}
+```
+
+### Q70. How do you review code as a senior engineer?
+I prioritize **correctness, lifecycle safety, concurrency, security, API contracts, test coverage, and maintainability**:
+- **Distinguish blockers from preferences:** Mark safety/correctness bugs clearly (`[Blocker]`) and label optional readability suggestions (`[Nit]`) so PRs never stall over personal taste.
+- **Explain the "why" and offer an alternative:** Never drop cryptic comments like `"Fix this"`—explain the failure mode (e.g., Main-thread blocking, `CancellationException` swallowing, leaked context) and show a concrete Kotlin fix.
+- **Turn repeat bugs into automation:** When the same mistake appears across multiple PRs, introduce shared utilities, custom **Android Lint** checks, **Detekt** rules, or architectural templates so humans focus on logic instead of policing patterns manually.
+
+#### Simple Example
+```text
+[Nit - Non-blocking] Consider renaming `dataList` to `cartItems` for clarity.
+
+[Blocker - Lifecycle Safety] `collect` inside `LaunchedEffect(Unit)` without
+`repeatOnLifecycle` or `collectAsStateWithLifecycle` keeps upstream location/flow
+subscriptions active while the app is backgrounded. Switch to
+`collectAsStateWithLifecycle()`.
+```
+
+#### Mid-Level Example
+```kotlin
+// PR Catch: Developer wrote blocking disk/SharedPreferences read inside Compose composition
+// or dispatched Room/network inside GlobalScope.
+// Senior Reviewer Alternative:
+class SafeProfileViewModel(
+    private val repo: ProfileRepository,
+) : ViewModel() {
+    // Lifecycle-scoped StateFlow prevents leaked background work when screen exits
+    val profile = repo.observeProfile()
+        .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000), null)
+}
+```
+
+#### Complex / Production Example
+```yaml
+# Team-Multiplier Outcome from Code Review (Q70):
+# After catching 3 PRs that swallowed CancellationException or used GlobalScope,
+# codify prevention in detekt.yml + custom Lint so CI fails deterministically.
+potential-bugs:
+  SwallowedException:
+    active: true
+    ignoredExceptionTypes:
+      - 'InterruptedException'
+style:
+  ForbiddenMethodCall:
+    active: true
+    methods:
+      - 'kotlinx.coroutines.GlobalScope.launch'
+      - 'kotlinx.coroutines.GlobalScope.async'
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"In production incidents (`Q67`), I follow STAR while strictly separating the observed symptom from the root cause—using deobfuscated Play Vitals traces, Perfetto, or heap dumps and verifying fixes through staged rollouts without inventing metrics. When facing legacy debt (`Q68`), I evaluate business risk, defect rate, coupling, and test coverage, preferring incremental Strangler-Fig migration behind stable interfaces and feature flags rather than risky big-bang rewrites. And in code reviews (`Q70`), I prioritize correctness, lifecycle/concurrency safety, security, and tests—separating blockers from nits and turning recurring review feedback into automated Detekt or custom Lint rules."
+</Callout>
+
+## Quick revision
+- **Q67 (Debugging):** STAR cadence + Symptom vs Root Cause + Play Vitals/R8 `retrace`/Perfetto + honest observed verification.
+- **Q68 (Refactor vs Rewrite):** Risk + coupling + testability matrix; Strangler-Fig interface + feature flag + parity monitoring for critical paths like payments.
+- **Q70 (Code Review):** Correctness/lifecycle/concurrency/security/tests first; `[Blocker]` vs `[Nit]`; automate repeat patterns via Detekt/Lint.
+- **Release Safety:** Staged rollouts (`1% -> 5% -> 25% -> 100%`), remote kill switches, and monotonic `versionCode` hotfixes.
+
+<QuickCheck
+  question={'A legacy Android payment module has high coupling and zero unit tests, yet handles live checkout traffic daily. What is the safest Senior migration approach (Q68)?'}
+  options={[
+    "Freeze feature development for 4 months and rewrite the entire module from scratch in a separate branch",
+    "Remove all existing code immediately and replace it with a brand-new SDK in a single release",
+    "Define a stable domain interface (Strangler-Fig), wrap the legacy implementation behind it, add characterization tests, and roll out the new implementation incrementally behind a feature flag",
+    "Suppress exceptions around legacy payment methods and wait for crashes to drop"
+  ]}
+  correctIndex={2}
+  explanation={'Wrapping the legacy module behind a stable domain interface protects existing checkout callers, enables contract testing, and allows safe gradual cutover via feature flags and staged rollout monitoring.'}
+/>
+
+## References
+- [Diagnose Crashes & ANRs in Android Vitals — Android Developers](https://developer.android.com/topic/performance/vitals/crash)
+- [Release App Updates with Staged Rollouts — Play Console Help](https://support.google.com/googleplay/android-developer/answer/6346149)
+- [Shrink, Obfuscate & Retrace with R8 — Android Developers](https://developer.android.com/build/shrink-code)
+- [Code Quality: Lint, Detekt & Kover — DroidHub](/topics/code-quality-lint-detekt-coverage)
