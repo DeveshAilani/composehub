@@ -1,0 +1,291 @@
+export const meta = {
+  slug: 'coroutines-flow-coding-problems',
+  title: 'Senior Coroutines & Flow Live-Coding Problems (With Internals & Edge Cases)',
+  module: '2-6-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 15,
+  tags: ['coding-problems', 'single-flight', 'retry-backoff', 'callbackflow', 'semaphore', 'debounce', 'pagination'],
+  prerequisites: ['coroutines-flow-operators-combining', 'coroutines-practical-search-pagination-mvi', 'coroutines-mutex-semaphore-confinement'],
+  related: ['coroutines-flow-output-tricky-questions', 'coroutines-internals-cheatsheet'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.6',
+  order: 3,
+}
+
+# Senior Coroutines & Flow Live-Coding Problems
+
+## Concept
+At 5–10 YOE Senior/Lead Android interviews, live-coding rounds test whether you can architect **cancellation-safe**, **race-free** concurrency utilities from scratch: custom Flow retry operators, **Single-Flight Request Deduplicators**, bounded-concurrency batch loaders (`Semaphore` + `supervisorScope`), error-resilient search pipelines, and cancellation-safe callback bridges.
+
+<Callout type="memory" title="Memory Hook: The 4 Non-Negotiables in Concurrency Coding">
+1. **Rethrow `CancellationException`** whenever catching `Throwable` or `Exception`.
+2. **Release locks & close listeners** inside `finally` or `awaitClose { ... }`.
+3. **Never nest `Mutex.withLock`** on the same `Mutex` (not re-entrant -> deadlock).
+4. **Keep `.catch` inside `flatMapLatest`** so the outer stream survives transient errors.
+</Callout>
+
+## Why
+Every production utility tested here directly prevents real mobile outages: thundering-herd token refreshes, zombie retry loops after screen exit, unbounded socket exhaustion, and broken search streams.
+
+## How it works
+Each problem below breaks down the exact constraints, idiomatic Kotlin implementation, and Senior/Lead edge cases interviewers inspect.
+
+## Problem 1: Custom `Flow<T>.retryWithBackoff()` Operator
+**Prompt**: Implement a cold Flow extension operator that retries upstream failures up to `maxRetries`, doubling delay with jitter, without catching downstream collector errors or `CancellationException`.
+
+```kotlin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.retryWhen
+import kotlin.math.min
+import kotlin.random.Random
+
+// Custom loop version (educational)
+fun <T> Flow<T>.retryWithBackoff(
+    maxRetries: Int = 3,
+    initialDelayMs: Long = 500L,
+    maxDelayMs: Long = 8_000L,
+    factor: Double = 2.0,
+    shouldRetry: suspend (Throwable) -> Boolean = { true }
+): Flow<T> = flow {
+    require(maxRetries >= 0) { "maxRetries must be non-negative" }
+    var currentDelay = initialDelayMs
+    var attempt = 0
+
+    while (true) {
+        try {
+            collect { value -> emit(value) }
+            break
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (attempt >= maxRetries || !shouldRetry(t)) throw t
+
+            attempt++
+            val jitter = (currentDelay * Random.nextDouble(0.85, 1.15)).toLong()
+            delay(min(jitter, maxDelayMs))
+            currentDelay = min((currentDelay * factor).toLong(), maxDelayMs)
+        }
+    }
+}
+
+// Production Exception-Transparent version: retryWhen catches upstream ONLY!
+fun <T> Flow<T>.retryWithBackoffPure(
+    maxRetries: Int = 3,
+    initialDelayMs: Long = 500L,
+    maxDelayMs: Long = 8_000L,
+    shouldRetry: suspend (Throwable) -> Boolean = { true }
+): Flow<T> = retryWhen { cause, attempt ->
+    // retryWhen skips CancellationException and downstream collector exceptions automatically
+    if (attempt < maxRetries && shouldRetry(cause)) {
+        val base = min(initialDelayMs shl attempt.toInt().coerceAtMost(10), maxDelayMs)
+        delay((base * Random.nextDouble(0.85, 1.15)).toLong())
+        true
+    } else {
+        false
+    }
+}
+```
+- **Senior edge case**: In the raw `try { collect { emit(v) } } catch` implementation, a downstream exception thrown inside `.collect { throw ... }` unwinds through `emit()` and would wrongly trigger a retry! Using **`retryWhen`** guarantees strict **Exception Transparency**.
+
+## Problem 2: Single-Flight Request Deduplicator (`Mutex` + Shared `Deferred`)
+**Prompt**: If 10 coroutines concurrently request `getOrFetch("auth_token")` while uncached, fire **only 1 network call** and let all 10 coroutines await that same `Deferred` result.
+
+```kotlin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+class SingleFlightCache<K : Any, V : Any>(
+    private val loaderScope: CoroutineScope // Must carry SupervisorJob()!
+) {
+    private val mutex = Mutex()
+    private val inFlight = HashMap<K, Deferred<V>>()
+
+    suspend fun getOrFetch(key: K, fetch: suspend () -> V): V {
+        val deferred = mutex.withLock {
+            inFlight[key] ?: loaderScope.async(start = CoroutineStart.LAZY) {
+                try {
+                    fetch()
+                } finally {
+                    // NonCancellable guarantees map eviction even if cancelled mid-flight
+                    withContext(NonCancellable) {
+                        mutex.withLock { inFlight.remove(key) }
+                    }
+                }
+            }.also { created ->
+                inFlight[key] = created
+            }
+        }
+        deferred.start()
+        return deferred.await()
+    }
+}
+```
+- **Why this pattern excels**: `CoroutineStart.LAZY` creates the `Deferred` quickly inside `mutex.withLock` without running slow I/O while holding the lock, `withContext(NonCancellable)` guarantees stale `inFlight` eviction on failure/cancellation, and `SupervisorJob` on `loaderScope` isolates failures per key.
+
+## Problem 3: Bounded Parallel Batch Executor (`Semaphore` + `supervisorScope`)
+**Prompt**: Given 500 product SKUs, fetch details capped at **max 5 parallel requests**, returning `List<Result<Detail>>` in the **original index order** without letting 1 failed SKU cancel the other 499.
+
+```kotlin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+
+suspend fun <T, R> mapWithBoundedConcurrency(
+    items: List<T>,
+    maxConcurrency: Int = 5,
+    transform: suspend (T) -> R
+): List<Result<R>> = supervisorScope {
+    require(maxConcurrency > 0) { "maxConcurrency must be positive" }
+    val semaphore = Semaphore(permits = maxConcurrency)
+
+    items.map { item ->
+        async(Dispatchers.IO) {
+            semaphore.withPermit {
+                try {
+                    Result.success(transform(item))
+                } catch (c: CancellationException) {
+                    throw c // Propagate screen/scope cancellation
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                }
+            }
+        }
+    }.awaitAll() // Preserves input list order deterministically
+}
+```
+- **Trade-off**: Compared to `asFlow().flatMapMerge(concurrency = 5)`, `supervisorScope` + `Semaphore` + `awaitAll()` preserves exact input element ordering.
+
+## Problem 4: Search Debounce + Instant Clear + Error-Resilient `flatMapLatest`
+**Prompt**: Build an Android search flow where clearing the input emits immediately without waiting 300 ms, rapid typing cancels previous calls, and transient errors never break future typing.
+
+```kotlin
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+
+sealed interface SearchUi {
+    data object Empty : SearchUi
+    data object Loading : SearchUi
+    data class Success(val results: List<String>) : SearchUi
+    data class Error(val reason: String) : SearchUi
+}
+
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+fun buildSearchUiFlow(
+    rawQueries: Flow<String>,
+    apiSearch: suspend (String) -> List<String>
+): Flow<SearchUi> = rawQueries
+    .map { it.trim() }
+    .debounce { q -> if (q.isEmpty()) 0L else 300L }
+    .distinctUntilChanged()
+    .flatMapLatest { q ->
+        if (q.isEmpty()) {
+            flowOf(SearchUi.Empty)
+        } else {
+            flow {
+                emit(SearchUi.Loading)
+                emit(SearchUi.Success(apiSearch(q)))
+            }.catch { err ->
+                // Inside flatMapLatest so outer query stream keeps running after errors
+                emit(SearchUi.Error(err.message ?: "Request failed"))
+            }
+        }
+    }
+```
+
+## Problem 5: Cancellation-Safe Callback Bridges (`suspendCancellableCoroutine` & `callbackFlow`)
+**Prompt**: Bridge a single-shot SDK callback into a `suspend fun`, and a multi-shot listener into a `Flow`, ensuring zero callback leaks on cancellation or duplicate-callback crashes.
+
+```kotlin
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+interface LegacyCallback {
+    fun onResult(data: String)
+    fun onFailure(t: Throwable)
+}
+interface LegacySdk {
+    fun fetchOnce(cb: LegacyCallback): AutoCloseable
+    fun observeUpdates(cb: (Int) -> Unit): AutoCloseable
+}
+
+// One-shot callback -> suspendCancellableCoroutine
+suspend fun LegacySdk.fetchOnceAsync(): String = suspendCancellableCoroutine { cont ->
+    val handle = fetchOnce(object : LegacyCallback {
+        override fun onResult(data: String) {
+            if (cont.isActive) cont.resume(data)
+        }
+        override fun onFailure(t: Throwable) {
+            if (cont.isActive) cont.resumeWithException(t)
+        }
+    })
+    cont.invokeOnCancellation { handle.close() }
+}
+
+// Multi-shot stream -> callbackFlow + awaitClose
+fun LegacySdk.updatesFlow(): Flow<Int> = callbackFlow {
+    val handle = observeUpdates { value ->
+        trySend(value)
+    }
+    awaitClose {
+        handle.close()
+    }
+}
+```
+
+## Real-world Android scenario
+Combining `SingleFlightCache` for OAuth refresh, `mapWithBoundedConcurrency` for offline sync batches, and `buildSearchUiFlow` for catalog discovery covers the majority of real production concurrency challenges in Senior Android codebases.
+
+## Common mistakes & best practices
+- **Using raw `try { collect { emit(...) } } catch` instead of `retryWhen`**: Violates Exception Transparency by catching downstream collector crashes.
+- **Running slow `fetch()` inside `mutex.withLock` in `SingleFlightCache`**: Blocks unrelated cache keys waiting on the lock—create a `LAZY` `Deferred` inside the lock and await outside it.
+- **Omitting `if (cont.isActive)` on buggy legacy SDK callbacks**: Prevents `IllegalStateException: Already resumed` if a third-party callback fires twice.
+
+## Quick revision
+- `retryWhen` preserves Exception Transparency automatically (`retry` never catches `CancellationException` or downstream throws).
+- `SingleFlightCache`: `Mutex` protects map lookup/insertion only; `NonCancellable` handles cleanup in `finally`.
+- `Semaphore` + `supervisorScope` + `awaitAll()` preserves batch order and isolates item failures.
+- `suspendCancellableCoroutine` (1-shot) vs `callbackFlow` + `awaitClose` (multi-shot).
+
+<QuickCheck
+  question={'In Problem 2 (`SingleFlightCache`), why is `withContext(NonCancellable) { mutex.withLock { inFlight.remove(key) } }` placed inside `finally`?'}
+  options={[
+    'To keep failed requests cached permanently',
+    'So even if the coroutine is cancelled mid-flight, suspending cleanup (`mutex.withLock`) runs cleanly to remove the dead Deferred from `inFlight`',
+    'Because NonCancellable speeds up HashMap lookups',
+    'Because Mutex cannot be unlocked without NonCancellable'
+  ]}
+  correctIndex={1}
+  explanation="Once a coroutine is cancelled, calling suspending functions (like mutex.withLock inside finally) throws CancellationException immediately unless wrapped in withContext(NonCancellable)—which ensures stale entries are always evicted."
+/>
+
+## References
+- [Cancellation and NonCancellable](https://kotlinlang.org/docs/cancellation-and-timeouts.html#run-non-cancellable-block)
+- [retryWhen API Reference](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/retry-when.html)
+- [Mutex & Semaphore Reference](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.sync/)

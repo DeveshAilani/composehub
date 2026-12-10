@@ -1,0 +1,133 @@
+export const meta = {
+  slug: 'viewmodel-store-internals',
+  title: 'ViewModel Internals: ViewModelProvider, ViewModelStore, CreationExtras & Retention',
+  module: '5-7-viewmodel-internals',
+  difficulty: 'advanced',
+  estimatedMinutes: 13,
+  tags: ['viewmodel-internals', 'viewmodelstore', 'viewmodelprovider', 'creationextras', 'savedstatehandle', 'nonconfigurationinstances'],
+  prerequisites: ['mvvm-viewmodel'],
+  related: ['process-death-restoration', 'remember-saveable', 'coroutines-flow-integration', 'mvi-udf'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 05',
+  guideTopic: '5.7',
+  order: 1,
+}
+
+# `ViewModel` Internals: `ViewModelProvider`, `ViewModelStore`, `CreationExtras` & Retention
+
+## Concept
+A `ViewModel` survives screen rotation not through magic serialization, but because **`ComponentActivity` retains its `ViewModelStore` in memory across configuration changes** via `NonConfigurationInstances` (`onRetainNonConfigurationInstance`). Meanwhile, `ViewModelProvider`, `ViewModelStoreOwner`, and `CreationExtras` cooperate to look up cached instances or construct fresh ones with `SavedStateHandle` and coroutine scopes attached.
+
+<Callout type="memory" title="Memory Hook: Rotation Retains Heap, Process Death Uses SavedStateHandle">
+- **Configuration change** (`isChangingConfigurations == true`): Same OS process -> `ViewModelStore` map survives intact in memory!
+- **Process death** (OS kills background app): Heap is wiped -> `ViewModel` is recreated fresh, restoring lightweight state via `SavedStateHandle` (`Bundle` / `SavedStateRegistry`).
+</Callout>
+
+## Why
+Every senior Android engineer eventually gets asked: *"How does a `ViewModel` survive rotation without leaking the old `Activity`, and why doesn't it survive process death?"* Understanding `ViewModelStoreOwner`, `CreationExtras`, `NonConfigurationInstances`, and `CloseableCoroutineScope` prevents memory leaks, broken DI factories, and lost user input when Android kills backgrounded apps.
+
+## How it works
+
+### 1. The Four Core Classes Inside Jetpack Lifecycle ViewModel
+1. **`ViewModelStore`**: Internally wraps a `MutableMap<String, ViewModel>` keyed by canonical class name (or custom key). Calling `clear()` loops over all stored ViewModels and calls `clear()` -> `onCleared()` plus closing all registered `Closeable` / `AutoCloseable` resources (`viewModelScope`).
+2. **`ViewModelStoreOwner`**: Implemented by `ComponentActivity`, `Fragment`, and Navigation `NavBackStackEntry`. Exposes `val viewModelStore: ViewModelStore`.
+3. **`ViewModelProvider`**: Given a `ViewModelStoreOwner`, a `ViewModelProvider.Factory`, and `CreationExtras`, checks `store[key]`. If present and type-compatible, returns the cached instance immediately; otherwise invokes `factory.create(modelClass, extras)` and stores the new instance in `ViewModelStore`.
+4. **`CreationExtras`**: A stateless immutable/mutable key-value map (`APPLICATION_KEY`, `SAVED_STATE_REGISTRY_OWNER_KEY`, `VIEW_MODEL_STORE_OWNER_KEY`, custom keys) replacing stateful factory subclasses like legacy `AbstractSavedStateViewModelFactory`. `viewModelFactory { initializer { ... } }` reads `createSavedStateHandle()` directly from extras.
+
+### 2. How Rotation Retention Works (`NonConfigurationInstances`)
+Walk through what happens when the user rotates the phone:
+1. Old `Activity` is about to be destroyed. `ActivityThread` sees `isChangingConfigurations == true`.
+2. `ComponentActivity.onRetainNonConfigurationInstance()` packages the `ViewModelStore` inside a `NonConfigurationInstances` wrapper object and hands it to `ActivityThread` (`ActivityClientRecord.lastNonConfigurationInstances`).
+3. Old `Activity` runs `onDestroy()`, explicitly **skipping** `viewModelStore.clear()` because `isChangingConfigurations` is `true`. Old `Activity` and its `View` tree become eligible for GC!
+4. New `Activity` starts `onCreate()`, queries `lastNonConfigurationInstance`, re-attaches the **exact same `ViewModelStore`**, and `by viewModels()` retrieves the exact same `ViewModel` instance in memory.
+5. When the user finally backs out (`finish()` with `isChangingConfigurations == false`), `ComponentActivity` registers a `LifecycleEventObserver` on `ON_DESTROY` that executes `viewModelStore.clear()` -> `onCleared()`.
+
+### 3. `SavedStateHandle`, Coroutines (`viewModelScope`) & Compose
+- **`SavedStateHandle`**: Hooks into `SavedStateRegistry` on the owner (`Activity`/`Fragment`/`NavBackStackEntry`). Small key-value data (search query, selected tab, nav args) writes into the Android `Bundle` during `onSaveInstanceState` and survives **process death**. `savedStateHandle.getStateFlow(key, default)` keeps UI reactive while persisting changes automatically.
+- **`viewModelScope`**: Attached lazily to the ViewModel via `addCloseable(VIEW_MODEL_SCOPE_KEY, CloseableCoroutineScope(...))` using `SupervisorJob() + Dispatchers.Main.immediate`. When `ViewModelStore.clear()` runs, `Closeable.close()` cancels `coroutineContext` automatically—no manual `onCleared()` job cancellation needed!
+- **ViewModel with Compose**:
+  - `viewModel()` (without Navigation) attaches to the nearest `LocalViewModelStoreOwner` (usually the host `Activity` or `Fragment`).
+  - `hiltViewModel()` inside a `NavHost` scopes the ViewModel to that screen's `NavBackStackEntry` (`ViewModelStoreOwner`)—living as long as the destination remains on the back stack, or scoped to a parent navigation graph (`hiltViewModel(parentEntry)`) to share checkout state across multiple steps!
+
+## Code example
+```kotlin
+// Modern ViewModelProvider.Factory using CreationExtras + SavedStateHandle + Closeable cleanup
+class OrderDetailViewModel(
+    private val repository: OrderRepository,
+    private val savedStateHandle: SavedStateHandle
+) : ViewModel() {
+
+    val noteDraft: StateFlow<String> = savedStateHandle.getStateFlow("delivery_note", "")
+
+    init {
+        // Any resource registered via addCloseable is closed automatically before onCleared()
+        addCloseable {
+            // Cleanup custom listener or streaming socket handle
+        }
+    }
+
+    fun updateNote(text: String) {
+        savedStateHandle["delivery_note"] = text
+    }
+
+    companion object {
+        val REPO_KEY = object : CreationExtras.Key<OrderRepository> {}
+
+        val Factory: ViewModelProvider.Factory = viewModelFactory {
+            initializer {
+                val repo = checkNotNull(this[REPO_KEY]) { "Missing OrderRepository in CreationExtras" }
+                val handle = createSavedStateHandle()
+                OrderDetailViewModel(repo, handle)
+            }
+        }
+    }
+}
+
+// Usage in ComponentActivity passing custom CreationExtras safely:
+class OrderActivity : ComponentActivity() {
+    private val viewModel: OrderDetailViewModel by viewModels(
+        factoryProducer = { OrderDetailViewModel.Factory },
+        extrasProducer = {
+            MutableCreationExtras(defaultViewModelCreationExtras).apply {
+                set(OrderDetailViewModel.REPO_KEY, (application as ShopApp).orderRepository)
+            }
+        }
+    )
+}
+```
+
+## Common mistakes & Best practices
+- **Holding `Activity`, `View`, or `Context` inside `ViewModel`**: Because `ViewModelStore` outlives the rotated `Activity` inside `NonConfigurationInstances`, holding any reference to the old `Activity` (or an anonymous callback capturing it) leaks the entire destroyed View hierarchy! If a `ViewModel` needs system services, inject `@ApplicationContext` or use `AndroidViewModel` sparingly.
+- **Confusing configuration-change retention with process-death restoration**: In-memory `MutableStateFlow` fields inside `ViewModel` wipe out if Android kills the background app under memory pressure. Persist user-entered inputs, filters, and IDs in `SavedStateHandle` (under `Bundle` size limits) or Room/DataStore.
+- **Scoping `viewModel()` to Activity inside Compose `NavHost`**: Using `androidx.lifecycle.viewmodel.compose.viewModel()` without a `NavBackStackEntry` owner leaks screen ViewModels for the entire `Activity` lifetime instead of clearing them when the screen pops off the back stack.
+
+## Internals & performance
+- **Why `ViewModelProvider` uses `Dispatchers.Main.immediate` in `viewModelScope`**: Launching a coroutine from the Main Thread executes synchronously up to the first `suspend` point without posting an extra message to `Looper`, avoiding 1-frame UI delay.
+- **Hilt `ViewModelComponent` tie-in**: `@HiltViewModel` generates a `HiltViewModelFactory` reading `CreationExtras`; dependencies annotated `@ViewModelScoped` are allocated once per `ViewModel` instance and cleared alongside `ViewModel.onCleared()` via `RetainedLifecycle`.
+- **`Bundle` transaction ceiling**: `SavedStateHandle` writes into the IPC `Binder` transaction buffer (`~1 MB` process-wide limit). Never save large `List<Product>` payloads or bitmaps inside `SavedStateHandle`—save only IDs and reload from Room/network after process recreation.
+
+## Quick revision
+- `ViewModelProvider` checks `ViewModelStore` (a `Map<String, ViewModel>`) owned by `ViewModelStoreOwner` (`Activity`, `Fragment`, `NavBackStackEntry`).
+- Rotation keeps `ViewModelStore` alive via `ComponentActivity`'s `NonConfigurationInstances` when `isChangingConfigurations == true`.
+- Permanent exit (`finish()` or popped `NavBackStackEntry`) invokes `ViewModelStore.clear()`, cancelling `viewModelScope` and calling `onCleared()`.
+- `CreationExtras` passes `Application`, `SavedStateHandle`, and custom factory keys statelessly.
+- `SavedStateHandle` persists small state across **process death**, while `ViewModel` retains in-memory objects across **rotation**.
+
+<QuickCheck
+  question={'During a device screen rotation, why does ComponentActivity NOT destroy the ViewModel inside ViewModelStore?'}
+  options={[
+    "ViewModel is automatically serialized to SQLite during onPause()",
+    "ComponentActivity sees isChangingConfigurations == true, retains ViewModelStore in NonConfigurationInstances, and skips viewModelStore.clear() during onDestroy()",
+    "Android marks ViewModel instances with android:persistent in the manifest",
+    "CoroutineScope catches DestroyException and restarts the ViewModel"
+  ]}
+  correctIndex={1}
+  explanation="When isChangingConfigurations is true, ComponentActivity hands its ViewModelStore to ActivityThread via onRetainNonConfigurationInstance() and skips clearing it in onDestroy(), reattaching the exact same store to the new Activity."
+/>
+
+## References
+- [ViewModel overview & SavedStateHandle (Android Developers)](https://developer.android.com/topic/libraries/architecture/viewmodel)
+- [ViewModelProvider & CreationExtras APIs](https://developer.android.com/topic/libraries/architecture/viewmodel/viewmodel-factories)
+- [Saving UI states (Configuration changes vs Process death)](https://developer.android.com/topic/libraries/architecture/saving-states)

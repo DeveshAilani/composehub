@@ -1,0 +1,261 @@
+export const meta = {
+  slug: 'kotlin-coding-problems-senior',
+  title: 'Senior/Lead Kotlin Coding Problems & Machine Coding Patterns',
+  module: '1-6-kotlin-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 15,
+  tags: ['coding-problems', 'lru-cache', 'debounce', 'deep-flatten', 'retry', 'rate-limiter', 'interview'],
+  prerequisites: ['collections-functional-api', 'coroutines-structured-concurrency', 'oop-pillars-abstract-vs-interface'],
+  related: ['kotlin-output-tricky-questions', 'kotlin-memory-hooks-cheatsheet'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.6',
+  order: 3,
+}
+
+# Senior/Lead Kotlin Coding Problems & Machine Coding Patterns
+
+## Concept
+Senior and Lead Android live-coding rounds blend **data structures, concurrency safety, and idiomatic Kotlin**. Rather than obscure competitive-programming tricks, interviewers test whether you can build **thread-safe LRU caches**, search debouncers, iterative flatteners, exponential backoff retries, monotonic token-bucket rate limiters, and **clean Kotlin refactors** without deadlocks, `StackOverflowError`, or swallowed cancellations.
+
+<Callout type="memory" title="Memory Hook: What Senior Live-Coding Graders Check">
+1. **Concurrency safety**: `@Synchronized` or `Mutex` protecting shared mutable state (`LinkedHashMap` is not thread-safe!).
+2. **Coroutine hygiene**: Always rethrow `CancellationException` inside generic `catch (t: Throwable)` retry loops.
+3. **Edge cases**: `capacity <= 0`, monotonic time (`System.nanoTime()` instead of `currentTimeMillis()`), and iterative `ArrayDeque` over deep recursion.
+</Callout>
+
+## Why
+Every problem below maps directly to real Android infrastructure: bitmap/API memory caches, search bars, nested JSON/UI tree flattening, resilient network retries, SDK analytics throttling, and refactoring legacy Java-style utilities.
+
+## How it works: 6 Senior Coding Solutions
+
+### Problem 1: Thread-Safe `O(1)` LRU Cache (`LinkedHashMap` vs `Mutex`)
+```kotlin
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+// Version A: Classic Thread-Safe LRU via LinkedHashMap (accessOrder = true)
+class ThreadSafeLruCache<K : Any, V : Any>(
+    private val maxEntries: Int
+) {
+    init {
+        require(maxEntries > 0) { "maxEntries must be positive" }
+    }
+
+    private val map = object : LinkedHashMap<K, V>(maxEntries, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>): Boolean {
+            return size > maxEntries
+        }
+    }
+
+    @Synchronized
+    fun get(key: K): V? = map[key]
+
+    @Synchronized
+    fun put(key: K, value: V): V? = map.put(key, value)
+
+    @Synchronized
+    fun size(): Int = map.size
+}
+
+// Version B: Coroutine-Safe LRU (never holds OS thread lock across suspension)
+class SuspendLruCache<K : Any, V : Any>(
+    private val maxEntries: Int
+) {
+    init { require(maxEntries > 0) }
+    private val mutex = Mutex()
+    private val map = object : LinkedHashMap<K, V>(maxEntries, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>) = size > maxEntries
+    }
+
+    suspend fun getOrPut(key: K, loader: suspend () -> V): V {
+        mutex.withLock { map[key] }?.let { return it }
+        val loaded = loader()
+        return mutex.withLock {
+            map.getOrPut(key) { loaded }
+        }
+    }
+}
+```
+- **Complexity**: `O(1)` amortized `get` and `put`, `O(maxEntries)` space. To prevent thundering herds when 5 coroutines request the same uncached key simultaneously, store `Deferred<V>` values (Single-Flight deduplication).
+
+### Problem 2: Search Debouncer (Flow Idiomatic vs Standalone Class)
+```kotlin
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+fun buildSearchResultsFlow(
+    queries: Flow<String>,
+    searchApi: suspend (String) -> List<String>
+): Flow<List<String>> = queries
+    .map { it.trim() }
+    .debounce(300L)
+    .distinctUntilChanged()
+    .flatMapLatest { cleanQuery ->
+        if (cleanQuery.isEmpty()) flowOf(emptyList())
+        else flow { emit(searchApi(cleanQuery)) }
+            .catch { emit(emptyList()) }
+    }
+
+class CoroutineDebouncer(
+    private val waitMs: Long = 300L,
+    private val scope: CoroutineScope
+) {
+    private var debounceJob: Job? = null
+
+    fun submit(action: suspend () -> Unit) {
+        debounceJob?.cancel()
+        debounceJob = scope.launch {
+            delay(waitMs)
+            action()
+        }
+    }
+}
+```
+- **Key distinction**: `debounce(300)` delays firing until typing pauses for 300ms, while `flatMapLatest` cancels any **already in-flight** API call if a newer query emits later.
+
+### Problem 3: Iterative `deepFlatten` (Handling `100k+` Nesting Without StackOverflow)
+```kotlin
+// Production solution: Iterative stack via ArrayDeque preserving exact left-to-right order
+fun deepFlatten(input: List<*>): List<Any?> {
+    val result = mutableListOf<Any?>()
+    val stack = ArrayDeque<Any?>()
+
+    for (i in input.lastIndex downTo 0) {
+        stack.addLast(input[i])
+    }
+
+    while (stack.isNotEmpty()) {
+        when (val current = stack.removeLast()) {
+            is List<*> -> {
+                for (i in current.lastIndex downTo 0) {
+                    stack.addLast(current[i])
+                }
+            }
+            else -> result.add(current)
+        }
+    }
+    return result
+}
+```
+- **Complexity**: `O(N)` total elements time, `O(D)` heap stack space (immune to JVM thread stack overflow).
+
+### Problem 4: Retry with Exponential Backoff, Jitter & Cancellation Safety
+```kotlin
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.min
+import kotlin.random.Random
+import kotlinx.coroutines.delay
+
+suspend fun <T> retryWithBackoff(
+    maxRetries: Int = 3,
+    initialDelayMs: Long = 500L,
+    maxDelayMs: Long = 10_000L,
+    factor: Double = 2.0,
+    shouldRetry: (Throwable) -> Boolean = { true },
+    block: suspend () -> T
+): T {
+    require(maxRetries >= 0) { "maxRetries must be non-negative" }
+    var currentDelay = initialDelayMs
+
+    for (attempt in 0..maxRetries) {
+        try {
+            return block()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t // Never swallow cancellation!
+            if (attempt == maxRetries || !shouldRetry(t)) throw t
+
+            val jitter = (currentDelay * Random.nextDouble(0.8, 1.2)).toLong()
+            delay(jitter.coerceAtMost(maxDelayMs))
+            currentDelay = min(maxDelayMs.toDouble(), currentDelay * factor).toLong()
+        }
+    }
+    error("Unreachable")
+}
+```
+
+### Problem 5: Thread-Safe Monotonic Token-Bucket Rate Limiter
+```kotlin
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+class TokenBucketRateLimiter(
+    private val capacity: Int,
+    private val refillPerSecond: Double,
+    private val nanoTimeProvider: () -> Long = System::nanoTime // Injected for deterministic tests
+) {
+    private val mutex = Mutex()
+    private var tokens: Double = capacity.toDouble()
+    private var lastRefillNanos: Long = nanoTimeProvider()
+
+    suspend fun tryAcquire(cost: Int = 1): Boolean {
+        require(cost in 1..capacity)
+        return mutex.withLock {
+            val now = nanoTimeProvider()
+            val elapsedSeconds = ((now - lastRefillNanos).coerceAtLeast(0L)) / 1_000_000_000.0
+            tokens = (tokens + elapsedSeconds * refillPerSecond).coerceAtMost(capacity.toDouble())
+            lastRefillNanos = now
+
+            if (tokens >= cost) {
+                tokens -= cost
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+```
+- **Why inject `nanoTimeProvider`**: Makes elapsed-time refill tests 100% deterministic without `Thread.sleep`!
+
+### Problem 6: Idiomatic Kotlin Refactoring Challenge
+```kotlin
+data class CartLineItem(val price: Int, val active: Boolean)
+data class Cart(val items: List<CartLineItem>, val coupon: String? = null)
+
+// Idiomatic Kotlin: shallow, top-level nullable receiver extension, Sequence pipeline
+fun Cart?.calculateDiscountedTotal(): Int {
+    val activeTotal = this?.items
+        ?.asSequence()
+        ?.filter(CartLineItem::active)
+        ?.sumOf(CartLineItem::price)
+        ?: return 0
+
+    return if (coupon != null) (activeTotal * 9) / 10 else activeTotal
+}
+```
+
+## Common mistakes & Best practices
+- **Forgetting `accessOrder = true` or synchronization on `LinkedHashMap`**: Without `accessOrder = true`, `LinkedHashMap` behaves as FIFO insertion order rather than LRU; without `@Synchronized`/`Mutex`, concurrent access corrupts linked nodes.
+- **Using `System.currentTimeMillis()` for elapsed durations**: Wall-clock time can jump backward or forward on NTP sync or timezone updates; always use `System.nanoTime()` or `TimeSource.Monotonic`.
+- **Swallowing `CancellationException` in retry wrappers**: Always rethrow `CancellationException` before deciding whether to retry.
+
+## Internals & performance
+- Notice how Problem 6 uses `.asSequence()` before `.filter` and `.sumOf`, eliminating intermediate `ArrayList` allocations while keeping the calculation shallow via an early `?: return 0` (`Nothing`).
+
+## Quick revision & Senior Coding Checklist
+- LRU Cache: `LinkedHashMap(cap, 0.75f, true)` + `removeEldestEntry` + `@Synchronized`/`Mutex`.
+- Search Pipeline: `trim()` → `debounce(300)` → `distinctUntilChanged()` → `flatMapLatest` with inner `.catch`.
+- Deep Flatten: Iterative `ArrayDeque` pushed in reverse (`lastIndex downTo 0`) preserves exact order.
+- Retries: Exponential backoff + random jitter + mandatory `if (t is CancellationException) throw t`.
+- Rate Limiter: Monotonic `System.nanoTime()` injected for deterministic unit testing + `Mutex`.
+
+<QuickCheck
+  question={'Why should a Token Bucket / elapsed-timer utility use `System.nanoTime()` instead of `System.currentTimeMillis()`?'}
+  options={[
+    "currentTimeMillis() throws SecurityException on Android 14+",
+    "currentTimeMillis() follows wall-clock time which can jump backwards/forwards on NTP sync or user timezone edits, whereas nanoTime() is monotonic",
+    "nanoTime() returns UTC epoch milliseconds automatically",
+    "nanoTime() runs without allocating a Long object"
+  ]}
+  correctIndex={1}
+  explanation="Elapsed timers and rate limiters must always measure monotonic time (`System.nanoTime()` or `kotlin.time.TimeSource.Monotonic`) so OS clock adjustments never freeze or grant infinite tokens."
+/>
+
+## References
+- [Kotlin Coroutines Synchronization (Mutex)](https://kotlinlang.org/docs/shared-mutable-state-and-concurrency.html)
+- [Kotlin Collections & ArrayDeque](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin.collections/-array-deque/)
+- [Flow Operators (debounce & flatMapLatest)](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/debounce.html)

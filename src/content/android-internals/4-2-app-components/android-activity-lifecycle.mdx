@@ -1,0 +1,272 @@
+export const meta = {
+  slug: 'android-activity-lifecycle',
+  title: 'Activity & Full Activity Lifecycle: Transitions, Launch Modes & Edge Cases',
+  module: '4-2-app-components',
+  difficulty: 'intermediate',
+  estimatedMinutes: 12,
+  tags: ['activity', 'lifecycle', 'launch-modes', 'back-stack', 'multi-window', 'Q21'],
+  prerequisites: ['android-os-art-zygote'],
+  related: ['android-fragment-lifecycle', 'android-config-changes-process-death', 'coroutines-android-lifecycle-scopes'],
+  isImportant: true,
+  interviewQuestions: ['Q21'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 04',
+  guideTopic: '4.2',
+  order: 1,
+}
+
+# Activity & Full Activity Lifecycle: Transitions, Launch Modes & Edge Cases
+
+## Concept
+An **Activity** is a system-managed entry point and window host for a screen (or single-Activity Compose/Fragment app). Its lifecycle is a state machine managed by `ActivityTaskManagerService` (`ATMS`) through **six core callbacks** (`onCreate`, `onStart`, `onResume`, `onPause`, `onStop`, `onDestroy`) that coordinate initialization, visibility, foreground focus, and resource teardown.
+
+<Callout type="memory" title="Memory Hook: Lifecycle Pairs & Multi-Window">
+- **Entire lifetime**: `onCreate()` (setup once) ↔ `onDestroy()` (teardown, **not guaranteed** on OS kill!).
+- **Visible lifetime**: `onStart()` (register UI observers) ↔ `onStop()` (release heavy resources, save durable data).
+- **Foreground focus**: `onResume()` (active input/camera) ↔ `onPause()` (briefly pause—runs in split-screen too!).
+- **A → B order**: `A.onPause()` finishes **before** `B.onCreate() → B.onStart() → B.onResume()`, then `A.onStop()`.
+</Callout>
+
+## Why
+Lifecycle bugs cause the nastiest production regressions: duplicating observers on every `onStart()`, saving critical user edits only inside `onDestroy()` (which Android skips when killing background apps under memory pressure), or blocking `onPause()` with disk I/O so the incoming screen freezes mid-transition.
+
+## How it works
+
+### 1. The Six Core Callbacks & Symmetric Pairs
+1. **`onCreate(savedInstanceState: Bundle?)`**: Runs once per Activity instance. Calls `setContentView` or `setContent { }`, initializes UI binding, and restores transient UI state from `savedInstanceState` (or `SavedStateHandle` via `ViewModel`).
+2. **`onStart()`**: Activity becomes **visible** on screen, though not yet in focus. Register visual observers (`repeatOnLifecycle(STARTED)`).
+3. **`onResume()`**: Activity moves to the **top of the resumed stack** and receives user touch/keyboard input. Start exclusive foreground components (camera preview, high-frequency sensor listeners, active animations).
+4. **`onPause()`**: Activity loses input focus while potentially remaining **partially visible** (for example, a translucent dialog Activity, permission prompt, or the unfocused pane in split-screen / Picture-in-Picture mode). Keep `onPause()` fast—never run network calls, database transactions, or `SharedPreferences.commit()` here.
+5. **`onStop()`**: Activity is completely **no longer visible** (replaced by a full-screen Activity or user pressed Home). Release CPU/battery-heavy UI listeners and persist unsaved drafts asynchronously. Notice that on Android 9+ (API 28+), `onSaveInstanceState()` runs **after `onStop()`**; on earlier versions it ran before `onStop()`.
+6. **`onRestart()`**: Invoked only when returning to a stopped Activity before `onStart()` (for example, pressing Back from Activity B to Activity A).
+7. **`onDestroy()`**: Called when calling `finish()`, during configuration-change recreation (`isChangingConfigurations == true`), or when the system reclaims the Activity. **Never** rely on `onDestroy()` to save user data—under low memory, Android's LMKD kills the process directly after `onStop()`.
+
+### 2. Activity A → Activity B Exact Callback Sequence
+When `ActivityA` calls `startActivity(Intent(this, ActivityB::class.java))`:
+1. **`ActivityA.onPause()`** executes first (Android waits briefly for `onPause()` to return before launching B!).
+2. **`ActivityB.onCreate()` → `ActivityB.onStart()` → `ActivityB.onResume()`** runs so B renders on screen.
+3. **`ActivityA.onStop()`** runs once B completely covers A (if B uses a translucent theme, `ActivityA` stays paused and **never** hits `onStop()`).
+4. When the user presses Back from B to A: **`ActivityB.onPause()`** → **`ActivityA.onRestart()` → `ActivityA.onStart()` → `ActivityA.onResume()`** → **`ActivityB.onStop()` → `ActivityB.onDestroy()`**.
+
+### 3. Launch Modes & Task Back Stack
+Launch modes (`android:launchMode` in manifest or `Intent` flags) control how tasks reuse existing Activity instances:
+- **`standard` (default)**: Always creates a new instance on top of the caller's task.
+- **`singleTop`** (`FLAG_ACTIVITY_SINGLE_TOP`): Reuses the existing instance **only if it is already at the top** of the task, delivering the new `Intent` to `onNewIntent(intent)` instead of calling `onCreate()`. Crucial for deep links or notification taps while already viewing that screen.
+- **`singleTask`**: Finds an existing instance in the task, **clears every Activity above it** (`onDestroy()`), and delivers `onNewIntent(intent)`. Commonly used for root home/dashboard Activities.
+- **`singleInstance` / `singleInstancePerTask`**: Isolates the Activity into its own task (used for specialized launchers, call screens, or lock-screen overlays; avoid in normal multi-screen flows).
+
+## Code example
+Observing lifecycle cleanly, handling `onNewIntent()` on `singleTop` deep links, and distinguishing normal finish from rotation:
+
+```kotlin
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+
+class CheckoutActivity : ComponentActivity() {
+    private val deepLinkOrderId = MutableStateFlow<String?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        deepLinkOrderId.value = intent?.getStringExtra("order_id")
+
+        // Collect safely only while Activity is at least STARTED
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                deepLinkOrderId.collect { id ->
+                    if (id != null) renderOrder(id)
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // Update getIntent() so future config-change recreations read the latest Intent!
+        setIntent(intent)
+        deepLinkOrderId.value = intent.getStringExtra("order_id")
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Safe place to trigger async draft persistence (Room / WorkManager)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing) {
+            // User explicitly left; ViewModel.onCleared() will follow
+        } else if (isChangingConfigurations) {
+            // Rotating / theme change; ViewModelStore is preserved
+        }
+    }
+
+    private fun renderOrder(orderId: String) { /* update UI */ }
+}
+```
+
+## Common mistakes & best practices
+- **Forgetting `setIntent(intent)` inside `onNewIntent()`**: If the user taps a push notification (`singleTop`) and later rotates the phone, `getIntent()` inside `onCreate()` still returns the old launch `Intent` unless you called `setIntent(intent)`.
+- **Calling `finish()` inside `onCreate()` without early `return`**: Code after `finish()` inside `onCreate()` still executes, and Android jumps straight to `onDestroy()` skipping `onStart()`/`onResume()`. Always `return` right after `finish()`.
+- **Doing heavy work in `onPause()`**: Delays the next Activity's `onCreate()` and causes visible navigation stutter or ANRs. Move heavy state saving to `onStop()` (or proactively as the user edits) on background threads.
+- **Using `singleTask` on a deep-linked detail Activity**: Pops the user's entire intermediate back stack unexpectedly; prefer standard/singleTop with clean Navigation back stack management.
+
+## Internals & performance
+`ActivityTaskManagerService` drives Activity transitions via asynchronous Binder `ClientTransaction` items queued onto the app's main `Handler` (`ActivityThread.H`). On Android 10+ (API 29+), **multi-resume** allows multiple visible Activities in split-screen/multi-window to be in `RESUMED` simultaneously, though only one window holds top input focus (`onTopResumedActivityChanged(isTopResumedActivity)`).
+
+## Interview Q&A
+
+### Q21. Explain the Activity lifecycle.
+The Activity lifecycle coordinates how Android initializes, displays, pauses, stops, and tears down a screen through six primary callbacks:
+- **`onCreate()`**: Runs once for the Activity instance; inflates UI (`setContentView` / `setContent`) and restores saved state.
+- **`onStart()`**: Activity becomes visible to the user (ideal for lightweight UI state collection via `repeatOnLifecycle(STARTED)`).
+- **`onResume()`**: Activity enters the foreground interactive state (start camera preview, active sensors, or input focus).
+- **`onPause()`**: Activity loses foreground focus while possibly staying visible (permission dialog, translucent overlay, or split-screen). Must stay fast so transitions never stall.
+- **`onStop()`**: Activity is completely hidden. Release heavy listeners and trigger durable background saves.
+- **`onDestroy()`**: Final callback on `finish()`, configuration recreation, or low-memory eviction—**never guaranteed** if the OS kills the process directly after `onStop()`.
+
+At a Senior level, I separate **UI lifecycle** from **data lifecycle**: screen state lives in `ViewModel` (`ViewModelStore` survives configuration changes), small transient state lives in `SavedStateHandle`, and critical business records are persisted to Room/DataStore before `onStop()`—never inside `onDestroy()`. I also watch for transition ordering (`A.onPause` completes before `B.onCreate`/`onStart`/`onResume`, followed by `A.onStop`), `singleTop` `onNewIntent` updates with `setIntent(intent)`, and multi-window `onTopResumedActivityChanged`.
+
+#### Simple Example
+```kotlin
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+
+class LifecycleLogActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        println("onCreate (restoring=${savedInstanceState != null})")
+    }
+
+    override fun onStart() { super.onStart(); println("onStart - visible") }
+    override fun onResume() { super.onResume(); println("onResume - interactive") }
+    override fun onPause() { super.onPause(); println("onPause - losing focus") }
+    override fun onStop() { super.onStop(); println("onStop - hidden") }
+    override fun onDestroy() { super.onDestroy(); println("onDestroy - tearing down") }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+class DraftViewModel : ViewModel() {
+    private val _status = MutableStateFlow("Draft Ready")
+    val status = _status.asStateFlow()
+    fun saveDraftAsync() { /* persist to Room via viewModelScope / repository */ }
+}
+
+class EditorActivity : ComponentActivity() {
+    private val viewModel: DraftViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        lifecycleScope.launch {
+            // Automatically stops collecting in onStop() and restarts in onStart()
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.status.collect { renderStatus(it) }
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Persist draft before process can be killed in background
+        viewModel.saveDraftAsync()
+    }
+
+    private fun renderStatus(text: String) { /* update TextView/UI */ }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+
+// Production handling for:
+// 1. Multi-window camera ownership (onTopResumedActivityChanged on API 29+)
+// 2. singleTop deep-link updates without losing state on rotation
+// 3. Distinguishing rotation vs explicit finish in onDestroy
+class ScannerActivity : ComponentActivity() {
+    private var hasCameraLease = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // Critical: replace cached intent so rotation uses the newest deep link
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        // In split-screen, two activities are RESUMED, but only one has top focus!
+        if (isTopResumedActivity && !hasCameraLease) {
+            hasCameraLease = true
+            acquireCameraScanner()
+        } else if (!isTopResumedActivity && hasCameraLease) {
+            hasCameraLease = false
+            releaseCameraScanner()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing) {
+            clearTemporaryScanCache()
+        }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) { /* parse URI */ }
+    private fun acquireCameraScanner() {}
+    private fun releaseCameraScanner() {}
+    private fun clearTemporaryScanCache() {}
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Answer (Q21)">
+"The Activity lifecycle moves through `onCreate`, `onStart`, `onResume`, `onPause`, `onStop`, and `onDestroy`. `onStart`/`onStop` govern visibility, while `onResume`/`onPause` govern foreground focus—so in split-screen or translucent dialogs, `onPause` runs without `onStop`. Never rely on `onDestroy` to save critical data because Android can kill stopped processes directly; save state in `onStop` or reactively, keep UI state in `ViewModel` + `SavedStateHandle`, keep `onPause` fast, and call `setIntent(intent)` inside `onNewIntent`."
+</Callout>
+
+## Quick revision
+- Lifecycle scopes: `onCreate`/`onDestroy` (instance), `onStart`/`onStop` (visible), `onResume`/`onPause` (interactive).
+- Activity A → B runs `A.onPause` → `B.onCreate/onStart/onResume` → `A.onStop`.
+- `onDestroy()` is **not guaranteed** during low-memory process termination.
+- Update `setIntent(intent)` inside `onNewIntent()` on `singleTop`/`singleTask` screens.
+- Use `onTopResumedActivityChanged()` for exclusive hardware (camera/mic) in multi-window mode.
+
+<QuickCheck
+  question={'When Activity A launches full-screen Activity B, in what order do the callbacks execute?'}
+  options={[
+    'A.onPause -> A.onStop -> B.onCreate -> B.onStart -> B.onResume',
+    'A.onPause -> B.onCreate -> B.onStart -> B.onResume -> A.onStop',
+    'B.onCreate -> B.onStart -> A.onPause -> A.onStop -> B.onResume',
+    'A.onStop -> A.onDestroy -> B.onCreate -> B.onResume'
+  ]}
+  correctIndex={1}
+  explanation="Android pauses Activity A first so it releases focus cleanly, then creates, starts, and resumes Activity B so the new screen renders immediately, and finally stops Activity A once B is fully visible."
+/>
+
+## References
+- [The Activity Lifecycle (Android Developers)](https://developer.android.com/guide/components/activities/activity-lifecycle)
+- [Tasks and the back stack](https://developer.android.com/guide/components/activities/tasks-and-back-stack)
+- [Multi-window support & multi-resume](https://developer.android.com/develop/ui/views/layout/support-multi-window-mode)

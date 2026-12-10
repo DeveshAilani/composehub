@@ -1,0 +1,142 @@
+export const meta = {
+  slug: 'coroutines-testing-scheduler',
+  title: 'runTest, TestCoroutineScheduler, StandardTestDispatcher vs UnconfinedTestDispatcher',
+  module: '2-6-interview-prep',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['testing', 'runtest', 'testcoroutinescheduler', 'standardtestdispatcher', 'unconfinedtestdispatcher'],
+  prerequisites: ['coroutines-android-lifecycle-scopes'],
+  related: ['coroutines-testing-backgroundscope', 'coroutines-start-modes'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.6',
+  order: 1,
+}
+
+# `runTest`, `TestCoroutineScheduler`, `StandardTestDispatcher` vs `UnconfinedTestDispatcher`
+
+## Concept
+Unit testing asynchronous coroutines should never sleep through real `delay(10_000)` waits or flake on CI threads. `kotlinx-coroutines-test` provides **`runTest`**, powered by a single virtual-time engine called **`TestCoroutineScheduler`**, paired with two `TestDispatcher` modes: **`StandardTestDispatcher`** (queued, step-by-step deterministic) and **`UnconfinedTestDispatcher`** (eager execution until first suspension).
+
+<Callout type="memory" title="Memory Hook: Queued vs Eager on One Virtual Clock">
+- **`TestCoroutineScheduler`**: Shared virtual clock skipping `delay()` in 0 ms real time via `runCurrent()`, `advanceTimeBy()`, and `advanceUntilIdle()`.
+- **`StandardTestDispatcher` (Default)**: Queues `launch` tasks until you call `runCurrent()` or `advanceUntilIdle()`—ideal for asserting intermediate `Loading` -> `Success` states.
+- **`UnconfinedTestDispatcher`**: Runs `launch` eagerly until the first suspension point—handy for concise tests when intermediate loading states aren't asserted.
+</Callout>
+
+## Why
+Running `runBlocking` in JVM unit tests blocks for real wall-clock `delay()` durations, fails when `Dispatchers.Main` (`MainLooper`) is absent on the JVM, and introduces flaky multi-thread timing races. `runTest` virtualizes both `delay()` time and dispatcher execution onto one deterministic scheduler.
+
+## How it works
+1. **`runTest` & `TestScope` Scheduling**:
+   - `runTest` creates a `TestScope` backed by a `TestCoroutineScheduler` and defaults to **`StandardTestDispatcher`**.
+   - At the end of `runTest`, it runs `advanceUntilIdle()` to flush queued virtual-time tasks and waits up to the real-time timeout for any real-thread work (`Dispatchers.IO`).
+   - **Timeout configuration (`-Dkotlinx.coroutines.test.default_timeout`)**: The default timeout is **60 seconds**, which you can tune globally on the JVM via `-Dkotlinx.coroutines.test.default_timeout=10s` (or per test via `runTest(timeout = 10.seconds)`) so hung tests fail fast in CI instead of stalling suites for a full minute!
+   - `TestCoroutineScheduler` virtualizes coroutine **`delay()`** on linked `TestDispatcher`s only—it cannot skip `Thread.sleep()` or un-injected `Dispatchers.IO`.
+2. **Driving the Virtual Clock**:
+   - **`runCurrent()`**: Executes tasks scheduled at the current virtual timestamp (`currentTime`) without moving the clock forward.
+   - **`advanceTimeBy(ms)`**: Advances virtual time by `ms` and runs tasks scheduled strictly *before* `currentTime + ms`. Call **`runCurrent()`** immediately afterward to run tasks scheduled **at exact `currentTime + ms`**!
+   - **`advanceUntilIdle()`**: Advances virtual time continuously until the scheduler queue drains completely.
+3. **One-Scheduler Rule (`MainDispatcherRule`)**:
+   - Call `Dispatchers.setMain(testDispatcher)` in `@Before` / JUnit `TestWatcher` and pass the same `testDispatcher` (or `testScheduler`) into injected dispatchers. `runTest` automatically detects and shares the `TestCoroutineScheduler` already attached to `Dispatchers.Main`.
+
+<CoroutinesDiagram
+  type="runtest-scheduler"
+  caption="Compare StandardTestDispatcher (queued until runCurrent) vs UnconfinedTestDispatcher (eager execution)."
+/>
+
+## Code example
+```kotlin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
+import kotlin.time.Duration.Companion.seconds
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainDispatcherRule(
+    val testDispatcher: TestDispatcher = StandardTestDispatcher()
+) : TestWatcher() {
+    override fun starting(description: Description) = Dispatchers.setMain(testDispatcher)
+    override fun finished(description: Description) = Dispatchers.resetMain()
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SearchDebounceTest {
+    @get:Rule
+    val mainRule = MainDispatcherRule()
+
+    @Test
+    fun `debounces search for 300ms using virtual time`() = runTest(timeout = 10.seconds) {
+        var apiCalls = 0
+        var latestJob: Job? = null
+
+        fun onType() {
+            latestJob?.cancel()
+            latestJob = launch {
+                delay(300)
+                apiCalls++
+            }
+        }
+
+        onType()
+        advanceTimeBy(200)
+        runCurrent()
+        assertEquals(0, apiCalls)
+
+        onType()
+        advanceTimeBy(300)
+        runCurrent() // Executes tasks scheduled AT exact 500ms!
+        assertEquals(1, apiCalls)
+    }
+}
+```
+
+## Real-world Android scenario
+Testing an exponential-backoff uploader (`1s -> 2s -> 4s -> 8s`) takes 15 real seconds under `runBlocking`. Under `runTest` + `StandardTestDispatcher`, verifying all retry timestamps and intermediate `Uploading` -> `Retrying` -> `Failed` emissions finishes in ~2 ms—and setting `-Dkotlinx.coroutines.test.default_timeout=10s` in Gradle `testOptions` catches forgotten infinite flows quickly in CI.
+
+## Common mistakes & best practices
+- **Forgetting `runCurrent()` after `advanceTimeBy(300)`**: Tasks scheduled *at exact `t == 300`* remain queued until `runCurrent()` runs.
+- **Creating two separate `TestCoroutineScheduler` instances**: Passing a fresh `StandardTestDispatcher()` inside both `MainDispatcherRule` and a test helper creates two independent virtual clocks, causing timeout failures. Reuse `testScheduler` or share one rule dispatcher.
+- **Calling `Thread.sleep()` or un-injected `Dispatchers.IO` inside code under test**: Virtual time skips `delay()` on `TestDispatcher`s only—always inject `CoroutineDispatcher`s into repositories!
+
+## Internals & performance
+Because `runTest` executes `TestDispatcher` coroutines deterministically on the test thread via virtual timestamps, coroutine unit tests run with zero thread-context-switch flakiness across thousands of CI executions.
+
+## Quick revision
+- `runTest` uses `TestCoroutineScheduler` (virtualizes `delay()`, never `Thread.sleep()`).
+- Configure timeout globally via `-Dkotlinx.coroutines.test.default_timeout=10s` (default 60s).
+- `StandardTestDispatcher` queues launches (`runCurrent()`, `advanceTimeBy()`, `advanceUntilIdle()`); `UnconfinedTestDispatcher` enters eagerly.
+- Always call `runCurrent()` after `advanceTimeBy(ms)` when asserting tasks at exact `ms`.
+- Share one `TestCoroutineScheduler` across `MainDispatcherRule` and injected dispatchers.
+
+<QuickCheck
+  question={'In `runTest { val d = StandardTestDispatcher(testScheduler); launch(d) { delay(500); done = true }; advanceTimeBy(500); assertTrue(done) }`, why can `assertTrue(done)` fail without `runCurrent()`?'}
+  options={[
+    'StandardTestDispatcher ignores delay(500)',
+    '`advanceTimeBy(500)` moves virtual time to 500ms without automatically executing tasks scheduled AT exact 500ms until `runCurrent()` runs',
+    'launch(d) runs on Dispatchers.IO instead of testScheduler',
+    'runTest requires UnconfinedTestDispatcher for launch'
+  ]}
+  correctIndex={1}
+  explanation="In kotlinx-coroutines-test, advanceTimeBy(500) executes tasks scheduled at < 500ms. Tasks scheduled to resume at exact 500ms require calling runCurrent() (or advanceUntilIdle())."
+/>
+
+## References
+- [Testing Kotlin Coroutines on Android](https://developer.android.com/kotlin/coroutines/test)
+- [runTest & TestCoroutineScheduler API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-test/kotlinx.coroutines.test/run-test.html)

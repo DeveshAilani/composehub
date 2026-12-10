@@ -1,0 +1,141 @@
+export const meta = {
+  slug: 'screenshot-testing',
+  title: 'Screenshot Testing: Compose Preview Tool, Roborazzi & Paparazzi',
+  module: '9-9-compose-testing',
+  difficulty: 'advanced',
+  estimatedMinutes: 9,
+  tags: ['screenshot-testing', 'visual-regression', 'paparazzi', 'roborazzi', 'preview-screenshot', 'ci'],
+  prerequisites: ['testing-accessibility'],
+  related: ['compose-setup-preview', 'material3-theming'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.9',
+  order: 2,
+}
+
+# Screenshot Testing: Visual Regression & Golden Diffs
+
+## Concept
+**Screenshot testing** renders composables into images and compares them against approved reference ("golden") snapshots in CI. While unit and semantics tests confirm *logic and text*, screenshot tests catch **visual regressions**—clipped badges, broken Dark Mode contrast, RTL mirroring bugs, and overlapping text at `1.5x` accessibility font scales.
+
+## Why
+Design systems and multi-screen apps routinely evolve shared themes, typography, and spacing tokens. Running fast host-JVM screenshot tests on every pull request catches pixel regressions across dozens of screen configurations in seconds without booting an emulator.
+
+## How it works
+
+### Three Major Compose Screenshot Testing Approaches
+| Tool | Rendering Engine | Test Target | Key Strengths |
+|---|---|---|---|
+| **Official Compose Preview Screenshot Testing** | AGP Native Test Suites + LayoutLib | `@Preview` functions inside `src/screenshotTest/` | Zero boilerplate—reuses existing `@Preview` annotations; IDE diff viewer |
+| **Roborazzi** (`io.github.takahirom.roborazzi`) | Robolectric Native Graphics (`@GraphicsMode(NATIVE)`) | `ComposeTestRule` + full Android unit tests | Works seamlessly with interactions (`performClick()`), Navigation, and Robolectric |
+| **Paparazzi** (`app.cash.paparazzi`) | LayoutLib directly (no Robolectric) | `paparazzi.snapshot { ... }` | Very fast JVM execution across multiple `DeviceConfig` profiles |
+
+## Code example
+
+### 1. Official Compose Preview Screenshot Testing (AGP Test Suites)
+```kotlin
+// src/screenshotTest/kotlin/com/lenskart/ui/ProductCardScreenshotTests.kt
+class ProductCardScreenshotTests {
+
+    @Preview(name = "Light", showBackground = true)
+    @Preview(name = "Dark", uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+    @Preview(name = "LargeFont", fontScale = 1.5f, showBackground = true)
+    @Composable
+    fun ProductCardVisualStates() {
+        LenskartTheme {
+            EyewearCard(
+                name = "Ray-Ban Aviator Polarized",
+                price = 12999,
+                onAddToCart = {}
+            )
+        }
+    }
+}
+// Record baselines: ./gradlew updateScreenshotTest
+// Verify in CI:     ./gradlew validateScreenshotTest
+```
+
+### 2. Roborazzi (JVM + Robolectric + `ComposeTestRule`)
+```kotlin
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class CheckoutScreenshotTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun checkoutErrorBanner_rtlAndDarkTheme() {
+        composeRule.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                LenskartTheme(darkTheme = true) {
+                    CheckoutSummaryScreen(
+                        uiState = CheckoutUiState.Error("Payment declined—retry"),
+                        onRetry = {}
+                    )
+                }
+            }
+        }
+        composeRule.onRoot().captureRoboImage("src/test/screenshots/checkout_error_rtl_dark.png")
+    }
+}
+// Record: ./gradlew recordRoborazziDebug
+// Verify: ./gradlew verifyRoborazziDebug
+```
+
+### 3. Paparazzi (Fast LayoutLib Snapshots)
+```kotlin
+class DesignSystemPaparazziTest {
+    @get:Rule
+    val paparazzi = Paparazzi(
+        deviceConfig = DeviceConfig.PIXEL_5,
+        theme = "android:Theme.Material.Light.NoActionBar"
+    )
+
+    @Test
+    fun productBadge_lightAndLargeFont() {
+        paparazzi.snapshot(name = "badge_default") {
+            LenskartTheme { GoldMembershipBadge() }
+        }
+    }
+}
+// Record: ./gradlew recordPaparazziDebug
+// Verify: ./gradlew verifyPaparazziDebug
+```
+
+## Lenskart-inspired scenario
+- **Design system matrix:** Every component in `:core:ui` (`ProductCard`, `PriceBadge`, `FilterChip`, `PrescriptionForm`) runs automated snapshots across **Light + Dark**, **Font Scale `1.0f` vs `1.5f`**, and **LTR vs RTL** locales on every PR.
+- **Pull-request review:** When a designer updates button corner radii, `./gradlew updateScreenshotTest` regenerates goldens and uploads visual diffs directly in CI artifacts for reviewer sign-off.
+
+## Common mistakes
+- **Loading real network images inside screenshot tests:** Async network images (`AsyncImage`) make tests flaky or blank. Always register a deterministic `Coil` `FakeImageLoaderEngine` returning local drawables synchronously!
+- **Unfrozen timestamps or continuous animations:** Live `System.currentTimeMillis()` clocks or `rememberInfiniteTransition` produce pixel diffs on every run—inject a fixed `Clock` and pause `mainClock` (`autoAdvance = false`) or guard with `LocalInspectionMode`.
+- **Cross-OS anti-aliasing diffs:** Linux CI and macOS local machines can render subtle pixel differences unless tests run consistently via Dockerized CI or matched LayoutLib/Robolectric versions with small perceptual tolerance (`0.5%`–`1%`).
+
+## Internals & performance
+- Running host-JVM LayoutLib / Robolectric screenshot suites executes hundreds of visual checks in ~10–30 seconds without provisioning Android emulators.
+- Store golden PNGs with **Git LFS** (or dedicated artifact storage) so repository clone sizes stay compact as screenshot counts grow into the hundreds.
+
+## Quick revision
+- Screenshot tests catch layout clipping, contrast, RTL, and font-scaling bugs missed by logic tests.
+- Choose **Official Compose Preview Screenshot Testing** for `@Preview` coverage, **Roborazzi** for interactive `ComposeTestRule` Robolectric tests, or **Paparazzi** for fast LayoutLib snapshots.
+- Eliminate flakiness by mocking `Coil` `ImageLoader`, freezing clocks, and pausing animations.
+- Record baselines intentionally (`updateScreenshotTest` / `recordRoborazziDebug` / `recordPaparazziDebug`) and verify on CI PRs.
+
+<QuickCheck
+  question="What is the biggest cause of flaky Compose screenshot tests on CI?"
+  options={[
+    "Using immutable data classes",
+    "Unmocked network AsyncImage requests, running animations, or dynamic timestamps/clocks",
+    "Testing Dark Mode alongside Light Mode",
+    "Setting fontScale = 1.5f"
+  ]}
+  correctIndex={1}
+  explanation="Async image loading, live clocks, and active animations produce different pixel frames across runs. Always inject fake/local images, fixed clocks, and deterministic animation timing."
+/>
+
+## References
+- [Compose Preview Screenshot Testing](https://developer.android.com/studio/preview/compose-screenshot-testing)
+- [Roborazzi (GitHub)](https://github.com/takahirom/roborazzi)
+- [Paparazzi (GitHub)](https://github.com/cashapp/paparazzi)

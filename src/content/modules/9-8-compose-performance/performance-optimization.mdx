@@ -1,0 +1,269 @@
+export const meta = {
+  slug: 'performance-optimization',
+  title: 'Compose Performance Optimization: Profiling, Baseline Profiles & Metrics',
+  module: '9-8-compose-performance',
+  difficulty: 'advanced',
+  estimatedMinutes: 13,
+  tags: ['performance', 'baseline-profiles', 'macrobenchmark', 'recomposition', 'graphicslayer', 'perfetto', 'q45'],
+  prerequisites: ['compiler-stability-skipping', 'lazy-column-grid'],
+  related: ['recomposition-skipping', 'animatable', 'snapshot-applier-composer'],
+  isImportant: true,
+  interviewQuestions: ['Q45'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.8',
+  order: 1,
+}
+
+# Compose Performance Optimization: Profiling, Baseline Profiles & Metrics
+
+## Concept
+Jetpack Compose performance optimization is a measurement-driven workflow across three targets: **minimizing unnecessary recomposition**, **deferring high-frequency state reads out of Composition into Layout/Draw**, and **shipping Baseline Profiles** so ART ahead-of-time compiles Compose's unbundled runtime paths on install.
+
+<Callout type="memory">
+- **Measure in Release + R8 (or `profileable`):** Debug builds run without R8 optimizations and include live-edit/tooling overhead—never judge frame timing in debug mode!
+- **Tooling stack:** Layout Inspector (recomposition counts), Compose Compiler Reports (`reportsDestination`), Perfetto (`runtime-tracing`), and Jetpack Macrobenchmark.
+- **Golden rule:** Measure first → isolate bottleneck phase (Composition vs Layout vs Draw) → fix → re-measure.
+</Callout>
+
+## Why
+To hit smooth 60/120fps rendering (`16.6ms` / `8.3ms` frame budgets), avoiding wasted work matters everywhere. Because Compose runs in your APK rather than Android's precompiled OS boot image, first-run JIT compilation and naive list/state patterns cause noticeable scroll jank unless profiled and tuned properly.
+
+## How it works
+
+### 1. Recomposition & State Optimizations
+- **Stable `key` + `contentType` in Lazy layouts:** Prevents destroying and recreating `LayoutNode`s when lists reorder or mix item types.
+- **Push state reads down:** Pass `{ state.value }` lambdas or `State<T>` into leaf composables so parent containers skip recomposing.
+- **`remember` / ViewModel offloading:** Move filtering, sorting, and `DateTimeFormatter` creation out of composable bodies into `ViewModel` (`Dispatchers.Default`) or `remember(key1, key2)`.
+- **`derivedStateOf`:** Use specifically when Snapshot `State` inputs change more frequently than the derived result (e.g., `listState.firstVisibleItemIndex > 0`).
+- **Stability & Strong Skipping:** Even with Kotlin 2.0.20+ Strong Skipping Mode, stabilize types that allocate new instances per emission (`@Immutable`, `kotlinx.collections.immutable`, `stabilityConfigurationFiles`).
+
+<ComposeDiagram
+  type="phases"
+  caption="Deferring state reads to Layout or Draw skips earlier phases and eliminates unnecessary recompositions."
+/>
+
+### 2. Layout & Draw Optimizations
+- **`Modifier.graphicsLayer { }` & `Modifier.offset { }`:** Keep animated transforms, alpha, and drag offsets out of Composition.
+- **`Modifier.drawWithCache { }`:** Cache `Path`, `Brush`, and `Shader` instances across draw ticks.
+- **Avoid `SubcomposeAsyncImage` and `SubcomposeLayout` in scrolling items:** Use `AsyncImage` with fixed `aspectRatio(...)` so Coil measures once without extra subcomposition passes.
+
+### 3. Profiling & Baseline Profiles
+- **Layout Inspector:** Enable *Show Recomposition Counts* in Android Studio to spot composables flashing red during scroll or typing.
+- **Compose Compiler Metrics:** Inspect `*-composables.txt` to check `restartable` / `skippable` percentages and unstable parameter types.
+- **Perfetto + Compose Tracing:** Add `androidx.compose.runtime:runtime-tracing` (`tracing-perfetto`) to pinpoint exact `@Composable` names taking milliseconds inside Macrobenchmark system traces.
+- **Baseline Profiles (`BaselineProfileRule`):** Generates `baseline-prof.txt` covering cold startup and primary scroll journeys so Google Play AOT-compiles Compose classes on install via Cloud Profiles / ART.
+
+## Code example
+```kotlin
+// ❌ Bad: runs filter on every recomposition + missing key & contentType
+@Composable
+fun SlowProductList(products: List<Product>, query: String) {
+    val filtered = products.filter { it.name.contains(query, ignoreCase = true) }
+    LazyColumn {
+        items(filtered) { ProductCard(it) }
+    }
+}
+
+// ✅ Good: filtered list memoized/computed safely + stable key & contentType
+@Composable
+fun FastProductList(products: List<Product>, query: String) {
+    val filtered = remember(products, query) {
+        products.filter { it.name.contains(query, ignoreCase = true) }
+    }
+    LazyColumn {
+        items(
+            items = filtered,
+            key = { it.id },
+            contentType = { "product_card" }
+        ) { product ->
+            ProductCard(product)
+        }
+    }
+}
+
+// Baseline Profile generator test (baselineprofile Gradle module)
+@RunWith(AndroidJUnit4::class)
+class LenskartBaselineProfileGenerator {
+    @get:Rule
+    val rule = BaselineProfileRule()
+
+    @Test
+    fun generateCatalogStartupAndScrollProfile() {
+        rule.collect(
+            packageName = "com.lenskart.app",
+            includeInStartupProfile = true
+        ) {
+            pressHome()
+            startActivityAndWait()
+            // Scroll the primary product feed so LazyVerticalGrid & Coil hot paths get AOT compiled
+            val feed = device.findObject(By.res("catalog_grid"))
+            feed?.fling(Direction.DOWN)
+            device.waitForIdle()
+        }
+    }
+}
+```
+
+## Lenskart-inspired scenario
+A product listing with 200 eyewear frames stutters during fast flings:
+1. Macrobenchmark (`FrameTimingMetric`) in release mode confirms `frameDurationCpuMs` P90 exceeds `18ms`.
+2. Perfetto with `runtime-tracing` isolates long `Compose:recompose` slices inside `ProductGridCard` because an unannotated `:domain` `PriceTag` model allocates new wrappers and `SubcomposeAsyncImage` triggers extra subcompositions.
+3. Switching to `AsyncImage`, adding `key` + `contentType`, stabilizing `:domain` models via `stability_config.conf`, and shipping a `BaselineProfileRule` drops P90 frame times under `7ms`.
+
+## Common mistakes
+- **Profiling in debug builds:** Debug builds disable R8, keep Live Edit/debug checks active, and skip ART AOT optimization—always profile `nonMinifiedRelease` / `benchmark` (`isProfileable = true`).
+- **Sprinkling `remember`, `@Stable`, or `derivedStateOf` blindly without measuring:** Unnecessary `derivedStateOf` adds snapshot tracking overhead; false `@Immutable` annotations silently break UI updates.
+- **Heavy I/O, image decoding, or regex parsing inside composables:** Always run sorting, JSON parsing, and formatting in background coroutines (`ViewModel` / `Dispatchers.Default`).
+
+## Interview Q&A
+
+### Q45. How do you optimize a slow Compose screen?
+
+As a Senior/Lead engineer, I never optimize blindly—I follow a strict **measure → diagnose → fix → verify** workflow:
+
+1. **Reproduce in a representative Release / Profileable build:**
+   Never benchmark Compose in debug mode (debug tooling and unoptimized bytecode distort numbers dramatically). Run on a mid-tier physical device using a `benchmark` / `nonMinifiedRelease` build with R8 enabled.
+2. **Measure across the pipeline:**
+   - **Macrobenchmark + Perfetto (`runtime-tracing`):** Capture `StartupTimingMetric` and `FrameTimingMetric` (`P50` / `P90` / `P99` frame durations) to see whether frames stall in **Composition**, **Layout**, **Drawing**, or **Main-thread work** (image decoding, JSON mapping).
+   - **Layout Inspector:** Check live **recomposition counts** and skip counts while scrolling or typing.
+   - **Compose Compiler Reports:** Audit `*-composables.txt` and `*-classes.txt` for non-skippable composables or unstable domain models.
+3. **Apply targeted fixes by root cause:**
+   - **Excess recomposition:** Push `State` reads down into leaf composables (`{ state.value }`), move filtering/sorting out of composition into `ViewModel` (`Dispatchers.Default`) or `remember(keys)`, use `derivedStateOf` when inputs mutate faster than output, and stabilize models allocating new instances per frame (`@Immutable`, `ImmutableList`, `stability_config.conf`—important even under Kotlin 2.0.20+ Strong Skipping!).
+   - **Slow Lazy lists:** Ensure unique `key = { it.id }` and `contentType`, replace `SubcomposeAsyncImage` with `AsyncImage`, and pre-size images with `aspectRatio(...)`.
+   - **Animation / Draw jank:** Defer animated/scroll reads to `Modifier.offset { }` (Layout) or `Modifier.graphicsLayer { }` (Draw), and cache `Path`/`Brush` allocations via `Modifier.drawWithCache`.
+   - **First-run startup & scroll jank:** Generate and ship **Baseline Profiles** covering cold startup and main scrolling journeys.
+4. **Verify with repeatable benchmarks:** Confirm `P90` frame duration and janky-frame percentage improve in Macrobenchmark before merging.
+
+#### Simple Example
+```kotlin
+@Composable
+fun OptimizedRowList(products: List<Product>, cartCountProvider: () -> Int) {
+    Column {
+        // Only CartBadge reads cartCount -> list below never recomposes when badge increments
+        CartBadge(countProvider = cartCountProvider)
+
+        LazyColumn {
+            items(
+                items = products,
+                key = { it.id },                 // Enables LayoutNode & remembered state reuse
+                contentType = { "product_row" }  // Enables pool reuse for matching templates
+            ) { product ->
+                ProductRow(product)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CartBadge(countProvider: () -> Int) {
+    Text(text = "Cart: ${countProvider()}")
+}
+```
+
+#### Mid-Level Example
+```kotlin
+@Composable
+fun SmoothScrollCatalogItem(
+    product: Product,
+    isPressed: Boolean,
+    onClick: () -> Unit
+) {
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.97f else 1f,
+        label = "card_press_scale"
+    )
+
+    Card(
+        onClick = onClick,
+        // Defers scale animation state read to GPU Draw phase (skips Composition & Layout!)
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+    ) {
+        Row(Modifier.padding(12.dp)) {
+            // AsyncImage + fixed aspectRatio lets Coil decode exact pixel dimensions without SubcomposeLayout
+            AsyncImage(
+                model = product.imageUrl,
+                contentDescription = product.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(84.dp)
+                    .clip(MaterialTheme.shapes.small)
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(product.name, style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Macrobenchmark verification + ViewModel background sorting + stability config:
+// 1. Move heavy filter/sort off Composition onto Dispatchers.Default in ViewModel
+@HiltViewModel
+class CatalogPerfViewModel @Inject constructor(
+    private val repo: ProductRepository
+) : ViewModel() {
+    private val query = MutableStateFlow("")
+    private val sortOrder = MutableStateFlow(SortOrder.POPULAR)
+
+    val uiItems: StateFlow<ImmutableList<ProductUi>> = combine(
+        repo.observeProducts(),
+        query.debounce(200),
+        sortOrder
+    ) { items, q, sort ->
+        withContext(Dispatchers.Default) {
+            items.asSequence()
+                .filter { q.isBlank() || it.name.contains(q, ignoreCase = true) }
+                .sortedWith(sort.comparator)
+                .map { it.toUiModel() }
+                .toImmutableList() // ImmutableList is structurally stable -> skips via equals()!
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
+}
+
+// 2. Measure scroll frame timing before/after in Macrobenchmark (release/benchmark build):
+@Test
+fun scrollCatalogFeedBenchmark() = benchmarkRule.measureRepeated(
+    packageName = "com.lenskart.app",
+    metrics = listOf(FrameTimingMetric()),
+    compilationMode = CompilationMode.Partial(), // Validates Baseline Profile impact!
+    iterations = 5,
+    setupBlock = { pressHome(); startActivityAndWait() }
+) {
+    device.findObject(By.res("catalog_list")).fling(Direction.DOWN)
+}
+```
+
+<Callout type="interview">
+**30-second spoken script:** "I optimize slow Compose screens systematically in release or profileable builds—never debug builds. First, I capture Macrobenchmark `FrameTimingMetric` and Perfetto `runtime-tracing` alongside Layout Inspector recomposition counts and Compose Compiler Reports to find whether the bottleneck is Composition, Layout, Draw, or main-thread work. Then I apply targeted fixes: pushing state reads down to leaf composables, adding stable `key` and `contentType` to Lazy lists, moving heavy filtering/sorting to `ViewModel` on `Dispatchers.Default`, stabilizing models that allocate new instances per frame, deferring animations to `graphicsLayer { }`, and shipping Baseline Profiles—always verifying the gain in Macrobenchmark afterward."
+</Callout>
+
+## Quick revision
+- Always measure in **release / profileable** builds with **Perfetto**, **Macrobenchmark**, **Layout Inspector**, and **Compose Compiler Reports**.
+- Shrink recomposition scopes by passing state-read lambdas `{ state.value }` down to leaves.
+- Keep `key` + `contentType` + `AsyncImage` in Lazy lists and avoid `SubcomposeAsyncImage`.
+- Offload heavy filtering/sorting to `ViewModel` (`Dispatchers.Default`), stabilize frequently constructed models (`ImmutableList`, `stabilityConfigurationFiles`), and defer animations to `graphicsLayer { }`.
+- Generate **Baseline Profiles** to eliminate cold-start and first-scroll JIT jank.
+
+<QuickCheck
+  question="What is the primary purpose of Baseline Profiles in Jetpack Compose apps?"
+  options={[
+    "To replace unit tests in CI",
+    "To pre-compile critical startup and scrolling code paths via ART AOT compilation on install, eliminating first-run JIT jank",
+    "To encrypt Room database files",
+    "To disable Compose stability checks"
+  ]}
+  correctIndex={1}
+  explanation="Baseline Profiles tell Android's ART runtime which classes and methods to Ahead-Of-Time (AOT) compile during app installation, drastically speeding up cold start and Compose frame rendering."
+/>
+
+## References
+- [Jetpack Compose performance](https://developer.android.com/develop/ui/compose/performance)
+- [Baseline Profiles overview](https://developer.android.com/topic/performance/baselineprofiles/overview)
+- [Compose tracing & Macrobenchmark](https://developer.android.com/develop/ui/compose/tooling/tracing)

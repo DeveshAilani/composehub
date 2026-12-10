@@ -1,0 +1,262 @@
+export const meta = {
+  slug: 'patterns-creational-singleton-builder',
+  title: 'Creational Patterns: Singleton & Builder in Modern Kotlin/Android',
+  module: '5-2-design-patterns',
+  difficulty: 'intermediate',
+  estimatedMinutes: 11,
+  tags: ['singleton', 'builder', 'creational', 'hilt', 'dsl', 'dsl-builder', 'Q114', 'Q115'],
+  prerequisites: ['patterns-fundamentals-categories'],
+  related: ['patterns-factory-deep-dive', 'repository-di', 'objects-companion-interfaces'],
+  isImportant: true,
+  interviewQuestions: ['Q114', 'Q115'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 05',
+  guideTopic: '5.2',
+  order: 3,
+}
+
+# Creational Patterns: Singleton & Builder in Modern Kotlin/Android
+
+## Concept
+**Singleton** guarantees that at most one instance of a class exists within a defined scope (process or DI container), while **Builder** separates complex, multi-step object construction and validation from the final immutable object. In Kotlin and Android, language features (`object`, named/default arguments, type-safe DSLs) and Hilt (`@Singleton`) reshape how senior developers apply both patterns cleanly.
+
+<Callout type="memory" title="Memory Hook: Scope vs Construction">
+- **Singleton** answers **"How many instances?"** (Beware global mutable state and Activity leaks!).
+- **Builder** answers **"How do we assemble complex configs safely?"** (Use Kotlin default args for simple data; reserve Builders for validation, staged setup, or Java interoperability).
+</Callout>
+
+## Why
+Global `object` singletons holding `Context` or mutable user caches cause subtle Activity memory leaks, cross-user state bleed after logout, and flaky parallel unit tests. Conversely, constructors with 10 optional parameters become unreadable without either a **Builder** or Kotlin named arguments. Knowing when to use `object` vs `@Singleton` vs Builder keeps your object lifecycles predictable.
+
+## How it works
+
+### 1. Singleton in Kotlin vs Java vs Hilt
+- **Kotlin `object`**: Compiles to a Java class with a `public static final INSTANCE` field initialized inside a static initializer (`clinit`), making initialization **lazy and thread-safe** under JVM class-loading rules.
+- **Java Double-Checked Locking (DCL)**: Requires `volatile` (for happens-before visibility so another thread never sees a half-constructed reference) plus `synchronized` inside `getInstance()`.
+- **Hilt `@Singleton`**: Creates **one instance per `SingletonComponent`** (application graph)—NOT a static JVM global! In instrumentation/unit tests, Hilt swaps `@Singleton` dependencies cleanly with test modules, whereas hardcoded Kotlin `object` singletons are impossible to override without wrappers.
+
+### 2. Builder Pattern vs Kotlin Named Arguments & DSLs
+Classic Java needed Builders because it lacked named and default arguments. In Kotlin:
+- **Simple immutable config (4–6 fields)**: Prefer a `data class` with default parameter values and `init { require(...) }` blocks.
+- **True Builder still shines when**:
+  1. Exposing a **Java-friendly SDK API** (`NotificationCompat.Builder`, `OkHttpClient.Builder`, `Retrofit.Builder`) where Java callers cannot use Kotlin default parameters.
+  2. Construction requires **multi-step accumulation** (`addInterceptor()`, conditional flags, staged state) or **validation before creating** a private-constructor immutable product.
+  3. Building hierarchical trees (Compose/HTML/SQL **Kotlin Type-Safe Builders** using lambdas with receivers).
+
+## Code example
+```kotlin
+// 1. Safe Singleton via Hilt interface binding (swappable in tests, no static mutable state)
+interface Clock {
+    fun nowMillis(): Long
+}
+
+class SystemClock : Clock {
+    override fun nowMillis(): Long = System.currentTimeMillis()
+}
+
+// 2. Classic Builder when staged accumulation + invariant validation matter
+class HttpRequestConfig private constructor(
+    val baseUrl: String,
+    val timeoutMillis: Long,
+    val headers: Map<String, String>
+) {
+    class Builder(private val baseUrl: String) {
+        private var timeoutMillis: Long = 10_000L
+        private val headers = linkedMapOf<String, String>()
+
+        fun timeout(millis: Long) = apply {
+            require(millis in 500..60_000) { "Timeout must be 500..60000 ms" }
+            timeoutMillis = millis
+        }
+
+        fun addHeader(name: String, value: String) = apply {
+            require(name.isNotBlank())
+            headers[name] = value
+        }
+
+        fun build(): HttpRequestConfig {
+            require(baseUrl.startsWith("https://")) { "HTTPS is mandatory" }
+            return HttpRequestConfig(baseUrl, timeoutMillis, headers.toMap())
+        }
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Storing `Activity` or `View` inside a Singleton**: Guarantees an Activity leak on rotation. Always pass `@ApplicationContext` if a long-lived singleton genuinely needs a `Context`.
+- **Putting mutable user-session state in a Kotlin `object`**: After a user logs out and logs into another account, stale values linger in process-wide `object` caches unless explicitly cleared or scoped to a User component.
+- **Writing redundant Builders in pure Kotlin code**: If a `data class` only validates simple fields and takes no multi-step calls, named/default arguments are shorter, safer, and require zero boilerplate.
+
+## Internals & performance
+- **Kotlin `object` bytecode**: Because `INSTANCE` initializes inside the static class initializer (`<clinit>`), the JVM synchronizes initialization on class load with zero runtime lock overhead on subsequent reads.
+- **Builder allocation overhead**: A `Builder` allocates one temporary builder instance plus the final immutable object. That cost is negligible for setup calls (`Retrofit`, `SearchRequest`)—avoid allocating builders per frame inside Compose `Draw` or `LazyColumn` item scopes.
+
+## Interview Q&A
+
+### Q114. Explain Singleton Pattern.
+The **Singleton Pattern** ensures a class has **one instance** within a defined scope and provides a single point of access. In Kotlin, declaring `object AppConfig` creates a thread-safe, lazily initialized singleton via JVM static class initialization (`INSTANCE`), while in Java you typically rely on an `enum` singleton or `@Volatile` double-checked locking.
+
+On Android, distinguish clearly between a **language-level `object`** and a **DI-scoped `@Singleton`**. A Kotlin `object` lives for the entire OS process, making it ideal only for **immutable configuration or stateless helpers**—never for holding an `Activity` reference (memory leak), mutable screen state, or un-resettable user session data. With **Hilt `@Singleton`**, the instance is scoped to `SingletonComponent` (one per `Application` graph), allowing constructor injection, clear lifecycle boundaries, and clean replacement with test doubles.
+
+#### Simple Example
+```kotlin
+object AppConfig {
+    const val API_VERSION = "v2"
+    val isDebugLoggingEnabled: Boolean = false
+}
+
+fun main() {
+    println("Using API ${AppConfig.API_VERSION}")
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Java-style thread-safe Double-Checked Locking vs DI-managed Singleton on Android
+class CrashReporter private constructor(appContext: android.content.Context) {
+    private val context = appContext.applicationContext // Never retain Activity Context!
+
+    companion object {
+        @Volatile
+        private var instance: CrashReporter? = null
+
+        fun getInstance(context: android.content.Context): CrashReporter =
+            instance ?: synchronized(this) {
+                instance ?: CrashReporter(context).also { instance = it }
+            }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Senior trap: Kotlin `object` breaks multi-account logout cleanup & parallel testing.
+// Production solution: bind a Hilt @Singleton whose lifecycle resets cleanly on session logout.
+interface SessionStore {
+    fun currentUserId(): String?
+    fun clearOnLogout()
+}
+
+// Scoped via @Singleton in Hilt SingletonComponent (NOT a static Kotlin `object`)
+class EncryptedSessionStore(
+    private val prefs: android.content.SharedPreferences
+) : SessionStore {
+    @Volatile
+    private var cachedUserId: String? = prefs.getString("user_id", null)
+
+    override fun currentUserId(): String? = cachedUserId
+
+    override fun clearOnLogout() {
+        cachedUserId = null
+        prefs.edit().remove("user_id").apply()
+    }
+}
+```
+
+### Q115. Explain Builder Pattern.
+The **Builder Pattern** separates the construction of a complex object from its final immutable representation, letting you assemble optional parameters, accumulate lists, and validate invariants step by step before invoking `.build()`. It prevents unreadable telescoping constructors like `SearchRequest("q", null, null, 1, true, false)`.
+
+**Senior trade-off in Kotlin:** Kotlin's **named arguments and default parameter values** remove the need for boilerplate Builders on ordinary `data class` models. Reserve an explicit Builder when you need **Java interoperability** (like `OkHttpClient.Builder` or `NotificationCompat.Builder`), **multi-step accumulation/validation**, or a **Kotlin DSL builder** with `@DslMarker` for hierarchical configuration.
+
+#### Simple Example
+```kotlin
+// Classic Builder in Kotlin returning `this` via `apply`
+class AlertDialogConfig private constructor(val title: String, val cancellable: Boolean) {
+    class Builder(private val title: String) {
+        private var cancellable: Boolean = true
+        fun cancellable(value: Boolean) = apply { cancellable = value }
+        fun build() = AlertDialogConfig(title, cancellable)
+    }
+}
+
+val config = AlertDialogConfig.Builder("Delete item?").cancellable(false).build()
+```
+
+#### Mid-Level Example
+```kotlin
+data class SearchRequest(
+    val query: String,
+    val category: String?,
+    val sortBy: String?,
+    val page: Int
+)
+
+class SearchRequestBuilder(private val query: String) {
+    private var category: String? = null
+    private var sortBy: String? = null
+    private var page: Int = 1
+
+    fun category(value: String) = apply { category = value }
+    fun sortBy(value: String) = apply { sortBy = value }
+    fun page(value: Int) = apply {
+        require(value >= 1) { "Page must be >= 1" }
+        page = value
+    }
+
+    fun build(): SearchRequest {
+        require(query.isNotBlank()) { "Search query cannot be blank" }
+        return SearchRequest(query, category, sortBy, page)
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Idiomatic Kotlin trade-off: Type-safe DSL Builder with @DslMarker + invariant validation
+@DslMarker
+annotation class CheckoutDsl
+
+@CheckoutDsl
+class RetryPolicyBuilder {
+    var maxAttempts: Int = 3
+    var initialDelayMs: Long = 300L
+    private val retryableCodes = mutableSetOf(502, 503, 504)
+
+    fun retryOn(vararg codes: Int) {
+        codes.forEach { retryableCodes += it }
+    }
+
+    fun build(): RetryPolicy {
+        require(maxAttempts in 1..5) { "maxAttempts must be 1..5" }
+        require(initialDelayMs > 0) { "initialDelayMs must be positive" }
+        return RetryPolicy(maxAttempts, initialDelayMs, retryableCodes.toSet())
+    }
+}
+
+data class RetryPolicy(val maxAttempts: Int, val initialDelayMs: Long, val codes: Set<Int>)
+
+fun retryPolicy(block: RetryPolicyBuilder.() -> Unit): RetryPolicy =
+    RetryPolicyBuilder().apply(block).build()
+
+val checkoutRetry = retryPolicy {
+    maxAttempts = 4
+    initialDelayMs = 500L
+    retryOn(408, 429)
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Q114 & Q115">
+"Singleton ensures one instance within a scope: Kotlin `object` gives thread-safe lazy static initialization for immutable config, whereas Hilt `@Singleton` scopes an injectable instance to `SingletonComponent` without locking you out of test fakes—never store Activity contexts or screen state inside singletons. Builder separates staged configuration and validation from an immutable product; in pure Kotlin, named and default arguments replace basic Builders, so I use explicit Builders or DSLs mainly for Java interop, multi-step validation, or complex SDK clients."
+</Callout>
+
+## Quick revision
+- **Kotlin `object`**: Lazy, JVM class-load thread-safe, process-wide; good for immutable constants, risky for mutable state or testing.
+- **Hilt `@Singleton`**: One instance per `SingletonComponent`, injectable and swappable in tests.
+- **Builder**: Use for staged validation, Java SDKs, or Kotlin DSLs; prefer named/default parameters for simple `data class` models.
+
+<QuickCheck
+  question={'Why is Hilt @Singleton generally preferred over a Kotlin object for an app-wide AuthSessionRepository?'}
+  options={[
+    "Kotlin object is not thread-safe during initialization",
+    "Hilt @Singleton allows constructor injection and swapping with fakes in unit/UI tests, whereas a static object hardcodes coupling",
+    "Hilt @Singleton automatically persists objects to Room",
+    "Kotlin object is destroyed on every screen rotation"
+  ]}
+  correctIndex={1}
+  explanation="Kotlin `object` initializes thread-safely via JVM static initialization, but its static identity makes dependency substitution in tests difficult. Hilt @Singleton injects dependencies cleanly and can be replaced via test modules."
+/>
+
+## References
+- [Object expressions and declarations (Kotlin Docs)](https://kotlinlang.org/docs/object-declarations.html)
+- [Hilt Application & Component Scopes](https://developer.android.com/training/dependency-injection/hilt-android)
+- [Type-safe builders (Kotlin Docs)](https://kotlinlang.org/docs/type-safe-builders.html)

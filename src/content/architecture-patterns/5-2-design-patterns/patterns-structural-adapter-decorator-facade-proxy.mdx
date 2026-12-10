@@ -1,0 +1,342 @@
+export const meta = {
+  slug: 'patterns-structural-adapter-decorator-facade-proxy',
+  title: 'Structural Patterns: Adapter, Decorator, Facade & Proxy',
+  module: '5-2-design-patterns',
+  difficulty: 'intermediate',
+  estimatedMinutes: 14,
+  tags: ['adapter', 'decorator', 'facade', 'proxy', 'structural', 'delegation', 'Q118', 'Q119', 'Q123'],
+  prerequisites: ['patterns-fundamentals-categories', 'delegation-by'],
+  related: ['patterns-behavioral-strategy-observer-state-command-chain-repo', 'patterns-senior-scenarios', 'networking-retrofit-coil'],
+  isImportant: true,
+  interviewQuestions: ['Q118', 'Q119', 'Q123'],
+  interviewCount: 3,
+  guideGroup: 'GROUP 05',
+  guideTopic: '5.2',
+  order: 4,
+}
+
+# Structural Patterns: Adapter, Decorator, Facade & Proxy
+
+## Concept
+Structural patterns control **how objects wrap and talk to each other** without scattering third-party clutter through your codebase. Though all four wrap another object, their intents differ sharply:
+- **Adapter**: Translates an incompatible interface into the interface your domain expects.
+- **Decorator**: Wraps an object implementing the **same interface** to stack extra behavior (caching, logging, metrics).
+- **Facade**: Offers one clean entry point over multiple collaborating subsystems.
+- **Proxy**: Stands in for a real object behind the **same interface** to control access, lazy-load resources, or generate dynamic network calls (like Retrofit).
+
+<Callout type="memory" title="Memory Hook: Same Interface vs New Interface">
+- **Adapter** = **Changes the interface** (plug converter: Razorpay SDK -> `PaymentGateway`).
+- **Decorator** = **Same interface, adds layers** (Repository -> Logging + Caching Repository).
+- **Proxy** = **Same interface, controls access/creation** (Retrofit `Proxy.newProxyInstance`, lazy bitmap loader).
+- **Facade** = **Simplified interface over many parts** (`CheckoutFacade` -> Cart + Pricing + Payment).
+</Callout>
+
+## Why
+Third-party payment SDKs, analytics providers, legacy Java classes, and network clients evolve independently of your Android app. Without structural boundaries, vendor models and boilerplate orchestration leak directly into ViewModels and Compose screens.
+
+## How it works
+
+### 1. Comparing Structural Wrappers
+
+| Pattern | Implements Target Interface? | Core Purpose | Android Examples |
+| --- | --- | --- | --- |
+| **Adapter** | Translates Interface A to Interface B | Isolate third-party SDKs, bind models to UI (`ViewHolder`) | `RecyclerView.Adapter`, `PayUGatewayAdapter`, Retrofit `CallAdapter` |
+| **Decorator** | Same interface as delegate | Stack cross-cutting behavior dynamically (`by` delegation in Kotlin) | `CachingProductRepository`, `LoggingRepository`, `BufferedInputStream` |
+| **Facade** | New simplified high-level API | Hide multi-step orchestration across subsystems | `CheckoutFacade`, `MediaPlaybackManager` |
+| **Proxy** | Same interface as real subject | Lazy init, access/auth checks, remote/RPC dispatch | Retrofit `create(Api::class.java)` dynamic `Proxy`, Room DAO proxies |
+
+### 2. Proxy Deep Dive (Android & JVM Internals)
+While `Q118`, `Q119`, and `Q123` test Adapter, Decorator, and Facade directly, interviewers frequently ask how **Proxy** differs from Decorator:
+- **Decorator** focuses on *enhancing behavior* (and multiple decorators can stack freely).
+- **Proxy** focuses on *controlling access or creation* on behalf of a subject—whether a **Virtual Proxy** (defers heavy ML/image engine allocation until first call), a **Protection Proxy** (enforces user auth/feature-flag gates before forwarding), or a **Dynamic Proxy** (`java.lang.reflect.Proxy.newProxyInstance`, which Retrofit uses to intercept interface method annotations and execute OkHttp requests).
+
+## Code example
+```kotlin
+// Adapter + Decorator + Facade + Proxy working cleanly in Kotlin
+
+interface ProductRepository {
+    suspend fun getProduct(id: String): Product
+    suspend fun refreshCatalog()
+}
+
+// 1. Structural Decorator using Kotlin interface delegation (`by`)
+// Only overrides `getProduct` — forwards `refreshCatalog` automatically!
+class LoggingProductRepository(
+    private val delegate: ProductRepository,
+    private val logger: (String) -> Unit
+) : ProductRepository by delegate {
+
+    override suspend fun getProduct(id: String): Product {
+        logger("Fetching product=$id")
+        return delegate.getProduct(id)
+    }
+}
+
+// 2. Virtual Proxy: delays heavy SDK/engine setup until the first real method call
+interface FrameAnalyzer {
+    fun measurePupilDistance(imageBytes: ByteArray): Float
+}
+
+class LazyFrameAnalyzerProxy(
+    private val initializer: () -> FrameAnalyzer
+) : FrameAnalyzer {
+    private val realAnalyzer: FrameAnalyzer by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        initializer()
+    }
+
+    override fun measurePupilDistance(imageBytes: ByteArray): Float =
+        realAnalyzer.measurePupilDistance(imageBytes)
+}
+```
+
+## Common mistakes & Best practices
+- **Turning a Facade into a God object**: A `CheckoutFacade` should *coordinate* validators, pricing, and gateways—never embed hundreds of lines of discount formulas and database SQL inside itself.
+- **Stacking 5+ blind Decorators**: Multiple nested decorators obscure call stacks during crash triage and can unintentionally double-log or cache stale errors unless caching explicitly inspects success outcomes.
+- **Leaking SDK exceptions out of an Adapter**: An Adapter that wraps Razorpay's API yet lets `RazorpayRuntimeException` escape straight into a ViewModel defeats the isolation boundary—map SDK errors into domain outcomes inside the Adapter.
+
+## Internals & performance
+- **Kotlin `by` delegation bytecode**: Writing `class CachingRepo(private val base: Repo) : Repo by base` makes `kotlinc` emit tiny forwarding bridge methods at compile time with zero runtime reflection.
+- **Dynamic Proxy (`Proxy.newProxyInstance`)**: Retrofit builds a runtime proxy implementing your `ApiService` interface; every call enters `InvocationHandler.invoke(...)`, parses annotations once (cached inside `ServiceMethod`), and dispatches to OkHttp.
+
+## Interview Q&A
+
+### Q118. Explain Adapter Pattern.
+The **Adapter Pattern** converts one interface into another interface expected by calling code, letting incompatible classes or external SDKs collaborate without rewriting either side. In Android, you encounter it daily in `RecyclerView.Adapter` (adapting domain items to `ViewHolder` views), Retrofit `CallAdapter` (adapting `Call<T>` to `Deferred<T>` or `Flow`), and payment SDK adapters (`PayUAdapter : PaymentGateway`).
+
+**Why seniors rely on it:** Adapters build an **anti-corruption layer** around third-party libraries and backend DTOs. If a vendor renames methods or changes callback shapes, you modify only the adapter class while the rest of the app stays untouched. **Trade-off:** Mapping layers add small translation classes, so avoid wrapping internal stable utilities that don't cross library or layer boundaries.
+
+#### Simple Example
+```kotlin
+// Legacy third-party printer uses `printText(s)`; app expects `Printer.output(s)`
+class LegacyThermalPrinter {
+    fun printText(raw: String) = println("THERMAL: $raw")
+}
+
+interface ReceiptPrinter {
+    fun output(receipt: String)
+}
+
+class ThermalPrinterAdapter(
+    private val legacy: LegacyThermalPrinter
+) : ReceiptPrinter {
+    override fun output(receipt: String) = legacy.printText(receipt)
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Adapting a callback-based third-party SDK into a suspending domain PaymentGateway
+interface ThirdPartyPaySdk {
+    fun startPayment(orderId: String, amountCents: Long, onDone: (Boolean, String?) -> Unit)
+}
+
+interface PaymentGateway {
+    suspend fun pay(orderId: String, amountPaise: Long): Result<String>
+}
+
+class VendorGatewayAdapter(
+    private val sdk: ThirdPartyPaySdk
+) : PaymentGateway {
+    override suspend fun pay(orderId: String, amountPaise: Long): Result<String> =
+        kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            sdk.startPayment(orderId, amountPaise) { ok, ref ->
+                if (!cont.isActive) return@startPayment
+                if (ok && ref != null) cont.resumeWith(Result.success(Result.success(ref)))
+                else cont.resumeWith(Result.success(Result.failure(IllegalStateException("Payment failed"))))
+            }
+        }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Anti-corruption DTO + SDK Adapter protecting checkout from vendor schema & thread quirks
+data class DomainTransaction(val txnId: String, val status: Status) {
+    enum class Status { CONFIRMED, PENDING, FAILED }
+}
+
+data class VendorSdkResponse(val rawCode: Int, val refNo: String?, val vendorError: String?)
+
+class HardenedPaymentAdapter(
+    private val vendorClient: VendorClient,
+    private val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher
+) {
+    suspend fun execute(orderId: String): DomainTransaction =
+        kotlinx.coroutines.withContext(ioDispatcher) {
+            val raw = vendorClient.chargeBlocking(orderId)
+            mapResponse(raw)
+        }
+
+    private fun mapResponse(raw: VendorSdkResponse): DomainTransaction {
+        val status = when (raw.rawCode) {
+            200, 201 -> DomainTransaction.Status.CONFIRMED
+            202, 408 -> DomainTransaction.Status.PENDING
+            else -> DomainTransaction.Status.FAILED
+        }
+        return DomainTransaction(txnId = raw.refNo.orEmpty(), status = status)
+    }
+}
+```
+
+### Q119. Explain Decorator Pattern.
+The **Decorator Pattern** dynamically wraps an existing object to **add new behavior while keeping the exact same interface**, offering a flexible alternative to subclassing for cross-cutting concerns. Unlike inheritance (which bakes behavior statically at compile time), decorators let you stack combinations like logging, retry, metrics, or caching around any `ProductRepository` at assembly time.
+
+Kotlin makes decorators concise with **`by` delegation**: you override only the methods you want to enhance and let the compiler forward the rest. **Trade-off:** Deeply nested decorators are harder to debug in stack traces and require careful ordering (for instance, put metrics outside caching if you want cache-hit latency, or inside if you only want network latency).
+
+#### Simple Example
+```kotlin
+interface Notifier { fun send(msg: String) }
+
+class BasicNotifier : Notifier {
+    override fun send(msg: String) = println("Alert: $msg")
+}
+
+class TimestampNotifierDecorator(private val inner: Notifier) : Notifier by inner {
+    override fun send(msg: String) = inner.send("[${System.currentTimeMillis()}] $msg")
+}
+```
+
+#### Mid-Level Example
+```kotlin
+interface ProductCatalogRepository {
+    suspend fun getProducts(): List<String>
+}
+
+class LoggingCatalogRepository(
+    private val delegate: ProductCatalogRepository
+) : ProductCatalogRepository {
+    override suspend fun getProducts(): List<String> {
+        val start = System.currentTimeMillis()
+        val items = delegate.getProducts()
+        println("Loaded ${items.size} items in ${System.currentTimeMillis() - start}ms")
+        return items
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Caching + Single-Flight Mutex Decorator preventing duplicate concurrent API calls
+class CoalescingCatalogDecorator(
+    private val delegate: ProductCatalogRepository,
+    private val ttlMs: Long = 30_000L
+) : ProductCatalogRepository {
+    private val mutex = kotlinx.coroutines.sync.Mutex()
+    private var cached: List<String>? = null
+    private var lastFetchMs: Long = 0L
+
+    override suspend fun getProducts(): List<String> {
+        val now = System.currentTimeMillis()
+        cached?.let { if (now - lastFetchMs < ttlMs) return it }
+
+        // Only one coroutine refreshes while concurrent callers wait for the shared result
+        return mutex.withLock {
+            val recheckNow = System.currentTimeMillis()
+            cached?.let { if (recheckNow - lastFetchMs < ttlMs) return@withLock it }
+            delegate.getProducts().also { fresh ->
+                cached = fresh
+                lastFetchMs = System.currentTimeMillis()
+            }
+        }
+    }
+}
+```
+
+### Q123. Explain Facade Pattern.
+The **Facade Pattern** provides a **single, simplified interface over a complex subsystem** of multiple classes, repositories, or SDKs. For example, instead of making `CheckoutViewModel` coordinate `CartValidator`, `CouponEngine`, `InventoryChecker`, `PaymentGateway`, and `AnalyticsTracker` individually, a `CheckoutFacade` exposes one cohesive `placeOrder(request)` entry point.
+
+**Senior discipline:** A Facade is a **thin coordinator**, not a dump for business logic. Keep actual pricing math, validation rules, and gateway integrations inside their dedicated use cases and adapters, and have the Facade orchestrate their call order and error normalization. Also verify that callers needing advanced low-level features can still talk to underlying subsystems when appropriate.
+
+#### Simple Example
+```kotlin
+class VideoDecoder { fun decode(file: String) = "decoded_$file" }
+class AudioMixer { fun sync(stream: String) = "synced_$stream" }
+
+// Facade hides multi-step media setup behind one call
+class MediaPlayerFacade(
+    private val decoder: VideoDecoder = VideoDecoder(),
+    private val mixer: AudioMixer = AudioMixer()
+) {
+    fun play(file: String): String = mixer.sync(decoder.decode(file))
+}
+```
+
+#### Mid-Level Example
+```kotlin
+class CartValidator { fun ensureValid(cartId: String) = require(cartId.isNotBlank()) }
+class OrderCreator { suspend fun createOrder(cartId: String): String = "ord_$cartId" }
+class PaymentStarter { suspend fun start(orderId: String): Boolean = true }
+
+class CheckoutFacade(
+    private val validator: CartValidator,
+    private val orderCreator: OrderCreator,
+    private val paymentStarter: PaymentStarter
+) {
+    suspend fun placeOrder(cartId: String): Result<String> = runCatching {
+        validator.ensureValid(cartId)
+        val orderId = orderCreator.createOrder(cartId)
+        check(paymentStarter.start(orderId)) { "Payment failed to start" }
+        orderId
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Facade preserving structured coroutine cancellation & rollback semantics
+sealed interface OrderPlacementOutcome {
+    data class Success(val orderId: String) : OrderPlacementOutcome
+    data class Rejected(val reason: String) : OrderPlacementOutcome
+}
+
+class ResilientCheckoutFacade(
+    private val stockReserver: StockReserver,
+    private val paymentProcessor: PaymentProcessor,
+    private val telemetry: CheckoutTelemetry
+) {
+    suspend fun submitOrder(cartId: String, idempotencyKey: String): OrderPlacementOutcome {
+        val reservationId = stockReserver.reserve(cartId)
+        return try {
+            val paidOrderId = paymentProcessor.charge(reservationId, idempotencyKey)
+            telemetry.trackSuccess(paidOrderId)
+            OrderPlacementOutcome.Success(paidOrderId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Release inventory safely without swallowing cancellation
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                stockReserver.release(reservationId)
+            }
+            throw e
+        } catch (e: Exception) {
+            stockReserver.release(reservationId)
+            telemetry.trackFailure(e.message.orEmpty())
+            OrderPlacementOutcome.Rejected(e.message ?: "Checkout failed")
+        }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Adapter vs Decorator vs Facade vs Proxy">
+"Adapter translates an incompatible API like a third-party payment SDK into a domain interface; Decorator keeps the exact same interface while stacking cross-cutting behavior like caching or logging; Facade provides one clean entry point coordinating several subsystems like cart validation, order creation, and payment; and Proxy keeps the same interface to control access or defer heavy creation—like Retrofit's dynamic proxy turning interface calls into OkHttp requests."
+</Callout>
+
+## Quick revision
+- **Adapter**: Converts Interface A to Interface B (anti-corruption layer around external SDKs/DTOs).
+- **Decorator**: Same interface + layered behavior (`by` delegation in Kotlin makes it concise).
+- **Facade**: Simplified orchestrator over multiple subsystems (avoid turning it into a God class).
+- **Proxy**: Same interface controlling access, lazy creation, or dynamic invocation (Retrofit dynamic proxy).
+
+<QuickCheck
+  question={'You want to add thread-safe caching around ProductRepository without changing ProductRepository callers or modifying its Room/Retrofit implementation class. Which pattern fits best?'}
+  options={[
+    "Adapter",
+    "Decorator",
+    "Facade",
+    "Abstract Factory"
+  ]}
+  correctIndex={1}
+  explanation="Decorator implements the same ProductRepository interface and wraps the real implementation, adding caching transparently without modifying callers or the underlying repository."
+/>
+
+## References
+- [Kotlin Class Delegation (`by`)](https://kotlinlang.org/docs/delegation.html)
+- [Adapter, Decorator, Facade, Proxy (Refactoring Guru)](https://refactoring.guru/design-patterns/structural-patterns)

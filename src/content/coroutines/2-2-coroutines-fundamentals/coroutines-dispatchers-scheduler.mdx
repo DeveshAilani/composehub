@@ -1,0 +1,112 @@
+export const meta = {
+  slug: 'coroutines-dispatchers-scheduler',
+  title: 'Dispatchers Internals: DefaultScheduler, IO, Main.immediate & Unconfined',
+  module: '2-2-coroutines-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['dispatchers', 'defaultscheduler', 'io', 'main-immediate', 'unconfined', 'thread-pool'],
+  prerequisites: ['coroutines-context-combined-internals'],
+  related: ['coroutines-limited-parallelism', 'coroutines-android-anr-leak-prevention'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.2',
+  order: 5,
+}
+
+# Dispatchers Internals: `DefaultScheduler`, `IO`, `Main.immediate` & `Unconfined`
+
+## Concept
+A **`CoroutineDispatcher`** decides which thread or pool executes and resumes a coroutine. Under the hood on JVM/Android, `Dispatchers.Default` and `Dispatchers.IO` share the **same `DefaultScheduler` pool**—letting coroutines switch between CPU and blocking I/O work with minimal thread switching.
+
+<Callout type="memory" title="Memory Hook: Same Pool, Different Caps">
+- **`Dispatchers.Default`**: CPU cap = `max(2, CPU cores)` for compute work.
+- **`Dispatchers.IO`**: Blocking cap = `max(64, CPU cores)` on the **same `DefaultScheduler`** pool.
+- **`Dispatchers.Main.immediate`**: Runs inline right now if already on Android's Main thread, skipping `Handler.post`.
+- **`Dispatchers.Unconfined`**: No confinement—runs on caller thread and resumes on whichever thread invokes `resume()`.
+</Callout>
+
+## Why
+Creating separate `ExecutorService` thread pools per repository layer wastes native stack RAM and causes extra kernel context switches whenever a pipeline moves from network I/O to JSON parsing. Sharing `CoroutineScheduler` workers lets Kotlin keep hot worker threads active without extra OS thread overhead.
+
+## How it works
+1. **`DefaultScheduler` (`CoroutineScheduler`)**:
+   - Uses work-stealing local worker queues (`WorkQueue`) paired with global CPU (`globalCpuQueue`) and blocking (`globalBlockingQueue`) queues.
+   - Switching from `Dispatchers.Default` to `withContext(Dispatchers.IO)` often continues on the **same physical worker thread**, simply updating worker accounting from CPU to blocking!
+2. **`Dispatchers.Main` vs `Dispatchers.Main.immediate` on Android**:
+   - `Dispatchers.Main` (`HandlerContext`) always returns `true` from `isDispatchNeeded()`, posting a `Message` to `MainLooper` even if already on the Main thread (adding a frame hop).
+   - `Dispatchers.Main.immediate` checks `Looper.myLooper() != handler.looper` and runs synchronously inline if already on Main (`viewModelScope` and `lifecycleScope` default to `Main.immediate`).
+3. **`Dispatchers.Unconfined`**:
+   - Returns `false` from `isDispatchNeeded()`. Runs on the caller thread until the first suspension, then resumes on **whichever thread completes the suspending call** (such as `DefaultExecutor` or an OkHttp callback thread)—dangerous for UI or non-thread-safe state.
+
+<CoroutinesDiagram
+  type="dispatchers-scheduler"
+  caption="How Dispatchers.Default, Dispatchers.IO, and limitedParallelism share the global DefaultScheduler."
+/>
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+suspend fun processPayload(rawJson: String): List<String> {
+    // Runs on IO worker
+    val networkText = withContext(Dispatchers.IO) {
+        readBlockingSocket(rawJson)
+    }
+
+    // Switches to Default (often reuses the exact same worker thread)
+    return withContext(Dispatchers.Default) {
+        networkText.lines().sorted()
+    }
+}
+
+fun triggerUiUpdate(scope: CoroutineScope) {
+    // Assuming caller is already on Android Main thread:
+    scope.launch(Dispatchers.Main) {
+        println("2. Runs after current MainLooper message via Handler.post")
+    }
+    scope.launch(Dispatchers.Main.immediate) {
+        println("1. Runs immediately inline before triggerUiUpdate returns")
+    }
+}
+
+private fun readBlockingSocket(s: String) = s
+```
+
+## Real-world Android scenario
+In `viewModelScope` (`SupervisorJob() + Dispatchers.Main.immediate`), toggling a filter updates UI state immediately inside the current frame without visual flicker. Repository calls then use `withContext(Dispatchers.IO)` for Room/file reads and `withContext(Dispatchers.Default)` to sort thousands of catalog models using `DefaultScheduler`'s CPU-sized quota.
+
+## Common mistakes & best practices
+- **Running blocking `InputStream.read()` or `Thread.sleep()` on `Dispatchers.Default`**: Exhausts the small CPU-core limit (`max(2, cores)`) and starves CPU coroutines app-wide.
+- **Using `Dispatchers.Main` explicitly when `Main.immediate` is active**: Adds an unnecessary `Handler.post` message hop.
+- **Using `Dispatchers.Unconfined` in production UI/state code**: Adding a single `delay(1)` inside a callee silently switches which thread resumes and mutates UI state.
+- **Calling `.close()` on built-in dispatchers**: `Dispatchers.IO` and `Dispatchers.Default` are process-wide singletons; only close custom dispatchers built from `asCoroutineDispatcher()`.
+
+## Internals & performance
+Every `CoroutineDispatcher` checks `isDispatchNeeded(context)` before enqueuing work. When `Dispatchers.Main.immediate` is already on `MainLooper`, or when `withContext(Dispatchers.IO)` runs inside `Dispatchers.IO`, `withContext` skips dispatching completely via an `UndispatchedCoroutine` fast path with zero extra allocations.
+
+## Quick revision
+- `Dispatchers.Default` (`max(2, cores)`) and `Dispatchers.IO` (`max(64, cores)`) share `DefaultScheduler`.
+- `Main.immediate` runs inline if already on Main thread; `Main` always posts via `Handler`.
+- `Unconfined` resumes on whichever thread invoked `resume()`—avoid in production code.
+- Never run blocking calls on `Dispatchers.Default`.
+
+<QuickCheck
+  question={'Why do `viewModelScope` and `lifecycleScope` use `Dispatchers.Main.immediate` instead of `Dispatchers.Main`?'}
+  options={[
+    'Main.immediate runs on a background IO thread automatically',
+    'When already called from Android Main thread, `Main.immediate` executes immediately inline without posting a redundant message to MainLooper',
+    'Main.immediate disables cancellation checks',
+    'Regular `Dispatchers.Main` crashes inside ViewModels'
+  ]}
+  correctIndex={1}
+  explanation="Dispatchers.Main always posts a message to Handler/Looper even when already on the Main thread (adding a frame hop). Main.immediate avoids that dispatch when already on Main."
+/>
+
+## References
+- [Coroutine Context and Dispatchers](https://kotlinlang.org/docs/coroutine-context-and-dispatchers.html#dispatchers-and-threads)
+- [MainCoroutineDispatcher.immediate](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-main-coroutine-dispatcher/immediate.html)

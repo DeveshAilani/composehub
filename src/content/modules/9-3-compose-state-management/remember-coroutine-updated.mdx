@@ -1,0 +1,211 @@
+export const meta = {
+  slug: 'remember-coroutine-updated',
+  title: 'derivedStateOf, rememberCoroutineScope & rememberUpdatedState',
+  module: '9-3-compose-state-management',
+  difficulty: 'intermediate',
+  estimatedMinutes: 12,
+  tags: ['derivedstateof', 'remembercoroutinescope', 'rememberupdatedstate', 'coroutines', 'state', 'q44'],
+  prerequisites: ['remember-mutablestate'],
+  related: ['launched-disposable-sideeffect', 'coroutines-flow-integration', 'performance-optimization'],
+  isImportant: true,
+  interviewQuestions: ['Q44'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.3',
+  order: 3,
+}
+
+# `derivedStateOf`, `rememberCoroutineScope` & `rememberUpdatedState`
+
+## Concept
+Three essential Compose state & concurrency utilities keep UI responsive without excessive work:
+- **`derivedStateOf`:** Computes a `State<T>` derived from other Snapshot `State` objects and only triggers downstream recompositions when the derived result actually changes.
+- **`rememberCoroutineScope`:** Returns a composition-bound `CoroutineScope` for launching coroutines from user callbacks (clicks, drags).
+- **`rememberUpdatedState`:** Wraps a changing value or lambda in a `State<T>` so long-running effects (`LaunchedEffect`) read the latest value without restarting.
+
+<Callout type="memory">
+- **`derivedStateOf`:** Use when input state changes **more often** than the output result (e.g., scroll offset → boolean `showTopButton`). Avoid for trivial string concatenation!
+- **`rememberCoroutineScope`:** For user-triggered coroutines (`scope.launch { snackbarHostState.showSnackbar(...) }`).
+- **`rememberUpdatedState`:** Prevents stale closures inside long-running `LaunchedEffect(Unit)`.
+</Callout>
+
+## Why
+1. Without `derivedStateOf`, observing high-frequency state (`listState.firstVisibleItemIndex`, scroll pixels, or animation progress) inside a parent composable recomposes the parent on every single frame—even when the boolean `"should show scroll-to-top button"` remains `false`.
+2. Without `rememberCoroutineScope`, button clicks cannot call `suspend` functions like `listState.animateScrollToItem(0)` or `snackbarHostState.showSnackbar(...)`.
+3. Without `rememberUpdatedState`, passing a fresh lambda into `LaunchedEffect(Unit)` captures the old lambda from the first composition, causing stale-closure bugs.
+
+## How it works
+
+### 1. `derivedStateOf` Internals
+- `derivedStateOf { calculation() }` creates a `DerivedSnapshotState<T>`.
+- When evaluated inside a snapshot, it records every `State` object read inside the lambda.
+- Whenever any dependency `State` changes, `DerivedSnapshotState` invalidates its cached result. On the next read, it recomputes and compares the new output against the previous output using `equals()` (its structural mutation policy).
+- **Crucial rule:** If you also capture **plain non-State parameters** (like `products: List<Product>` or `query: String` passed as function arguments) inside `derivedStateOf`, you MUST pass them as keys to `remember(products, query) { derivedStateOf { ... } }`, or `derivedStateOf` will capture stale values!
+
+### 2. `rememberCoroutineScope` & `rememberUpdatedState`
+```kotlin
+@Composable
+fun CatalogListWithScrollTop(
+    products: List<Product>,
+    onReachBottom: () -> Unit
+) {
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    // derivedStateOf buffers high-frequency scroll changes into a rare Boolean flip
+    val showScrollToTop by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 3 }
+    }
+
+    // rememberUpdatedState captures latest callback without restarting LaunchedEffect
+    val currentOnReachBottom by rememberUpdatedState(onReachBottom)
+
+    val isAtEnd by remember {
+        derivedStateOf {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible >= listState.layoutInfo.totalItemsCount - 3
+        }
+    }
+
+    LaunchedEffect(isAtEnd) {
+        if (isAtEnd) currentOnReachBottom()
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(state = listState) {
+            items(products, key = { it.id }) { ProductCard(it) }
+        }
+        if (showScrollToTop) {
+            FloatingActionButton(
+                onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)
+            ) {
+                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Scroll to top")
+            }
+        }
+    }
+}
+```
+
+## Common mistakes
+- **Using `derivedStateOf` for trivial transforms or 1:1 changes:** Writing `val fullName by remember { derivedStateOf { "$firstName $lastName" } }` when `firstName` and `lastName` update at the exact same rate as `fullName` adds `DerivedSnapshotState` tracking overhead with zero recomposition savings! Use `val fullName = "$firstName $lastName"` or `remember(firstName, lastName) { ... }`.
+- **Missing `remember(param)` keys around `derivedStateOf` when reading function arguments:** `derivedStateOf` tracks `State` reads, NOT regular Kotlin parameters (`val threshold: Int`). Passing `remember(threshold) { derivedStateOf { count > threshold } }` prevents stale captures.
+- **Putting `onTimeout` directly as a `LaunchedEffect` key:** Every recomposition with a new lambda instance restarts the timer. Wrap `onTimeout` in `rememberUpdatedState(onTimeout)` and keep `LaunchedEffect(Unit)`.
+- **Using `rememberCoroutineScope` for business/network work that must outlive the screen:** `rememberCoroutineScope` cancels as soon as the composable leaves composition (such as rotating or navigating away). Use `viewModelScope` for data persistence and network mutations.
+
+## Internals & performance
+- `derivedStateOf` only helps when the **input state changes much faster than the derived result** (100 scroll events → 1 Boolean flip).
+- Under **Strong Skipping Mode** (Kotlin 2.0.20+), lambdas passed into `rememberCoroutineScope` or `FloatingActionButton` are auto-remembered by the compiler, while `rememberUpdatedState` remains essential whenever a long-lived `LaunchedEffect` must never restart on parameter change.
+
+## Interview Q&A
+
+### Q44. What is `derivedStateOf`? When should you use it?
+
+`derivedStateOf` creates a Compose `State<T>` whose value is computed from one or more other Snapshot `State` objects. Internally it tracks which `State` objects are read inside its calculation block, caches the result, and notifies downstream readers **only when the computed result actually changes** (checked via structural equality).
+
+**When to use it:**
+- Use `derivedStateOf` when **input state changes much more frequently than the derived result**—for example, `listState.firstVisibleItemIndex > 0`, `listState.firstVisibleItemScrollOffset > 150`, form validity checks (`email.isNotBlank() && password.length >= 8`), or threshold badges (`cartCount >= 5`).
+
+**When NOT to use it (Senior/Lead insight):**
+- **Avoid it for trivial or 1:1 transforms:** `val fullName = "${first.value} ${last.value}"` changes every time `first` or `last` changes; wrapping it in `derivedStateOf` adds snapshot observation overhead and memory allocation for zero gain.
+- **Watch out for non-State parameters:** `derivedStateOf` only observes Snapshot `State` reads, not regular function parameters (`query: String`). If your block combines a Snapshot `State` with a plain parameter, pass the plain parameter as a `remember` key: `remember(query) { derivedStateOf { ... } }`, or simply use `remember(param1, param2) { ... }` when all inputs are plain parameters.
+
+#### Simple Example
+```kotlin
+@Composable
+fun ScrollToTopExample(listState: LazyListState) {
+    // Recomputes on scroll, but recomposes the FAB branch ONLY when true <-> false flips!
+    val showButton by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 }
+    }
+
+    if (showButton) {
+        Button(onClick = { /* scroll to top */ }) {
+            Text("Back to top")
+        }
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+@Composable
+fun FreeShippingBanner(
+    cartQuantities: SnapshotStateMap<Long, Int>,
+    unitPrices: Map<Long, Int>,
+    freeShippingThresholdInr: Int = 999
+) {
+    // unitPrices & threshold are plain parameters -> pass as remember keys!
+    // cartQuantities is a SnapshotStateMap -> tracked automatically inside derivedStateOf!
+    val qualifiesForFreeShipping by remember(unitPrices, freeShippingThresholdInr) {
+        derivedStateOf {
+            val total = cartQuantities.entries.sumOf { (id, qty) ->
+                (unitPrices[id] ?: 0) * qty
+            }
+            total >= freeShippingThresholdInr
+        }
+    }
+
+    Text(
+        text = if (qualifiesForFreeShipping) "Unlocked FREE shipping!" else "Add more for free shipping"
+    )
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Anti-pattern vs Production Fix:
+// ❌ BAD 1 (Pointless derivedStateOf on 1:1 transform):
+// val greeting by remember { derivedStateOf { "Hello, ${userNameState.value}" } }
+//
+// ❌ BAD 2 (Stale parameter bug—products is a plain List param, NOT Snapshot State):
+// val filtered by remember { derivedStateOf { products.filter { it.price <= maxPriceState.value } } }
+//
+// ✅ GOOD (High-frequency scroll/drag buffering + safe parameter keys + snapshotFlow bridge):
+@Composable
+fun StickySearchHeaderTracker(
+    listState: LazyListState,
+    onCollapseChanged: (Boolean) -> Unit
+) {
+    val isCollapsed by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 120
+        }
+    }
+    val latestCallback by rememberUpdatedState(onCollapseChanged)
+
+    // Notify analytics/ViewModel only when the boolean actually flips, never on every pixel scrolled
+    LaunchedEffect(listState) {
+        snapshotFlow { isCollapsed }
+            .distinctUntilChanged()
+            .collect { collapsed -> latestCallback(collapsed) }
+    }
+}
+```
+
+<Callout type="interview">
+**30-second spoken script:** "`derivedStateOf` converts one or more Snapshot `State` reads into a cached `State<T>` that only invalidates downstream composables when the computed output changes. Use it when inputs mutate much more frequently than the result—like showing a scroll-to-top button when `firstVisibleItemIndex > 0`. Avoid wrapping trivial 1:1 transforms in `derivedStateOf` because it adds snapshot tracking overhead without preventing recompositions, and always pass plain non-State parameters as keys to `remember(param)` around `derivedStateOf`."
+</Callout>
+
+## Quick revision
+- `derivedStateOf` buffers high-frequency Snapshot `State` changes into low-frequency output updates.
+- Never use `derivedStateOf` for trivial transforms or 1:1 mappings; pass plain parameters as `remember(keys)`.
+- `rememberCoroutineScope()` creates a composition-scoped coroutine scope for user event callbacks.
+- `rememberUpdatedState` keeps long-running `LaunchedEffect`s supplied with the latest value or lambda without restarting.
+
+<QuickCheck
+  question="When should you use derivedStateOf { ... } instead of a plain expression or remember(key) { ... }?"
+  options={[
+    "When the output changes LESS frequently than the underlying Snapshot State inputs (e.g. showScrollToTop from firstVisibleItemIndex > 0)",
+    "Whenever you concatenate two Strings",
+    "Whenever you need to store a String across process death",
+    "When making a Retrofit network call"
+  ]}
+  correctIndex={0}
+  explanation="derivedStateOf caches a calculation from Snapshot State reads and only triggers recomposition when the computed result actually changes—avoiding wasted work on trivial 1:1 transforms."
+/>
+
+## References
+- [Derived state (`derivedStateOf`)](https://developer.android.com/develop/ui/compose/side-effects#derivedstateof)
+- [Side-effects in Compose](https://developer.android.com/develop/ui/compose/side-effects)
+- [SnapshotFlow & DerivedState](https://developer.android.com/reference/kotlin/androidx/compose/runtime/derivedStateOf)

@@ -1,0 +1,137 @@
+export const meta = {
+  slug: 'perf-ui-jank-anr-rendering',
+  title: 'UI Performance: 60/120 FPS Rendering, JankStats, Overdraw & ANRs',
+  module: '16-3-ui-performance',
+  difficulty: 'intermediate',
+  estimatedMinutes: 15,
+  tags: ['ui-performance', 'jankstats', 'choreographer', 'fps', 'frozen-frames', 'anr', 'overdraw', 'recyclerview'],
+  prerequisites: ['coroutines-android-anr-leak-prevention', 'perf-art-jit-aot-dex'],
+  related: ['performance-optimization', 'recomposition-skipping', 'perf-profiler-perfetto-benchmarks'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 16',
+  guideTopic: '16.3',
+  order: 1,
+}
+
+# UI Performance: 60/120 FPS Rendering, JankStats, Overdraw & ANRs
+
+## Concept
+Smooth Android UI rendering is a strict deadline race orchestrated by `Choreographer` on every display **Vsync** pulse. To hit **60 FPS (16.6 ms)** or **120 FPS (8.3 ms)**, your app must finish input handling, layout/composition, and display-list recording on the main thread—and GPU rasterization on `RenderThread`—before the next Vsync deadline, or the frame drops (**UI Jank**) and users see stutter.
+
+<Callout type="memory">
+- **Frame budgets:** `16.6 ms` at 60Hz, `11.1 ms` at 90Hz, and just `8.3 ms` on modern 120Hz displays.
+- **Vitals thresholds:** Slow frames exceed ~16 ms (`Vsync` budget); **Frozen frames** exceed **700 ms**; **ANR** fires when input blocks for **5 seconds**.
+- **Two-thread rendering:** Main thread runs Input → Measure/Compose → Layout → Draw (`DisplayList`); `RenderThread` uploads textures and submits OpenGL/Vulkan commands to `SurfaceFlinger`.
+- **Field telemetry:** Use Jetpack **`JankStats`** (`androidx.metrics:metrics-performance`) to log janky frames tagged with exact screen and scroll state in production.
+</Callout>
+
+## Why
+A single 40 ms JSON parse or nested `ConstraintLayout`/`RecyclerView` inflation on the main thread drops two frames at 60Hz—or **five consecutive frames** on a 120Hz flagship screen. Worse, long synchronous blocks trigger Frozen Frames (>700 ms) or full **ANRs**, both of which directly reduce Google Play Store visibility via Android Vitals bad-behavior thresholds.
+
+## How it works
+
+### 1. Rendering Pipeline, `Choreographer`, and 60 vs 120 FPS
+Every frame begins when the display hardware emits a **Vsync** signal:
+1. **`Choreographer` callbacks:** Runs in fixed order per Vsync: `CALLBACK_INPUT` (touch events) → `CALLBACK_ANIMATION` (value animators) → `CALLBACK_TRAVERSAL` (View Measure, Layout, Draw—or Compose Composition, Layout, Draw).
+2. **DisplayList & `RenderThread`:** Instead of executing raw GPU commands on the UI thread, View `onDraw()` and Compose draw modifiers record lightweight `RenderNode` display lists. Android then syncs those display lists to **`RenderThread`**, which runs Skia/Vulkan GPU commands in parallel while the main thread prepares the next frame.
+3. **120Hz Double/Triple Buffering:** At 120 FPS, your combined CPU + GPU time must fit comfortably within **8.33 ms**. If Main Thread takes 9 ms, `Choreographer` misses Vsync #1 and reuses the previous frame until Vsync #2 (causing a noticeable cadence hitch).
+
+### 2. UI Jank, Frozen Frames, `JankStats`, and ANR Overview
+- **Slow Frames (UI Jank):** Any frame missing its Vsync deadline (classically >16 ms at 60Hz, or exceeding current refresh budget on 90/120Hz).
+- **Frozen Frames:** Frames taking **>700 ms** to render; the UI appears completely stuck during scrolling or taps.
+- **ANR (Application Not Responding):** Triggered when the main thread Looper stalls for **>5 seconds** on an input event, **>10 seconds** on foreground `BroadcastReceiver`s, or **>20 seconds** on foreground `Service` startup (`Q27` in Group 04 covers deep ANR trace debugging).
+- **`JankStats` (`androidx.metrics:metrics-performance`):** Built atop `FrameMetrics`, `JankStats` uses refresh-rate-aware heuristics to flag jank and attaches **`PerformanceMetricsState`** key-value context (e.g., `"Screen" -> "Catalog"`, `"RecyclerView" -> "Scrolling"`) so field telemetry pinpoints *which user action* dropped frames.
+
+<AndroidGuideDiagram
+  type="looper-handler-anr"
+  caption="Main Thread Looper message queue dispatch—blocking any message past Vsync drops frames; blocking >5s causes ANR."
+/>
+
+### 3. Main Thread Optimization & Layout Performance
+- **StrictMode in debug builds:** Enable `StrictMode.ThreadPolicy` (`detectDiskReads()`, `detectDiskWrites()`, `detectNetwork()`, `penaltyLog()`) to catch accidental `SharedPreferences`, SQLite, or file I/O on `Dispatchers.Main` during development.
+- **Flatten View hierarchies:** Avoid nested `LinearLayout`s with `layout_weight` (which double-measure every child exponentially) and deeply nested `ConstraintLayout` chains when simple `FrameLayout` or Compose `Box`/`Row` suffices.
+- **Lazy inflation (`ViewStub`):** Defer heavy error banners, empty states, or secondary overlays until actually visible using `ViewStub` so initial inflation skips unused Views.
+
+### 4. Overdraw & GPU Pipeline
+**Overdraw** happens when the GPU paints the same screen pixel multiple times in a single frame (for example, Window background → Activity root background → Card background → Text background).
+- **Fix overdraw:** Remove redundant `android:background` attributes when a parent already paints the same opaque color, call `window.setBackgroundDrawable(null)` when your root layout covers 100% of the viewport, and use `canvas.clipRect()` inside custom `View.onDraw()` overlapping cards.
+- **Inspect locally:** Enable *Debug GPU Overdraw* in Developer Options—aim for natural blue (`1x`) or light green (`2x`), eliminating red (`4x+`) regions.
+
+### 5. `RecyclerView` & Compose Optimization
+- **`RecyclerView` best practices:**
+  - Use **`ListAdapter` / `AsyncListDiffer`** so `DiffUtil` runs off the main thread on a background executor.
+  - Set `setHasFixedSize(true)` when item changes never alter `RecyclerView` dimensions, preventing full parent re-layouts.
+  - Share a **`RecycledViewPool`** across nested horizontal carousels inside a vertical feed so scrolled rows reuse `ViewHolder`s instead of inflating new ones.
+  - Keep `onBindViewHolder()` strictly under 1–2 ms—never allocate `SimpleDateFormat`, `Regex`, or run text-span parsing inside bind.
+- **Jetpack Compose best practices:**
+  - Read high-frequency scroll/animation states inside **`Modifier.graphicsLayer { }`** or **`Modifier.offset { }`** (Layout/Draw phases) rather than Composition.
+  - Provide unique `key` and `contentType` in `LazyColumn` / `LazyVerticalGrid` (see [Compose Performance Optimization](/topics/performance-optimization) for `Q45` and [Recomposition & Stability](/topics/recomposition-skipping) for `Q39`).
+
+## Code example
+```kotlin
+// Production JankStats integration attaching active screen & scroll state to jank reports
+class PerformanceMonitor(
+    window: Window,
+    private val analyticsLogger: AnalyticsLogger
+) {
+    private val metricsStateHolder = PerformanceMetricsState.getHolderForHierarchy(window.decorView)
+
+    private val jankFrameListener = JankStats.OnFrameListener { frameData ->
+        if (frameData.isJank) {
+            val durationMs = frameData.frameDurationUiNanos / 1_000_000f
+            val states = frameData.states.joinToString { "${it.key}=${it.value}" }
+            analyticsLogger.logJank(
+                uiDurationMs = durationMs,
+                isFrozen = durationMs > 700f,
+                context = states
+            )
+        }
+    }
+
+    val jankStats: JankStats = JankStats.createAndTrack(window, jankFrameListener)
+
+    fun setScrollState(screen: String, isScrolling: Boolean) {
+        metricsStateHolder.state?.putState("Screen", screen)
+        if (isScrolling) {
+            metricsStateHolder.state?.putState("Scroll", "Dragging")
+        } else {
+            metricsStateHolder.state?.removeState("Scroll")
+        }
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Running `DiffUtil.calculateDiff()` synchronously on `Dispatchers.Main`:** Large list diffs (>500 items) stall frames right after data arrives from Room or Retrofit—always use `ListAdapter` or `withContext(Dispatchers.Default)`.
+- **Animating layout properties directly:** Changing View layout params or triggering Compose recomposition per frame forces full Measure + Layout passes; animate via `ViewPropertyAnimator` (`animate().alpha(...)`) or Compose `Modifier.graphicsLayer { }` so `RenderThread` runs transforms in the Draw phase.
+- **Ignoring `onCreateViewHolder()` inflation spikes:** Complex XML item layouts taking 12 ms to inflate guarantee dropped frames the moment a new `viewType` scrolls onto a 120Hz screen—simplify item XML or migrate complex feeds to Compose with `contentType`.
+
+## Internals & performance
+- **`FrameTimeline` in Android 12+ (API 31+):** SurfaceFlinger and `Choreographer` assign each frame a unique token tracked end-to-end across App UI Thread, `RenderThread`, and `SurfaceFlinger`. In **Perfetto** or Android Studio's **Janky frames track**, green bars met their Vsync deadline; orange/red bars show whether the bottleneck was **App Deadline Missed** (main thread / RenderThread slow) or **Buffer Stuffing** (waiting for GPU presentation).
+- **Hardware Layer caching (`LAYER_TYPE_HARDWARE`):** Temporarily rendering a complex animating View subtree to an offscreen GPU texture speeds up complex fade/translate animations, but leaving `LAYER_TYPE_HARDWARE` permanently enabled wastes GPU VRAM and forces full texture re-uploads whenever any child invalidates.
+
+## Quick revision
+- `Choreographer` coordinates Input → Animation → Layout/Draw per **Vsync** (`16.6 ms` at 60Hz, `8.3 ms` at 120Hz).
+- **Slow frames** miss the Vsync budget; **Frozen frames** exceed **700 ms**; **ANR** hits at **5 seconds** for input.
+- Use **`JankStats`** + `PerformanceMetricsState` to correlate production frame drops with screens and scroll actions.
+- Optimize `RecyclerView` via background **`DiffUtil`** (`ListAdapter`), shared **`RecycledViewPool`**, and lightweight `onBindViewHolder()`; optimize Views by eliminating redundant **overdraw** and nested `weight` layouts.
+
+<QuickCheck
+  question={'A 120Hz Android screen drops frames every time a new card type enters a RecyclerView, even though onBindViewHolder() is fast. What is the most likely bottleneck?'}
+  options={[
+    "WorkManager is holding a partial WakeLock",
+    "onCreateViewHolder() is inflating a deeply nested XML layout exceeding the 8.3ms frame budget on the main thread",
+    "RenderThread ran out of SQLite connections",
+    "DiffUtil ran on Dispatchers.Default"
+  ]}
+  correctIndex={1}
+  explanation="First-time appearance of a new viewType triggers onCreateViewHolder(), which synchronously parses and inflates XML on the main thread. At 120Hz (8.3ms budget), complex XML inflation reliably causes a jank spike unless layouts are flattened, cached via RecycledViewPool, or migrated."
+/>
+
+## References
+- [Android Vitals: Slow rendering & Frozen frames](https://developer.android.com/topic/performance/vitals/render)
+- [JankStats library guide](https://developer.android.com/topic/performance/jankstats)
+- [Reduce overdraw & inspect GPU rendering](https://developer.android.com/topic/performance/rendering/overdraw)
+- [Compose performance & phase deferral](/topics/performance-optimization)

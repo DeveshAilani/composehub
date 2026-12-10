@@ -1,0 +1,176 @@
+export const meta = {
+  slug: 'large-scale-architecture',
+  title: 'Large-Scale Compose Architecture: Modularization & Reusable UI Library',
+  module: '9-10-compose-projects',
+  difficulty: 'advanced',
+  estimatedMinutes: 11,
+  tags: ['architecture', 'modularization', 'design-system', 'ui-library', 'build-performance', 'convention-plugins'],
+  prerequisites: ['repository-di', 'material3-theming'],
+  related: ['lenskart-capstone-project', 'compose-migration'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.10',
+  order: 2,
+}
+
+# Large-Scale Compose Architecture: Modularization & Reusable UI Library
+
+## Concept
+Scaling Jetpack Compose across multiple feature teams requires clean **Gradle modularization**, a **reusable `:core:ui` / `:core:designsystem` component library**, encapsulated **feature navigation graphs**, strict **state-ownership boundaries**, and **convention plugins** (`build-logic`) for fast parallel builds.
+
+## Why
+Monolithic `:app` modules suffer from slow incremental builds, daily `AppNavHost` merge conflicts, duplicated button/card styles, and tight coupling across teams. Modular Compose architectures isolate feature compilations so changing a cart screen only recompiles `:feature:cart` and `:app`.
+
+## How it works
+
+### 1. Multi-Module Gradle Layout
+```text
+lenskart-app/
+├── app/                     # Application class, root NavHost, Hilt assembly
+├── build-logic/             # Gradle convention plugins (Kotlin, Compose, Hilt, Stability)
+├── core/
+│   ├── designsystem/        # Reusable UI library: Theme, Tokens, Buttons, Cards, Inputs
+│   ├── model/               # Pure Kotlin immutable domain models (stabilized via conf)
+│   ├── data/                # Repositories, Retrofit APIs, Room DAOs
+│   └── testing/             # Test rules, screenshot helpers, Fake repositories
+└── feature/
+    ├── auth/                # Login/OTP screens + authGraph()
+    ├── catalog/             # Product listing/detail + catalogGraph()
+    └── cart/                # Cart/checkout + cartGraph()
+```
+
+### 2. Building a Reusable UI Library (`:core:designsystem`)
+A reusable UI library decouples brand styling from feature logic:
+- Expose **prefixed/themed wrappers** (`LkButton`, `LkProductCard`, `LkPriceTag`, `LkTextField`) backed by immutable `@Immutable` tokens (`LocalLkSpacing`, `MaterialTheme`).
+- Accept **slot lambdas** and **domain-agnostic primitives** (`title: String`, `priceInr: Int`, `onClick: () -> Unit`)—never depend on `:feature:*`, `:core:data`, or `ViewModel` inside `:core:designsystem`!
+- Enforce **API stability & visual regression** with explicit public modifiers, Kotlin Binary Compatibility Validator, and `@Preview` screenshot tests inside `:core:designsystem`.
+
+```kotlin
+// :core:designsystem — reusable UI library component (zero feature/ViewModel dependencies)
+@Immutable
+data class LkSpacing(val xs: Dp = 4.dp, val sm: Dp = 8.dp, val md: Dp = 16.dp, val lg: Dp = 24.dp)
+
+val LocalLkSpacing = staticCompositionLocalOf { LkSpacing() }
+
+@Composable
+fun LkPrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isLoading: Boolean = false,
+    enabled: Boolean = true
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled && !isLoading,
+        shape = MaterialTheme.shapes.medium,
+        modifier = modifier.heightIn(min = 48.dp)
+    ) {
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary
+            )
+            Spacer(Modifier.width(LocalLkSpacing.current.sm))
+        }
+        Text(text = text, style = MaterialTheme.typography.labelLarge)
+    }
+}
+```
+
+### 3. Encapsulated Type-Safe Feature `NavGraphBuilder` Extensions
+Each feature exports public `@Serializable` route contracts (or lives in `:feature:*:api`) and a `NavGraphBuilder` extension so `:app` never edits internal screen wiring:
+
+```kotlin
+// :feature:catalog/navigation/CatalogNavigation.kt
+@Serializable data object CatalogRoute
+@Serializable data class ProductDetailRoute(val productId: Long)
+
+fun NavGraphBuilder.catalogGraph(
+    onNavigateToDetail: (Long) -> Unit,
+    onNavigateBack: () -> Unit
+) {
+    composable<CatalogRoute> {
+        CatalogRouteScreen(onProductClick = onNavigateToDetail)
+    }
+    composable<ProductDetailRoute> { backStackEntry ->
+        val args = backStackEntry.toRoute<ProductDetailRoute>()
+        ProductDetailRouteScreen(
+            productId = args.productId,
+            onBackClick = onNavigateBack
+        )
+    }
+}
+
+// :app/navigation/AppNavHost.kt — zero merge conflicts across 6 teams!
+@Composable
+fun AppNavHost(navController: NavHostController = rememberNavController()) {
+    NavHost(navController = navController, startDestination = CatalogRoute) {
+        catalogGraph(
+            onNavigateToDetail = { id -> navController.navigate(ProductDetailRoute(id)) },
+            onNavigateBack = { navController.navigateUp() }
+        )
+        cartGraph(onNavigateBack = { navController.navigateUp() })
+    }
+}
+```
+
+### 4. Build-Logic Convention Plugin (Kotlin 2.0.20+ Compose Compiler)
+```kotlin
+// build-logic/convention/src/main/kotlin/AndroidLibraryComposeConventionPlugin.kt
+class AndroidLibraryComposeConventionPlugin : Plugin<Project> {
+    override fun apply(target: Project) = with(target) {
+        pluginManager.apply("org.jetbrains.kotlin.plugin.compose")
+
+        extensions.configure<ComposeCompilerGradlePluginExtension> {
+            reportsDestination.set(layout.buildDirectory.dir("compose_compiler"))
+            stabilityConfigurationFiles.add(
+                rootProject.layout.projectDirectory.file("compose_stability.conf")
+            )
+        }
+    }
+}
+```
+
+## Lenskart-inspired scenario
+With 6 feature teams working concurrently:
+- `:core:designsystem` ships 40+ reusable components (`LkProductCard`, `LkFilterChip`, `LkBadge`, `LkBottomSheet`) guarded by Preview Screenshot tests.
+- `:feature:catalog`, `:feature:cart`, and `:feature:auth` never depend on one another—only on `:core:*` modules—enabling parallel Gradle compilation and isolated ownership.
+
+## Trade-offs & Decisions
+| Decision | Option A | Option B | Trade-off |
+|---|---|---|---|
+| **Navigation wiring** | Single `NavHost` + feature `NavGraphBuilder` extensions | Separate `NavHost` per tab | Single `NavHost` simplifies deep links & shared transitions; feature extensions still prevent `:app` conflicts |
+| **Domain models** | Pure Kotlin `:core:model` + `compose_stability.conf` | Depend on Compose runtime inside `:core:model` | Stability config keeps domain modules framework-free while enabling `equals()` skipping |
+| **Reusable UI Library** | Thin wrapper components (`LkButton`) | Expose raw Material 3 everywhere | Thin wrappers guarantee consistent shapes, spacing, and 48.dp touch targets app-wide |
+
+## Common mistakes
+- **Feature-to-feature coupling (`:feature:cart` → `:feature:catalog`):** Creates circular/chain rebuilds that erase modularization build-speed wins. Extract shared contracts into `:core:model` or `:feature:*:api`.
+- **Putting Compose runtime annotations or `NavController` inside `:core:designsystem`:** Ties reusable UI components to navigation implementation details. Keep `:core:designsystem` pure stateless UI.
+- **Keeping `kapt` in Compose modules:** Replace `kapt` with **KSP** (Hilt, Room, Moshi) so Gradle incremental builds and build caches stay fast.
+
+## Quick revision
+- Split large apps into `:app`, `:core:designsystem` (reusable UI library), `:core:data`, `:core:model`, and isolated `:feature:*` modules.
+- Have each feature expose a `NavGraphBuilder.*Graph()` extension so `:app` stays decoupled.
+- Share `org.jetbrains.kotlin.plugin.compose` settings and `compose_stability.conf` via `build-logic` convention plugins.
+- Keep `:core:designsystem` stateless, slot-based, and screenshot-tested with zero business/feature dependencies.
+
+<QuickCheck
+  question="In a 6-team multi-module Compose app, how do you eliminate daily merge conflicts inside the root AppNavHost?"
+  options={[
+    "Put all 50 screens in :app",
+    "Have each :feature:* module expose a NavGraphBuilder extension function (e.g. catalogGraph()) and wire only those top-level extensions in :app",
+    "Create 50 separate Android Activities",
+    "Disable type-safe Navigation"
+  ]}
+  correctIndex={1}
+  explanation="Having each feature module own its internal routes inside a NavGraphBuilder.featureGraph(...) extension keeps feature details encapsulated and eliminates merge conflicts in :app."
+/>
+
+## References
+- [Guide to Android app modularization](https://developer.android.com/topic/modularization)
+- [Now in Android architecture](https://github.com/android/nowinandroid)
+- [Compose Compiler Gradle plugin](https://developer.android.com/develop/ui/compose/compiler)

@@ -1,0 +1,114 @@
+export const meta = {
+  slug: 'objects-companion-interfaces',
+  title: 'object, companion object & Interfaces in Kotlin',
+  module: '1-2-oop',
+  difficulty: 'intermediate',
+  estimatedMinutes: 8,
+  tags: ['object', 'companion-object', 'singleton', 'interfaces', 'jvmstatic'],
+  prerequisites: ['classes-constructors-properties'],
+  related: ['java-interop-annotations', 'delegation-by', 'oop-pillars-abstract-vs-interface'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.2',
+  order: 4,
+}
+
+# `object`, `companion object` & Interfaces in Kotlin
+
+## Concept
+Kotlin has **no `static` keyword**. Instead, it models singletons and class-attached factories as first-class objects: **`object`** (lazy, JVM thread-safe singletons and anonymous classes), **`companion object`** (class-scoped factory objects that can implement interfaces), and **Interfaces** (contracts supporting default methods and abstract/computed properties).
+
+<Callout type="memory" title="Memory Hook: object = Singleton, companion = Attached Object">
+- **`object Foo`**: Lazily initialized, JVM thread-safe **Singleton** (`Foo.INSTANCE`).
+- **`companion object`**: A real singleton object attached to a class—so unlike Java `static`, it can implement interfaces (`Factory<User>`) and be passed as an argument.
+</Callout>
+
+## Why
+Java's `static` methods cannot implement interfaces, cannot participate in polymorphism, and historically led to broken double-checked locking singletons. Kotlin's `object` guarantees thread-safe lazy initialization via JVM class-loading locks, while `companion object` makes factories testable and polymorphic.
+
+## How it works
+
+### 1. `object` Declaration (Singleton)
+Compiles to a `final` class with a `private` constructor and `public static final MySingleton INSTANCE`, initialized inside the JVM `static {}` (`<clinit>`) block. Because JVM class initialization is lazy and synchronized by the classloader, `object` is automatically **lazy** and **thread-safe**.
+
+### 2. `object : Interface` Expression (Anonymous Class)
+Replaces Java anonymous inner classes. Unlike SAM lambdas (`fun interface`), anonymous `object` expressions can implement multiple interfaces or override classes with multiple methods (`object : TextWatcher, LifecycleObserver`).
+
+### 3. `companion object`
+Accessed via the enclosing class name (`FrameDto.create(...)`). Under the hood, Kotlin generates an inner `public static final class Companion` plus a static `Companion` instance on the outer class. Add `@JvmStatic` or `const val` if Java callers or reflection expect true JVM `static` members.
+
+### 4. Interfaces in Kotlin
+Interfaces can declare abstract properties (`val id: String`) and computed properties (`val label get() = "Item:$id"`), **but never backing fields**. Starting in **Kotlin 2.2**, default interface methods compile to native JVM default methods by default.
+
+## Code example
+```kotlin
+interface JsonFactory<T> {
+    fun fromJson(raw: String): T
+}
+
+class FrameDto private constructor(val sku: String, val price: Int) {
+    // Companion object implementing an interface
+    companion object : JsonFactory<FrameDto> {
+        // True JVM static constant (no Companion instance lookup)
+        const val DEFAULT_CURRENCY = "INR"
+
+        // Generates static FrameDto.create(...) for Java callers too
+        @JvmStatic
+        fun create(sku: String, price: Int) = FrameDto(sku, price)
+
+        override fun fromJson(raw: String): FrameDto {
+            return FrameDto(raw.substringBefore(":"), 1999)
+        }
+    }
+}
+
+// Thread-safe Singleton (initialized once by JVM classloader on first touch)
+object SessionCache {
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    fun put(key: String, value: Any) { cache[key] = value }
+}
+
+// Pass the Companion object itself as a Factory
+fun <T> parsePayload(raw: String, factory: JsonFactory<T>): T = factory.fromJson(raw)
+val frame = parsePayload("VC-01:1999", FrameDto)
+```
+
+## Real-world Android usage
+In Compose Navigation routes and Android `Fragment`s, `companion object` commonly holds `const val ARG_ID = "id"` or factory `newInstance()` helpers, while stateless app-wide utilities prefer top-level functions and constants to avoid generating unnecessary `$Companion` classes.
+
+<Callout type="takeaway" title="Key Summary: How Kotlin object Is Thread-Safe">
+When you declare `object MySingleton`, Kotlin generates a class with a private constructor and initializes `public static final MySingleton INSTANCE = new MySingleton()` inside the JVM `<clinit>` static block. The JVM executes `<clinit>` lazily on first access under an internal class-initialization lock—making every `object` singleton thread-safe without `synchronized` or `volatile` boilerplate.
+</Callout>
+
+## Common mistakes & Best practices
+- **Storing mutable unsynchronized state inside an `object` singleton**: Only `INSTANCE` creation is thread-safe; a `var count = 0` or `mutableMapOf()` inside an `object` still needs `Mutex`, `Atomic*`, or `ConcurrentHashMap`.
+- **Storing an `Activity` `Context` inside an `object`**: Because singletons live for the entire app process, holding a `View` or `Activity` causes an immediate **memory leak**.
+- **Using `companion object` just for helper utilities**: If you don't need interface implementation or private constructor access, prefer **top-level functions** (`*Kt`)—they avoid loading an extra `$Companion` class.
+
+## Internals & performance
+- Every `companion object` creates an inner `$Companion` class and allocates a singleton instance when the outer class loads.
+- `const val` inside `companion object` is hoisted directly onto the outer class as `public static final`, avoiding `Companion` object access entirely.
+
+## Quick revision
+- `object`: lazy, thread-safe singleton via JVM `<clinit>` (`INSTANCE`).
+- `companion object`: attached singleton that can implement interfaces and access outer `private` members.
+- Use `@JvmStatic`, `@JvmField`, or `const val` for clean Java interop; prefer top-level functions for plain utilities.
+- Interfaces allow computed properties and default methods, never backing fields.
+
+<QuickCheck
+  question={'What happens if a Kotlin class declares `companion object { fun build() = ... }` WITHOUT `@JvmStatic`?'}
+  options={[
+    "It fails to compile on the JVM",
+    "Kotlin compiles `build()` as an instance method on an inner `Companion` singleton object rather than a true static method on the outer class",
+    "Java cannot call `build()` at all",
+    "Every new instance of the outer class creates a new Companion object"
+  ]}
+  correctIndex={1}
+  explanation="Kotlin generates a single static `Companion` instance on the outer class; Java callers must invoke `MyClass.Companion.build()` unless `@JvmStatic` is added."
+/>
+
+## References
+- [Object expressions & declarations](https://kotlinlang.org/docs/object-declarations.html)
+- [Interfaces in Kotlin](https://kotlinlang.org/docs/interfaces.html)

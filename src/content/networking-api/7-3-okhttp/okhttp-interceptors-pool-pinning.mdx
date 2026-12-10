@@ -1,0 +1,278 @@
+export const meta = {
+  slug: 'okhttp-interceptors-pool-pinning',
+  title: 'OkHttp Internals: Interceptors, Connection Pool, Dispatcher, Caching & Pinning',
+  module: '7-3-okhttp',
+  difficulty: 'advanced',
+  estimatedMinutes: 16,
+  tags: ['okhttp', 'interceptors', 'connection-pool', 'dispatcher', 'certificate-pinning', 'caching', 'dns', 'Q46'],
+  prerequisites: ['networking-http-rest-oauth-multipart', 'networking-retrofit-coil'],
+  related: ['networking-token-refresh-oauth-pkce', 'networking-payment-idempotency-resilience'],
+  isImportant: true,
+  interviewQuestions: ['Q46'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 07',
+  guideTopic: '7.3',
+  order: 1,
+}
+
+# OkHttp Internals: Interceptors, Connection Pool, Dispatcher, Caching & Pinning
+
+## Concept
+If Retrofit is the waiter taking your strongly typed order, **OkHttp** is the entire kitchen and delivery fleet underneath. OkHttp routes each HTTP call through a pipeline of **interceptors** (`RealInterceptorChain`), manages worker queues via a **`Dispatcher`**, reuses persistent TCP/TLS sockets in a **`ConnectionPool`**, honors HTTP disk caching, and verifies server public keys via **`CertificatePinner`**.
+
+<Callout type="memory" title="Memory Hook: OkHttp vs Retrofit & The Chain">
+- **Layer split:** **Retrofit** = API interface, annotations, serialization; **OkHttp** = sockets, HTTP/2 multiplexing, pooling, interceptors, disk cache, TLS pinning.
+- **Interceptor rule:** **Application Interceptors** run *once* per logical call (pre-cache/retry); **Network Interceptors** run on every *wire* attempt (per redirect or retry).
+- **One Client rule:** Always share **one `OkHttpClient` singleton** (`.newBuilder()` for variations) so `ConnectionPool`, `Dispatcher`, and `Cache` stay shared.
+- **Retry trap:** Never blindly retry `POST` payment calls inside an interceptor—a socket timeout does not prove the server ignored the request.
+</Callout>
+
+## Why
+Most mysterious production networking bugs—TLS handshake latency spikes, duplicate analytics/payment charges, `401` retry storms, stale cached data, or throttled image loading—originate inside `OkHttpClient` configuration rather than Retrofit interfaces. Knowing OkHttp's internal pipeline lets Senior/Lead engineers diagnose wire-level issues quickly and build resilient mobile network stacks.
+
+## How it works
+
+### 1. OkHttp Architecture & Request Lifecycle
+Every call (`client.newCall(request)`) creates a `RealCall` that executes through `RealInterceptorChain.proceed(request)`. That chain applies the **Chain of Responsibility** pattern across both your custom interceptors and OkHttp's five built-in interceptors in strict order:
+1. **Your Application Interceptors:** Ideal for adding common headers (`User-Agent`, `App-Version`), auth tokens, or debug logging once per call. Can short-circuit from a local mock or cache.
+2. **`RetryAndFollowUpInterceptor`:** Handles redirects (`301`/`302`/`307`), recovers from transient route/socket failures (if `retryOnConnectionFailure` is enabled), and invokes `Authenticator` on `401`/`407`.
+3. **`BridgeInterceptor`:** Bridges application requests to wire requests—adds `Content-Length` or `Transfer-Encoding`, injects `Accept-Encoding: gzip`, attaches `CookieJar` cookies, and transparently unzips gzipped responses.
+4. **`CacheInterceptor`:** Serves fresh responses from the bounded disk `Cache` or attaches conditional `If-None-Match` (`ETag`) / `If-Modified-Since` headers, converting `304 Not Modified` into a full response.
+5. **`ConnectInterceptor`:** Opens or reuses a TCP/TLS connection from `ConnectionPool` via `ExchangeFinder` (negotiating HTTP/2 over ALPN when supported).
+6. **Your Network Interceptors:** Observe exact wire headers (including `Accept-Encoding: gzip` and cookies), run once per actual network retry/redirect, and can inspect `chain.connection()` metrics.
+7. **`CallServerInterceptor`:** Writes the request headers/body to the socket and reads the server's status line and response stream.
+
+<AndroidGuideDiagram
+  type="okhttp-interceptor-chain"
+  caption="OkHttp RealInterceptorChain: Application Interceptors wrap once; Network Interceptors run per retry/redirect on the wire."
+/>
+
+### 2. Application Interceptors vs Network Interceptors
+
+| Criterion | Application Interceptor (`.addInterceptor`) | Network Interceptor (`.addNetworkInterceptor`) |
+| --- | --- | --- |
+| **Execution frequency** | **Once** per logical call (even across redirects/retries) | **Per wire round-trip** (skips if `CacheInterceptor` hits disk cache) |
+| **Access to redirects / retries** | Only sees initial request & final resolved response | Sees intermediate `301`/`302` and `401` challenge hops |
+| **Response decompression** | Receives decompressed body automatically | Sees raw wire headers (`Content-Encoding: gzip`) |
+| **Primary use cases** | Static headers, auth header injection, short-circuit mocks, app-level logging | Wire telemetry, rewriting server `Cache-Control` headers, progress on network bytes |
+
+### 3. Connection Pooling & HTTP/2 Multiplexing
+Opening a cold HTTPS connection costs DNS lookup + TCP 3-way handshake + TLS 1.3 handshake (200–600 ms on mobile LTE). OkHttp's **`ConnectionPool`** (default: **5 idle connections**, **5-minute keep-alive**) keeps sockets open in the background:
+- Under **HTTP/1.1**, idle sockets reuse TCP/TLS sequentially (one active request per socket).
+- Under **HTTP/2**, OkHttp multiplexes **dozens of concurrent streams over a single TCP/TLS socket** simultaneously without head-of-line HTTP blocking and compresses headers via HPACK.
+
+### 4. HTTP Caching (`Cache`, `Cache-Control`, `ETag`)
+Configuring `.cache(Cache(dir, 50L * 1024 * 1024))` enables standards-compliant HTTP caching in `CacheInterceptor` (backed by Okio `DiskLruCache`):
+- **`Cache-Control: max-age=300`:** Serves locally from disk for 5 minutes with zero network traffic.
+- **`ETag` + `304 Not Modified`:** After expiry, OkHttp sends `If-None-Match: "<etag>"`; if unchanged, the server sends a tiny `304` header frame instead of re-sending the entire JSON payload.
+- **Note:** OkHttp only caches `GET` responses by default.
+
+### 5. Timeouts & Retry Mechanism
+OkHttp offers four distinct timeout knobs:
+- **`connectTimeout`** (default 10s): Time allowed to establish the TCP + TLS socket.
+- **`readTimeout`** (default 10s): Max gap between *consecutive bytes* arriving from the server.
+- **`writeTimeout`** (default 10s): Max gap between writing outgoing bytes.
+- **`callTimeout`** (default 0 / disabled): Hard upper bound for the *entire* call including DNS, redirects, retries, and body transfer—critical for interactive UI actions!
+
+**Retry safety (`retryOnConnectionFailure`):** By default (`true`), OkHttp retries route failures, stale pooled sockets, and recoverable connection errors before any request bytes are processed—*unless* the request body is one-shot (`isOneShot()`). Still, **custom retry interceptors must never blindly retry `POST` payment or order mutations**: a `SocketTimeoutException` while reading the response can occur *after* the server already committed the charge.
+
+### 6. Certificate Pinning & DNS Resolution
+- **Certificate Pinning (`CertificatePinner`):** Pins the Base64 SHA-256 hash of the server's **Subject Public Key Info (SPKI)** (`sha256/...`), defending against compromised Certificate Authorities and MITM proxies. **Always ship at least two pins** (active key + backup/intermediate key) and enforce an expiration or remote-config escape hatch; pinning a single leaf key bricks all older app versions during routine cert rotation. On Android 7+, static pins can also live in XML `network_security_config.xml`.
+- **DNS Resolution (`Dns`):** By default, OkHttp delegates to `Dns.SYSTEM` (`InetAddress.getAllByName`), which can stall on slow carrier DNS resolvers. Implementing a custom `Dns` lets you apply timeouts, prioritize IPv4/IPv6 happy eyeballs, or route lookups over **DNS-over-HTTPS (`OkHttpDnsOverHttps`)**.
+
+### 7. `Dispatcher` (`AsyncCall`, `maxRequests`, `maxRequestsPerHost`)
+When calling `.enqueue()`, OkHttp wraps the request into `RealCall.AsyncCall` and submits it to `Dispatcher`:
+- **`maxRequests` (default `64`):** Total concurrent async requests across all hosts.
+- **`maxRequestsPerHost` (default `5`):** Max concurrent async calls to a single hostname.
+- **Important tuning:** If your app loads a 20-image screen from `cdn.example.com` alongside API calls to the same host, bumping `maxRequestsPerHost` (or separating CDN/API subdomains while sharing the `ConnectionPool` via HTTP/2) prevents image downloads from queuing behind the 5-slot cap.
+
+## Code example
+```kotlin
+import okhttp3.Cache
+import okhttp3.CertificatePinner
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import java.io.File
+import java.net.InetAddress
+import java.util.concurrent.TimeUnit
+
+class SafeRetryInterceptor(private val maxRetries: Int = 2) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        // Never blindly retry non-idempotent mutations like POST /payments
+        val canRetry = request.method in setOf("GET", "HEAD", "PUT", "DELETE")
+        var attempt = 0
+        var lastException: java.io.IOException? = null
+
+        while (attempt <= (if (canRetry) maxRetries else 0)) {
+            try {
+                val response = chain.proceed(request)
+                if (response.isSuccessful || !canRetry || response.code !in 502..504) {
+                    return response
+                }
+                response.close()
+            } catch (e: java.io.IOException) {
+                lastException = e
+                if (!canRetry || attempt == maxRetries) throw e
+            }
+            attempt++
+            Thread.sleep(200L * attempt) // Simple backoff for example clarity
+        }
+        throw lastException ?: java.io.IOException("Exhausted safe retries")
+    }
+}
+
+fun buildProductionOkHttpClient(cacheDir: File): OkHttpClient {
+    val dispatcher = Dispatcher().apply {
+        maxRequests = 64
+        maxRequestsPerHost = 10
+    }
+
+    val pinner = CertificatePinner.Builder()
+        .add("api.example.com", "sha256/PRIMARY_SPKI_PIN_BASE64=")
+        .add("api.example.com", "sha256/BACKUP_SPKI_PIN_BASE64=")
+        .build()
+
+    val customDns = object : okhttp3.Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            return okhttp3.Dns.SYSTEM.lookup(hostname) // Wrap with metrics or DoH fallback
+        }
+    }
+
+    return OkHttpClient.Builder()
+        .dispatcher(dispatcher)
+        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .cache(Cache(File(cacheDir, "http_cache"), 50L * 1024 * 1024))
+        .dns(customDns)
+        .certificatePinner(pinner)
+        .addInterceptor(SafeRetryInterceptor())
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .build()
+}
+```
+
+## Common mistakes & Best practices
+- **Instantiating `OkHttpClient()` per repository or request:** Creates separate `ConnectionPool`, `Dispatcher` thread pools, and file descriptors—killing HTTP/2 reuse and forcing fresh TLS handshakes. Always inject a single `@Singleton OkHttpClient` and call `client.newBuilder()` if one feature needs custom timeouts.
+- **Pinning a single leaf certificate without a backup pin:** When the server renews its certificate, every deployed APK loses connectivity until users force-update. Always pin SPKI hashes (preferring intermediate/root or primary + backup pins).
+- **Forgetting to close `response.close()` when retrying inside an interceptor:** Calling `chain.proceed(request)` twice without closing the previous `Response` leaks sockets and triggers `StrictMode` `CloseGuard` warnings.
+- **Adding `HttpLoggingInterceptor(Level.BODY)` in release builds:** Reads entire bodies into memory, stalls streaming downloads, and risks leaking PII/auth tokens into Logcat.
+
+## Internals & performance
+- **`client.newBuilder()` shares core pools:** Derived clients share the exact same `ConnectionPool` and `Dispatcher` executor while applying localized interceptors or shorter timeouts—zero extra socket or thread overhead.
+- **HTTP/2 connection coalescing & cancellation:** Because OkHttp runs `RealCall.cancel()` asynchronously on the underlying HTTP/2 `Http2Stream`, cancelling a coroutine sends an `RST_STREAM` frame without tearing down the shared TLS socket for sibling API calls.
+- **`AsyncCall` naming and thread pools:** `Dispatcher` uses an unbounded cached `ThreadPoolExecutor` bounded logically by `maxRequests` (`64`), ensuring idle background threads terminate cleanly after 60 seconds.
+
+## Interview Q&A
+
+### Q46. What is the difference between Retrofit and OkHttp?
+Retrofit and OkHttp operate at complementary layers of the Android networking stack:
+- **Retrofit (Type-Safe API Contract Layer):** Converts annotated Kotlin interfaces (`@GET`, `@POST`, `suspend`) into executable calls at runtime using Java dynamic proxies (`Proxy.newProxyInstance()`) and delegates JSON/Protobuf body mapping to `Converter.Factory` (`kotlinx.serialization`, Moshi) and return shaping to `CallAdapter.Factory`. Retrofit itself does not open sockets, manage connection pools, or run HTTP caching.
+- **OkHttp (Underlying HTTP Transport Engine):** Serves as the `Call.Factory` engine underneath Retrofit. It owns the `RealInterceptorChain` (Application vs Network interceptors), `Dispatcher` concurrency queues, `ConnectionPool` socket/HTTP/2 multiplexing, `Cache` (`Cache-Control`/`ETag`), timeouts, `Authenticator` token challenges, DNS resolution, and `CertificatePinner` TLS validation.
+- **Practical engineering boundary:** Define endpoints, paths, query bindings, and DTOs in **Retrofit**; put cross-cutting concerns—common headers, redacted debug logging, authentication refresh, safe retries, and TLS pinning—into **OkHttp**. Crucially, an OkHttp retry interceptor must **never blindly retry non-idempotent `POST` requests (like payments)**, because a read timeout cannot tell you whether the server already processed the original request.
+
+#### Simple Example
+```kotlin
+// Retrofit declares the endpoint contract; OkHttp executes the actual HTTP wire call
+val okHttp = OkHttpClient.Builder()
+    .connectTimeout(10, TimeUnit.SECONDS)
+    .build()
+
+val retrofit = Retrofit.Builder()
+    .baseUrl("https://api.example.com/")
+    .client(okHttp) // OkHttp powers Retrofit underneath
+    .build()
+```
+
+#### Mid-Level Example
+```kotlin
+// Application Interceptor handles cross-cutting headers & redacted debug logging;
+// Retrofit handles path/query binding and kotlinx.serialization DTO conversion.
+class AppHeadersInterceptor(private val appVersion: String) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request().newBuilder()
+            .header("X-App-Version", appVersion)
+            .header("Accept", "application/json")
+            .build()
+        return chain.proceed(request)
+    }
+}
+
+interface CatalogApi {
+    @GET("v1/products/{id}")
+    suspend fun getProduct(@retrofit2.http.Path("id") id: String): ProductDto
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production separation: OkHttp handles pinning, shared ConnectionPool, Network telemetry,
+// and strictly guards against retrying non-idempotent POST payment calls.
+class IdempotentAwareRetryInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val req = chain.request()
+        // Only GET/HEAD/PUT/DELETE (or explicit idempotent header) may be auto-retried
+        val isSafeToRetry = req.method == "GET" ||
+            req.method == "HEAD" ||
+            req.header("X-Allow-Safe-Retry") == "true"
+
+        return try {
+            val res = chain.proceed(req)
+            if (isSafeToRetry && res.code == 503) {
+                res.close()
+                chain.proceed(req) // Single retry for transient 503 on safe endpoints
+            } else {
+                res
+            }
+        } catch (e: java.io.IOException) {
+            if (!isSafeToRetry) {
+                // Never auto-retry POST /payments on SocketTimeoutException!
+                throw e
+            }
+            chain.proceed(req)
+        }
+    }
+}
+
+fun provideSharedNetworkClient(
+    pinner: CertificatePinner,
+    authAuthenticator: okhttp3.Authenticator
+): OkHttpClient = OkHttpClient.Builder()
+    .certificatePinner(pinner)
+    .authenticator(authAuthenticator)
+    .addInterceptor(IdempotentAwareRetryInterceptor())
+    .callTimeout(25, TimeUnit.SECONDS)
+    .build()
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"Retrofit is the declarative, type-safe API layer on top—using dynamic proxies and converters to turn Kotlin interfaces into HTTP requests and DTOs. OkHttp is the transport engine underneath that manages the `RealInterceptorChain`, `Dispatcher` queues, HTTP/2 `ConnectionPool`, disk `Cache`, timeouts, and `CertificatePinner`. In production, I keep endpoint contracts in Retrofit and cross-cutting auth, headers, and debug logging in OkHttp interceptors—and I explicitly prevent interceptors from blindly retrying payment `POST` calls because a timeout doesn't guarantee the server didn't process the charge."
+</Callout>
+
+## Quick revision
+- **Retrofit vs OkHttp:** Retrofit maps Kotlin interfaces (`Proxy.newProxyInstance`) and converters; OkHttp executes sockets, pooling, caching, pinning, and interceptors.
+- **Chain order:** App Interceptors -> `RetryAndFollowUp` -> `Bridge` -> `Cache` -> `Connect` -> Network Interceptors -> `CallServer`.
+- **Singleton & `newBuilder()`:** Share one `OkHttpClient` to preserve `ConnectionPool` (5 idle / 5m) and `Dispatcher` (`64` total / `5` per host).
+- **Safety:** Always include backup SPKI pins in `CertificatePinner` and block automatic retries on non-idempotent `POST` mutations.
+
+<QuickCheck
+  question={'Why does OkHttp recommend placing custom response-caching header overrides in a Network Interceptor rather than an Application Interceptor?'}
+  options={[
+    "Application Interceptors cannot read HTTP status codes",
+    "Network Interceptors execute after CacheInterceptor and BridgeInterceptor on actual wire responses, letting them rewrite wire headers before CacheInterceptor persists the entry",
+    "Application Interceptors run on the Android Main Thread",
+    "Network Interceptors bypass TLS certificate pinning"
+  ]}
+  correctIndex={1}
+  explanation={'Because Network Interceptors sit between ConnectInterceptor and CallServerInterceptor, they inspect raw wire responses before CacheInterceptor evaluates Cache-Control headers for disk persistence.'}
+/>
+
+## References
+- [OkHttp Interceptors & Architecture](https://square.github.io/okhttp/features/interceptors/)
+- [OkHttp CertificatePinner & HTTPS](https://square.github.io/okhttp/features/https/)
+- [OkHttp Caching & Dispatcher](https://square.github.io/okhttp/features/caching/)

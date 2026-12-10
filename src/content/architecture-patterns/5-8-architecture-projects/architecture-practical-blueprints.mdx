@@ -1,0 +1,226 @@
+export const meta = {
+  slug: 'architecture-practical-blueprints',
+  title: 'Architecture Practical Blueprints: MVVM, Clean Arch, Multi-Module & UI State',
+  module: '5-8-architecture-projects',
+  difficulty: 'intermediate',
+  estimatedMinutes: 16,
+  tags: ['blueprint', 'mvvm', 'clean-architecture', 'multi-module', 'repository', 'use-cases', 'ui-state'],
+  prerequisites: ['mvvm-viewmodel', 'clean-architecture-layers-usecases', 'multi-module-architecture'],
+  related: ['patterns-senior-scenarios', 'repository-di', 'viewmodel-store-internals', 'lenskart-capstone-project'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 05',
+  guideTopic: '5.8',
+  order: 1,
+}
+
+# Architecture Practical Blueprints: MVVM, Clean Arch, Multi-Module & UI State
+
+## Concept
+Principles and diagrams only stick when you assemble them into working code. This practical blueprint brings together **MVVM**, **Clean Architecture**, **Multi-Module Gradle structure**, **Repository**, **Use Cases**, and **UI State Management** into one cohesive **Order & Product Catalog** reference slice you can adapt for production apps or senior machine-coding rounds.
+
+<Callout type="memory" title="Memory Hook: Six Layers Connected End-to-End">
+`:core:model` (pure entities) &lt;- `:core:data` (Room + Retrofit + `RepositoryImpl`) &lt;- `:feature:catalog` (`UseCase` + `ViewModel` + `StateFlow&lt;UiState&gt;` + Stateless Compose Screen) &lt;- `:app` (`NavHost` + `@HiltAndroidApp`).
+</Callout>
+
+## Why
+In system design and machine-coding interviews, engineers often describe Clean Architecture in abstract circles yet struggle to show how files actually sit across Gradle modules, where DTO-to-Domain mapping runs, how `SavedStateHandle` integrates with Room SSOT streams, and how the ViewModel stays testable in pure JUnit.
+
+## How it works
+
+### 1. Practical Multi-Module Project Layout
+```text
+shop-android/
+├── build-logic/conventions/         # Gradle convention plugins (shop.android.feature, shop.hilt)
+├── gradle/libs.versions.toml        # Centralized Version Catalog
+├── app/                             # @HiltAndroidApp + Top-level NavHost
+├── core/
+│   ├── model/                       # Pure Kotlin JVM module: Product, Order, Money, AppError
+│   ├── network/                     # Retrofit API + ProductDto + AuthInterceptor
+│   ├── database/                    # Room Database + ProductDao + ProductEntity
+│   ├── data/                        # ProductRepository interface + OfflineFirstProductRepository
+│   └── designsystem/                # Material3 Theme, Reusable Cards, Loading/Error Views
+└── feature/
+    └── catalog/                     # FilterProductsUseCase, CatalogViewModel, CatalogRoute/Screen
+```
+
+### 2. End-to-End Data & State Flow
+1. **Repository (`:core:data`)** observes Room as Single Source of Truth (`Flow<List<Product>>`) and runs network refresh with `CancellationException` safety.
+2. **Use Case (`:feature:catalog` or `:core:domain`)** combines repository streams with business rules (for example, filtering out-of-stock frames or applying membership pricing).
+3. **ViewModel (`:feature:catalog`)** combines `SavedStateHandle` filter state with the UseCase stream via `stateIn(WhileSubscribed(5_000))` and handles transient UI messages inside `UiState`.
+4. **Route & Screen (`:feature:catalog`)** collects `StateFlow` lifecycle-aware and renders a pure stateless composable.
+
+## Code example: Complete Runnable Vertical Slice
+
+### Step 1: Pure Kotlin Models & Repository Contract (`:core:model` / `:core:data`)
+```kotlin
+@JvmInline
+value class MoneyPaise(val value: Long)
+
+data class EyewearFrame(
+    val id: String,
+    val name: String,
+    val category: String,
+    val price: MoneyPaise,
+    val inStock: Boolean
+)
+
+sealed interface AppError {
+    data object Offline : AppError
+    data class Server(val code: Int, val message: String) : AppError
+}
+
+interface CatalogRepository {
+    fun observeFrames(category: String?): kotlinx.coroutines.flow.Flow<List<EyewearFrame>>
+    suspend fun refreshFrames(): AppError?
+}
+```
+
+### Step 2: Repository Implementation with DTO/Entity Mapping (`:core:data`)
+```kotlin
+data class FrameDto(val id: String, val name: String, val category: String, val pricePaise: Long, val stockCount: Int)
+data class FrameEntity(val id: String, val name: String, val category: String, val pricePaise: Long, val stockCount: Int)
+
+fun FrameDto.toEntity() = FrameEntity(id, name, category, pricePaise, stockCount)
+fun FrameEntity.toDomain() = EyewearFrame(id, name, category, MoneyPaise(pricePaise), inStock = stockCount > 0)
+
+class OfflineFirstCatalogRepository(
+    private val api: CatalogApi,
+    private val dao: FrameDao
+) : CatalogRepository {
+
+    override fun observeFrames(category: String?): kotlinx.coroutines.flow.Flow<List<EyewearFrame>> =
+        dao.observeByCategory(category).map { rows -> rows.map { it.toDomain() } }
+
+    override suspend fun refreshFrames(): AppError? = try {
+        val dtos = api.getCatalog()
+        dao.upsertAll(dtos.map { it.toEntity() })
+        null
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: java.io.IOException) {
+        AppError.Offline
+    }
+}
+```
+
+### Step 3: Domain Use Case (`:feature:catalog` / `:core:domain`)
+```kotlin
+class ObserveAvailableCatalogUseCase(
+    private val repository: CatalogRepository
+) {
+    operator fun invoke(category: String?, onlyInStock: Boolean): kotlinx.coroutines.flow.Flow<List<EyewearFrame>> =
+        repository.observeFrames(category).map { items ->
+            if (onlyInStock) items.filter { it.inStock } else items
+        }
+}
+```
+
+### Step 4: MVVM + UDF ViewModel with UI State & One-Time Message Handling
+```kotlin
+data class CatalogUiState(
+    val selectedCategory: String? = null,
+    val onlyInStock: Boolean = true,
+    val frames: List<EyewearFrame> = emptyList(),
+    val isRefreshing: Boolean = false,
+    val bannerMessage: String? = null
+)
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class CatalogViewModel(
+    private val observeCatalog: ObserveAvailableCatalogUseCase,
+    private val repository: CatalogRepository,
+    private val savedStateHandle: androidx.lifecycle.SavedStateHandle
+) : androidx.lifecycle.ViewModel() {
+
+    private val categoryFlow = savedStateHandle.getStateFlow<String?>("category", null)
+    private val inStockOnlyFlow = savedStateHandle.getStateFlow("in_stock_only", true)
+    private val refreshingFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val bannerFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    private val catalogFlow = kotlinx.coroutines.flow.combine(categoryFlow, inStockOnlyFlow) { cat, stock ->
+        cat to stock
+    }.flatMapLatest { (cat, stock) ->
+        observeCatalog(cat, stock)
+    }
+
+    val uiState: kotlinx.coroutines.flow.StateFlow<CatalogUiState> =
+        kotlinx.coroutines.flow.combine(
+            categoryFlow,
+            inStockOnlyFlow,
+            catalogFlow,
+            refreshingFlow,
+            bannerFlow
+        ) { cat, stock, frames, refreshing, banner ->
+            CatalogUiState(cat, stock, frames, refreshing, banner)
+        }.stateIn(
+            scope = viewModelScope,
+            started = kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000),
+            initialValue = CatalogUiState(isRefreshing = true)
+        )
+
+    init { refresh() }
+
+    fun selectCategory(category: String?) { savedStateHandle["category"] = category }
+    fun toggleInStockOnly() { savedStateHandle["in_stock_only"] = !inStockOnlyFlow.value }
+    fun dismissBanner() { bannerFlow.value = null }
+
+    fun refresh() {
+        viewModelScope.launch {
+            refreshingFlow.value = true
+            val error = repository.refreshFrames()
+            refreshingFlow.value = false
+            if (error is AppError.Offline) {
+                bannerFlow.value = "Showing cached catalog (offline)"
+            }
+        }
+    }
+}
+```
+
+### Step 5: Stateless UI + Pure JUnit Verification
+```kotlin
+// Pure JVM test without Android framework or Robolectric!
+class FakeCatalogRepository : CatalogRepository {
+    val framesFlow = kotlinx.coroutines.flow.MutableStateFlow(
+        listOf(
+            EyewearFrame("1", "Wayfarer", "Sunglasses", MoneyPaise(2999_00), inStock = true),
+            EyewearFrame("2", "Aviator", "Sunglasses", MoneyPaise(3999_00), inStock = false)
+        )
+    )
+    override fun observeFrames(category: String?) = framesFlow
+    override suspend fun refreshFrames(): AppError? = null
+}
+```
+
+## Common mistakes & Best practices
+- **Mixing DTOs into `CatalogUiState`**: Keeps Retrofit annotations coupled to Compose stability checks and breaks modular boundaries. Map to clean immutable domain/UI models inside `:core:data` or `ViewModel`.
+- **Running `refresh()` inside Composable `LaunchedEffect(Unit)`**: Fires duplicate API requests on every rotation. Put initial sync in `ViewModel.init {}` and support explicit pull-to-refresh.
+- **Skipping `FakeRepository` tests**: Writing pure JVM `FakeCatalogRepository` tests with Turbine + `runTest` executes in milliseconds and validates filter combinations, offline error banners, and `SavedStateHandle` persistence reliably.
+
+## Internals & performance
+- **Single Source of Truth (`Room` -> `Flow` -> `StateFlow`)**: UI renders immediately from cached SQLite frames on cold start while `refresh()` updates Room silently in the background, eliminating blank-screen flicker.
+- **Compose Stability**: Putting pure `MoneyPaise` (`@JvmInline value class`) and immutable `List<EyewearFrame>` inside `CatalogUiState` allows Compose strong skipping and avoids unnecessary recompositions.
+
+## Quick revision
+- Keep `:core:model` pure Kotlin; keep DTOs/Entities internal to `:core:data`/`network`/`database`.
+- Let `Repository` serve as SSOT (`Room` Flow + network refresh); let `UseCase` hold reusable domain rules.
+- Drive `CatalogUiState` reactively from `SavedStateHandle` + `combine` + `stateIn(WhileSubscribed(5_000))`.
+- Test the vertical slice cleanly with an in-memory `FakeCatalogRepository` and JUnit.
+
+<QuickCheck
+  question={'In the practical blueprint above, why is category stored in SavedStateHandle while frames come from Room via CatalogRepository?'}
+  options={[
+    "SavedStateHandle cannot store Strings",
+    "SavedStateHandle restores the user's selected filter across OS process death, while Room persists and streams the large catalog dataset",
+    "Room cannot filter by category",
+    "ViewModel destroys SavedStateHandle on screen rotation"
+  ]}
+  correctIndex={1}
+  explanation="SavedStateHandle persists lightweight UI selections (selected category, toggles) inside the saved Bundle across process death, while Room safely stores and streams larger offline catalog datasets without hitting Binder Bundle limits."
+/>
+
+## References
+- [Now in Android sample architecture](https://github.com/android/nowinandroid)
+- [Guide to app architecture (Android Developers)](https://developer.android.com/topic/architecture)

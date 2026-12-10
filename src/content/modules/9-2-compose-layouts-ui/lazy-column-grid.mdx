@@ -1,0 +1,170 @@
+export const meta = {
+  slug: 'lazy-column-grid',
+  title: 'LazyColumn, LazyRow & LazyGrid: Keys, Spans & Recycling',
+  module: '9-2-compose-layouts-ui',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['lazycolumn', 'lazyrow', 'lazyverticalgrid', 'lazygrid', 'keys', 'lazyliststate', 'contenttype'],
+  prerequisites: ['layouts-scaffold', 'remember-mutablestate'],
+  related: ['layout-system', 'performance-optimization'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.2',
+  order: 5,
+}
+
+# LazyColumn, LazyRow, and LazyGrid: Keys, Spans & Recycling
+
+## Concept
+`LazyColumn`, `LazyRow`, `LazyVerticalGrid`, and `LazyHorizontalGrid` compose only the items currently visible inside the viewport plus a prefetch buffer. Built on `LazyLayout` and `SubcomposeLayout`, they recycle `LayoutNode` slots via `key` and `contentType` instead of eagerly composing every element in memory.
+
+## Why
+Putting 500 items inside a regular `Column` + `verticalScroll()` forces `O(N)` composition and measurement upfront. Lazy containers maintain `O(visible)` composition cost, enabling smooth 60/120fps scrolling over large catalogs and feeds.
+
+## How it works
+1. **Viewport measurement:** `LazyLayout` measures incoming parent constraints to know the visible viewport size.
+2. **Item subcomposition:** Items inside the visible range plus `beyondViewportItemCount` / prefetch slots are subcomposed on demand.
+3. **Stable identity (`key`):** `items(data, key = { it.id })` binds remembered state and `LayoutNode` reuse to domain IDs instead of list indices.
+4. **Structural recycling (`contentType`):** `contentType = { it.type }` groups heterogeneous slots (headers, banners, cards) into separate `ReusableComposition` pools so nodes of matching shape recycle cleanly.
+5. **Scroll & grid control:** `rememberLazyListState()` and `rememberLazyGridState()` expose `firstVisibleItemIndex`, `layoutInfo`, and `animateScrollToItem()`.
+
+<ComposeDiagram
+  type="lazy-viewport"
+  caption="LazyColumn composes only visible items plus a small prefetch buffer, reusing LayoutNodes via keys and contentType."
+/>
+
+## Code example
+```kotlin
+@Composable
+fun ProductFeed(
+    featuredBanner: Banner?,
+    products: List<Product>,
+    onProductClick: (Product) -> Unit,
+    onLoadMore: () -> Unit
+) {
+    val listState = rememberLazyListState()
+
+    // Trigger scroll-to-top visibility without excess recomposition
+    val showScrollTop by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 4 }
+    }
+
+    LazyColumn(
+        state = listState,
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (featuredBanner != null) {
+            item(key = "banner_${featuredBanner.id}", contentType = "banner") {
+                PromoBannerCard(featuredBanner)
+            }
+        }
+
+        items(
+            items = products,
+            key = { it.id },
+            contentType = { "product_card" }
+        ) { product ->
+            ProductCard(
+                product = product,
+                onClick = { onProductClick(product) },
+                modifier = Modifier.animateItem()
+            )
+        }
+    }
+}
+
+// LazyVerticalGrid & LazyHorizontalGrid with full-width header span
+@Composable
+fun EyewearCatalogGrid(
+    products: List<Product>,
+    onProductClick: (Product) -> Unit
+) {
+    val gridState = rememberLazyGridState()
+
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 160.dp),
+        state = gridState,
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Full-width section header spanning all adaptive columns
+        item(
+            key = "section_header",
+            contentType = "header",
+            span = { GridItemSpan(maxLineSpan) }
+        ) {
+            Text("Trending Eyewear", style = MaterialTheme.typography.titleLarge)
+        }
+
+        items(
+            items = products,
+            key = { it.id },
+            contentType = { "eyewear_tile" }
+        ) { product ->
+            EyewearGridTile(
+                product = product,
+                onClick = { onProductClick(product) },
+                modifier = Modifier.animateItem()
+            )
+        }
+    }
+}
+```
+
+### `LazyGrid` Column Modes
+- `GridCells.Fixed(count = 2)`: Always 2 equal columns regardless of screen width.
+- `GridCells.Adaptive(minSize = 160.dp)`: Fits as many columns as possible of at least `160.dp` (e.g., 2 columns on phones, 4 on tablets).
+- `GridCells.FixedSize(size = 140.dp)`: Fixed cell width with leftover space distributed by `horizontalArrangement`.
+- `LazyHorizontalGrid(rows = GridCells.Fixed(2))`: Horizontally scrolling multi-row carousels.
+
+## Lenskart-inspired scenario
+A product catalog with 500+ eyewear frames plus inline `"Buy 1 Get 1"` banners:
+- `LazyVerticalGrid` with `GridCells.Adaptive(160.dp)` scales automatically from phones to foldables.
+- `GridItemSpan(maxLineSpan)` renders full-width promotional banners inside the grid without breaking into separate nested scrolling containers.
+- `key = { it.id }` and `contentType` ensure filtering or sorting reuses `LayoutNode`s cleanly with smooth `Modifier.animateItem()` transitions.
+
+## Common mistakes
+- **Omitting `key` or passing `index` as key:** Inserting or removing an item at the top shifts every subsequent position, causing wasted recompositions and misplaced item state (`remember`).
+- **Nesting a `LazyColumn` inside a scrollable `Column` (`verticalScroll`):** Throws `IllegalStateException` because an unbounded height constraint (`Constraints.Infinity`) forces lazy lists to compose every child at once. Combine sections inside a single `LazyColumn` or pass explicit `height`.
+- **Using `0` as `contentType` implicitly everywhere:** Heterogeneous feeds (banners + ads + cards) rebuild nodes on scroll unless each distinct layout returns its own `contentType`.
+- **Using padding around the `LazyColumn` instead of `contentPadding`:** Outer `Modifier.padding()` clips items before they reach the screen edge; `contentPadding` pads initial/final items while scrolling cleanly edge-to-edge.
+
+## Internals & performance
+```text
+Scroll down:
+  1. Item 0 leaves viewport + prefetch window -> LayoutNode placed in ReusableComposition pool
+  2. Item 20 approaches viewport -> subcomposed using pooled node matching contentType
+  3. Same key -> remembered state kept; different key -> slot reset cleanly
+```
+- Prefer `AsyncImage` over `SubcomposeAsyncImage` inside lazy items to avoid extra subcomposition passes per row.
+- Use `derivedStateOf` when observing `listState.firstVisibleItemIndex` or `layoutInfo` so scrolling does not recompose the parent screen on every pixel offset change.
+
+## Try It Yourself
+Build a `LazyVerticalGrid` with `GridCells.Adaptive(150.dp)` that displays a full-width `span = { GridItemSpan(maxLineSpan) }` category banner followed by `items(..., key = { it.id }, contentType = { "product" })`, and a floating `"Top"` button controlled by `derivedStateOf { gridState.firstVisibleItemIndex > 3 }`.
+
+<QuickCheck
+  question="Why should you specify contentType in a LazyColumn or LazyVerticalGrid with multiple item types (e.g., banners and product cards)?"
+  options={[
+    "It automatically serializes items into a Bundle",
+    "It lets the lazy container reuse pooled LayoutNodes between items of matching type instead of rebuilding nodes from scratch",
+    "It sorts items alphabetically",
+    "It disables recomposition for all items"
+  ]}
+  correctIndex={1}
+  explanation="Providing contentType tells Compose's ReusableComposition pool which slots share the same node structure, maximizing node reuse across heterogeneous lists and grids."
+/>
+
+## Quick revision
+- `LazyColumn`, `LazyRow`, `LazyVerticalGrid`, and `LazyHorizontalGrid` compose only visible + prefetched items.
+- Always supply stable domain `key = { it.id }` (never `index`) and distinct `contentType` per item template.
+- Use `GridCells.Adaptive` and `GridItemSpan(maxLineSpan)` for responsive multi-column grids with full-width headers.
+- Use `contentPadding` for edge-to-edge scrolling and `Modifier.animateItem()` for smooth item insertions/reorders.
+
+## References
+- [Lists and grids in Compose](https://developer.android.com/develop/ui/compose/lists)
+- [LazyLayout reference](https://developer.android.com/reference/kotlin/androidx/compose/foundation/lazy/layout/package-summary)
+- [GridItemSpan reference](https://developer.android.com/reference/kotlin/androidx/compose/foundation/lazy/grid/GridItemSpan)

@@ -1,0 +1,177 @@
+export const meta = {
+  slug: 'layouts-scaffold',
+  title: 'Layouts & Scaffold: Column, Row, Box, Modifiers & App Bars',
+  module: '9-2-compose-layouts-ui',
+  difficulty: 'beginner',
+  estimatedMinutes: 10,
+  tags: ['column', 'row', 'box', 'scaffold', 'topappbar', 'fab', 'snackbar', 'modifier'],
+  prerequisites: ['core-ui-components'],
+  related: ['layout-system', 'modifier-internals', 'material3-theming'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.2',
+  order: 3,
+}
+
+# Layouts & `Scaffold`: `Column`, `Row`, `Box`, Modifiers & App Bars
+
+## Concept
+Compose uses three foundational layout containers—**`Column`** (vertical), **`Row`** (horizontal), and **`Box`** (layered Z-stack)—alongside **`Scaffold`**, which structures Material 3 screens (`TopAppBar`, `NavigationBar`, `FloatingActionButton`, `SnackbarHost`, and safe `innerPadding` insets).
+
+## Why
+Unlike XML's `RelativeLayout` or weighted nested `LinearLayout`s that can trigger multiple measure passes, Compose layouts enforce single-pass measurement, making nested `Column`s and `Row`s both fast and predictable.
+
+<PhoneMockup
+  variant="scaffold-layout"
+  title="Lenskart Store Scaffold"
+  caption="Scaffold coordinates TopAppBar, FloatingActionButton, NavigationBar, and automatically provides innerPadding to the body."
+/>
+
+## 1. `Column`, `Row`, and `Box`
+
+```kotlin
+@Composable
+fun OfferBanner() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(140.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF073042))
+            .padding(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.align(Alignment.CenterStart),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("Buy 1 Get 1 Free", color = Color.White, style = MaterialTheme.typography.titleLarge)
+            Text("With Lenskart Gold Membership", color = Color(0xFF3DDC84))
+        }
+
+        // Stacked badge in top-right corner of the Box
+        Surface(
+            color = Color(0xFF3DDC84),
+            shape = RoundedCornerShape(50),
+            modifier = Modifier.align(Alignment.TopEnd)
+        ) {
+            Text(
+                text = "LIMITED",
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                fontSize = 10.sp
+            )
+        }
+    }
+}
+```
+
+### Quick Alignment Cheat Sheet
+| Container | Main Axis (`Arrangement`) | Cross Axis (`Alignment`) |
+|-----------|---------------------------|--------------------------|
+| `Column` | `verticalArrangement` (`Top`, `Center`, `spacedBy`) | `horizontalAlignment` (`Start`, `CenterHorizontally`, `End`) |
+| `Row` | `horizontalArrangement` (`Start`, `SpaceBetween`, `spacedBy`) | `verticalAlignment` (`Top`, `CenterVertically`, `Bottom`) |
+| `Box` | `contentAlignment` (default for all children) | Child `Modifier.align(Alignment.TopEnd)` |
+
+## 2. Modifier Basics & Ordering
+Modifiers execute **sequentially from outside to inside**. Changing modifier order alters visual margins, clipping, backgrounds, and clickable touch bounds.
+
+<ComposeDiagram
+  type="modifier-order"
+  caption="Toggle between .padding().background() and .background().padding() to see how order changes layout and hit area."
+/>
+
+## 3. Material 3 `Scaffold` (TopAppBar + Bottom Bar + FAB + Snackbar)
+```kotlin
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LenskartHomeScaffold(
+    cartCount: Int,
+    onAddClick: () -> Unit
+) {
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Lenskart Store") },
+                actions = {
+                    IconButton(onClick = { /* open search */ }) {
+                        Icon(Icons.Default.Search, contentDescription = "Search frames")
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = true,
+                    onClick = { },
+                    icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                    label = { Text("Home") }
+                )
+                NavigationBarItem(
+                    selected = false,
+                    onClick = { },
+                    icon = { Icon(Icons.Default.ShoppingBag, contentDescription = null) },
+                    label = { Text("Cart ($cartCount)") }
+                )
+            }
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = {
+                onAddClick()
+                scope.launch {
+                    snackbarHostState.showSnackbar("Frame added to cart")
+                }
+            }) {
+                Icon(Icons.Default.Add, contentDescription = "Add frame")
+            }
+        },
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+    ) { innerPadding ->
+        // ALWAYS pass innerPadding to body content!
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(16.dp)
+        ) {
+            OfferBanner()
+        }
+    }
+}
+```
+
+## Common Layout Mistakes
+- **Ignoring `innerPadding` in `Scaffold`:** Causes top or bottom items to render behind the `TopAppBar` or `NavigationBar`. Always apply `Modifier.padding(innerPadding)` (or `contentPadding = innerPadding` on `LazyColumn`).
+- **Putting `clickable` before `clip` and `background`:** Chain `clip()` → `background()` → `clickable()` → `padding()` so the ripple clips cleanly inside rounded corners and covers the whole padded area.
+- **Scattering `Spacer` calls instead of `Arrangement.spacedBy(12.dp)`:** `spacedBy` inserts spacing strictly between children without adding outer margin after the last item.
+
+## Try It Yourself
+Build a horizontal `ProductSummaryRow` with an `80.dp` thumbnail on the left, a `Column` of title + price using `Modifier.weight(1f)` in the middle, and a `"Buy"` `Button` on the right—aligned vertically to the center.
+
+<QuickCheck
+  question="What happens if you apply Modifier.clip(RoundedCornerShape(12.dp)) AFTER Modifier.background(Color.Teal)?"
+  options={[
+    "The background is clipped to rounded corners",
+    "The background remains sharp-cornered because clip only affects modifiers that come after it",
+    "Compose throws a runtime exception",
+    "The padding is doubled"
+  ]}
+  correctIndex={1}
+  explanation="Modifiers wrap from outside in. clip() only clips drawing and hit-testing of modifiers chained AFTER it—so place clip(RoundedCornerShape(12.dp)) BEFORE background() and clickable()."
+/>
+
+## Quick revision
+- `Column` (vertical), `Row` (horizontal), `Box` (overlay/stack).
+- `Arrangement` controls the main axis; `Alignment` controls the cross axis.
+- Modifier order matters: `clip` → `background` → `clickable` → `padding`.
+- `Scaffold` coordinates bars, FAB, insets, and snackbars—always apply `innerPadding`.
+- `Modifier.weight(1f)` distributes remaining space proportionally along the main axis.
+
+## References
+- [Compose layout basics](https://developer.android.com/develop/ui/compose/layouts/basics)
+- [Scaffold](https://developer.android.com/develop/ui/compose/components/scaffold)
+- [Modifiers](https://developer.android.com/develop/ui/compose/modifiers)

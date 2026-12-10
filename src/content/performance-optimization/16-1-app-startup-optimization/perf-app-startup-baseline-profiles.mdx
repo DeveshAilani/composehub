@@ -1,0 +1,245 @@
+export const meta = {
+  slug: 'perf-app-startup-baseline-profiles',
+  title: 'App Startup Optimization, App Startup Library & Baseline Profiles',
+  module: '16-1-app-startup-optimization',
+  difficulty: 'advanced',
+  estimatedMinutes: 16,
+  tags: ['app-startup', 'cold-start', 'baseline-profiles', 'startup-profiles', 'ttid', 'ttfd', 'macrobenchmark', 'q52'],
+  prerequisites: ['jvm-art-memory-allocation', 'coroutines-android-anr-leak-prevention'],
+  related: ['perf-art-jit-aot-dex', 'perf-profiler-perfetto-benchmarks', 'performance-optimization'],
+  isImportant: true,
+  interviewQuestions: ['Q52'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 16',
+  guideTopic: '16.1',
+  order: 1,
+}
+
+# App Startup Optimization, App Startup Library & Baseline Profiles
+
+## Concept
+Android app startup is the critical path between a user tapping your launcher icon and seeing usable content on screen. Startup speed depends on whether the app undergoes a **cold, warm, or hot start**, how much synchronous work blocks the main thread inside `ContentProvider`s and `Application.onCreate()`, and whether ART has **Baseline Profiles** and **Startup Profiles** to load and execute compiled code immediately.
+
+<Callout type="memory">
+- **Cold vs Warm vs Hot:** Cold forks a new process from Zygote; Warm recreates the `Activity` inside an existing process; Hot brings an existing `Activity` back to foreground.
+- **Hidden pre-launch bottleneck:** Every merged `<provider>` (`ContentProvider`) executes sequentially on the main thread *before* `Application.onCreate()`.
+- **TTID vs TTFD:** Time to Initial Display (first frame) happens automatically; Time to Full Display tracks async content via `reportFullyDrawn()`.
+- **Profiles duo:** Baseline Profiles AOT-compile critical journeys on install; Startup Profiles instruct R8 to pack startup classes into the primary DEX.
+</Callout>
+
+## Why
+Users abandon apps that stall on a blank splash screen, and Google Play Vitals penalizes apps whose cold start exceeds 5 seconds. Because modern apps bundle dozens of SDKs (analytics, crash reporting, networking, DI graphs, Compose runtime), unmeasured initialization easily adds 800–2,000 ms on mid-tier devices before the first frame even draws.
+
+## How it works
+
+### 1. Cold, Warm, and Hot Starts
+Android classifies launches into three states based on how much of your process and UI already exist in memory:
+
+| Launch Type | Process State | What Runs Before First Frame | Typical Cost |
+| :--- | :--- | :--- | :--- |
+| **Cold Start** | Not in memory | Zygote fork, `ActivityThread.main()`, `ContentProvider`s, `Application.onCreate()`, `Activity` creation, Measure/Layout/Draw | Highest (target under 500–800 ms) |
+| **Warm Start** | Alive in memory (or killed process with `savedInstanceState` restoration) | Skips process fork and `Application.onCreate()` if process lives; recreates `Activity` and view hierarchy | Medium |
+| **Hot Start** | Process and `Activity` still in memory | Moves existing `Activity` to foreground (`onRestart()` / `onStart()` / `onResume()`); re-renders if invalidated | Lowest (under 100 ms) |
+
+During a cold start, the window manager first displays the **SplashScreen** (system starting window) until your app commits its very first frame (**TTID**).
+
+<AndroidGuideDiagram
+  type="zygote-app-startup"
+  caption="Android cold-start sequence from launcher tap and Zygote fork to the first Choreographer frame."
+/>
+
+### 2. `Application` Class Optimization & Lazy Initialization
+Because `Application.onCreate()` blocks every component launch (including background broadcasts, WorkManager jobs, and deep links), keep it lean:
+- **Zero synchronous disk or network I/O:** Remove blocking `SharedPreferences.getString()` (which parses XML on first read) or synchronous database opens from `Application.onCreate()`.
+- **Avoid heavy reflection graphs on main thread:** Defer non-critical SDK setups, heavy singletons, and feature flags using `Lazy<T>` (Dagger/Kotlin `lazy`) or background coroutines (`Dispatchers.Default` / `IO`) started after first frame rendering.
+- **Guard against delayed jank:** Lazy initialization only wins if it shifts work off the critical path without freezing the screen 200 ms later when the user taps a button. Measure both TTID and TTFD.
+
+### 3. `ContentProvider` Costs & Jetpack App Startup (`Initializer<T>`)
+Many third-party SDKs auto-initialize without developer code by declaring a `<provider>` entry in their library `AndroidManifest.xml`.
+- **Why multiple `ContentProvider`s hurt:** Android instantiates every merged `ContentProvider` on the main thread sequentially *before* `Application.onCreate()` runs, adding binder IPC overhead and preventing parallel or deferred initialization.
+- **How App Startup fixes this:** `androidx.startup:startup-runtime` merges all participating initializers behind a **single `InitializationProvider`**. Each library implements `Initializer<T>` with explicit `dependencies()`, forming a deterministic Directed Acyclic Graph (DAG).
+- **Disabling automatic startup:** You can strip a library's automatic initialization in `AndroidManifest.xml` via `tools:node="remove"` and call `AppInitializer.getInstance(context).initializeComponent(...)` lazily on a background thread or on demand.
+
+### 4. Baseline Profiles & Startup Profiles
+Jetpack libraries and Kotlin code ship inside your APK rather than the Android OS boot image, so on a brand-new install ART must interpret or JIT-compile cold methods during the first launch.
+- **Baseline Profiles (`baseline-prof.txt`):** Human-readable rules (compiled into a binary `.prof` inside your AAB/APK) listing hot methods and classes across startup and key scrolling journeys. Google Play delivers these alongside your APK (Cloud Profiles) so ART AOT-compiles critical code **during installation** (`speed-profile`), typically cutting cold-start time by ~15–30% on first launch.
+- **Startup Profiles (`startup-prof.txt`):** A strict startup-only subset generated with `includeInStartupProfile = true`. When **R8 minification** (`isMinifyEnabled = true`, AGP 8.2+) is enabled, R8 uses Startup Profiles for **DEX layout optimization**, placing startup classes contiguously into `classes.dex` (primary DEX) and reducing disk page faults by another 15–30%.
+
+### 5. Startup Profiling: TTID, TTFD, and Macrobenchmark
+- **TTID (Time to Initial Display):** Automatically logged by the OS (`ActivityTaskManager: Displayed ...`) when your first frame finishes drawing.
+- **TTFD (Time to Full Display):** Marks when asynchronous content (database cache or network data) finishes rendering and the screen becomes interactive. Trigger it manually with `activity.reportFullyDrawn()` or Jetpack Compose `ReportDrawnWhen { !uiState.isLoading }` / `ReportDrawnAfter { ... }`.
+- **Jetpack Macrobenchmark:** Measure real-world `StartupTimingMetric` (TTID + TTFD) and `ArtMetric` (JIT compilation count, class verification/init count) across `StartupMode.COLD`, `WARM`, and `HOT` on a `nonMinifiedRelease` or `benchmark` build (`profileable = true`).
+
+## Code example
+```kotlin
+// 1. Custom Initializer using Jetpack App Startup (with explicit DAG dependencies)
+class LoggerInitializer : Initializer<Unit> {
+    override fun create(context: Context) {
+        AppLogger.init(isDebug = false)
+    }
+    override fun dependencies(): List<Class<out Initializer<*>>> = emptyList()
+}
+
+class AnalyticsInitializer : Initializer<AnalyticsClient> {
+    override fun create(context: Context): AnalyticsClient {
+        return AnalyticsClient.createLightweight(context.applicationContext)
+    }
+
+    override fun dependencies(): List<Class<out Initializer<*>>> =
+        listOf(LoggerInitializer::class.java)
+}
+
+// 2. Compose screen signaling TTFD once initial data arrives
+@Composable
+fun HomeFeedScreen(viewModel: HomeViewModel) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    // Signals TTFD to Macrobenchmark & Android Vitals once real content renders
+    ReportDrawnWhen { !uiState.isLoading }
+
+    if (uiState.isLoading) {
+        HomeSkeletonLoader()
+    } else {
+        ProductFeedList(items = uiState.items)
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Profiling debug builds:** Debug APKs disable R8, keep JIT debugging overhead active, and ignore Baseline Profiles. Always benchmark release or `nonMinifiedRelease` builds with `isProfileable = true`.
+- **Moving work blindly into `Dispatchers.IO` inside `Application.onCreate()`:** Spawning 15 parallel background threads during startup causes CPU thread contention that steals cores from the UI thread rendering frame 1. Schedule non-urgent work *after* `Choreographer` draws the first frame or using `IdleHandler`.
+- **Forgetting `Startup Profile` requires R8:** `includeInStartupProfile = true` only optimizes DEX file layout when `isMinifyEnabled = true` is active in your release build.
+- **Leaving WorkManager's default `ContentProvider` active when using custom config:** Use `Configuration.Provider` and remove WorkManager's `WorkManagerInitializer` from `AndroidManifest.xml` to avoid double initialization overhead.
+
+## Internals & performance
+- **Why Startup Profiles accelerate I/O:** In a multi-DEX APK (`classes.dex`, `classes2.dex`, ..., `classes10.dex`), reading scattered startup classes across multiple compressed `.dex` files triggers expensive `mmap` disk page faults on flash storage. R8 DEX layout optimization packs startup classes tightly into `classes.dex` and orders methods sequentially so the OS kernel pre-fetches them in fewer I/O reads.
+- **Why `ArtMetric` matters in CI:** Even if TTID looks good on an unprofiled emulator, `ArtMetric` in Macrobenchmark reveals how many milliseconds were lost to runtime JIT compilation or class verification (`verify` vs `speed-profile`), verifying that your `baseline-prof.txt` actually covers the new code paths shipped in a release.
+
+## Interview Q&A
+
+### Q52. How do you reduce Android app startup time?
+
+As a Senior/Lead engineer, I treat startup optimization as an evidence-driven loop rather than guesswork: **categorize → trace → trim the critical path → optimize ART/DEX → verify in CI**.
+
+1. **Categorize and measure in Release/Profileable builds:**
+   Separate **Cold, Warm, and Hot starts**, then capture TTID and TTFD (`reportFullyDrawn()`) using Jetpack Macrobenchmark (`StartupTimingMetric`, `ArtMetric`) and **Perfetto** traces on mid-tier physical devices—never debug APKs.
+2. **Audit everything before Frame 1:**
+   Inspect merged `AndroidManifest.xml` for hidden third-party `ContentProvider`s (consolidating or removing them via **Jetpack App Startup**), audit `Application.onCreate()` and DI object graph creation (`@Singleton` eager instantiation), and strip blocking disk reads (`SharedPreferences` XML parsing) or synchronous IPC.
+3. **Defer non-critical work intelligently:**
+   Keep only frame-1 essentials on the critical path. Defer crash/analytics/feature-flag SDKs lazily or schedule them after the first frame renders without causing CPU contention during layout/draw. Lazy initialization only helps if it truly moves work off the critical path without creating a visible stall later.
+4. **Ship Baseline Profiles & Startup Profiles:**
+   Generate `baseline-prof.txt` (ART AOT compilation on install) and `startup-prof.txt` (R8 primary DEX class packing) via `BaselineProfileRule`, reducing JIT overhead and disk page faults by 20–40%.
+5. **Re-measure and guard against regressions:**
+   Verify TTID, TTFD, and `ArtMetric` JIT counts via Macrobenchmark (`CompilationMode.Partial()` vs `CompilationMode.None()`) in CI.
+
+#### Simple Example
+```kotlin
+// Defer non-critical singleton allocation until actually needed instead of Application.onCreate()
+class AppContainer(private val appContext: Context) {
+
+    // Initialized lazily only when the user opens a PDF/receipt screen
+    val documentExporter: DocumentExporter by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        DocumentExporter(appContext)
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// AndroidManifest.xml disables eager initialization of heavy library providers:
+// <provider
+//     android:name="androidx.startup.InitializationProvider"
+//     android:authorities="${applicationId}.androidx-startup"
+//     android:exported="false"
+//     tools:node="merge">
+//     <meta-data android:name="com.example.HeavySdkInitializer" tools:node="remove" />
+// </provider>
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
+        super.onCreate(savedInstanceState)
+
+        // Defer non-urgent SDK initialization until after the first frame queue settles
+        Looper.myQueue().addIdleHandler {
+            AppInitializer.getInstance(applicationContext)
+                .initializeComponent(HeavySdkInitializer::class.java)
+            false // Run once and unregister
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// 1. Baseline & Startup Profile Generator (in :baselineprofile Gradle module)
+@RunWith(AndroidJUnit4::class)
+class StartupProfileGenerator {
+    @get:Rule
+    val rule = BaselineProfileRule()
+
+    @Test
+    fun generateStartupAndHomeProfiles() {
+        rule.collect(
+            packageName = "com.shop.app",
+            includeInStartupProfile = true // Tells R8 to pack these classes into primary classes.dex
+        ) {
+            pressHome()
+            startActivityAndWait()
+            // Wait until async home feed draws (signaled by ReportDrawnWhen / reportFullyDrawn)
+            device.wait(Until.hasObject(By.res("home_product_grid")), 5_000)
+        }
+    }
+}
+
+// 2. Macrobenchmark verifying TTID, TTFD, and ART JIT reduction under Baseline Profile
+@RunWith(AndroidJUnit4::class)
+@OptIn(ExperimentalMetricApi::class)
+class ColdStartupBenchmark {
+    @get:Rule
+    val benchmarkRule = MacrobenchmarkRule()
+
+    @Test
+    fun coldStartWithBaselineProfile() = benchmarkRule.measureRepeated(
+        packageName = "com.shop.app",
+        metrics = listOf(StartupTimingMetric(), ArtMetric()),
+        compilationMode = CompilationMode.Partial(
+            baselineProfileMode = BaselineProfileMode.Require
+        ),
+        startupMode = StartupMode.COLD,
+        iterations = 10,
+        setupBlock = { pressHome() }
+    ) {
+        startActivityAndWait()
+        device.wait(Until.hasObject(By.res("home_product_grid")), 5_000)
+    }
+}
+```
+
+<Callout type="interview">
+"To cut Android startup time, I first classify cold, warm, and hot launches and measure TTID and TTFD in release builds using Macrobenchmark (`StartupTimingMetric`, `ArtMetric`) and Perfetto. Next, I eliminate pre-frame bottlenecks: consolidating or disabling eager `ContentProvider`s via Jetpack App Startup, removing blocking disk or DI work from `Application.onCreate()`, and deferring non-critical SDKs until after the first frame renders without starving CPU cores. Finally, I ship Baseline Profiles for ART AOT compilation on install and Startup Profiles so R8 packs startup classes into the primary DEX, then verify the improvement in CI."
+</Callout>
+
+## Quick revision
+- **Cold start** is the full process + `ContentProvider` + `Application` + `Activity` + first frame path; **Warm** skips process init if alive; **Hot** brings a resident `Activity` to front.
+- Consolidate third-party initialization behind a single `InitializationProvider` using Jetpack **App Startup (`Initializer<T>`)**.
+- Track **TTID** (first frame) and **TTFD** (`reportFullyDrawn()` / `ReportDrawnWhen`).
+- **Baseline Profiles** trigger install-time ART AOT compilation; **Startup Profiles** enable R8 primary DEX layout optimization.
+
+<QuickCheck
+  question={'Why do multiple library <provider> entries in AndroidManifest.xml slow down Cold Start?'}
+  options={[
+    "They force Android to run ProGuard during runtime launch",
+    "Android instantiates every ContentProvider sequentially on the main thread before Application.onCreate() is even called",
+    "They disable Baseline Profiles on Android 12+",
+    "They move Activity.onCreate() onto Dispatchers.IO"
+  ]}
+  correctIndex={1}
+  explanation="The system binds and initializes every merged ContentProvider synchronously on the main thread before Application.onCreate(), delaying UI inflation and TTID. Jetpack App Startup consolidates them into one provider with explicit lazy or DAG-ordered Initializer<T> classes."
+/>
+
+## References
+- [App startup time overview](https://developer.android.com/topic/performance/vitals/launch-time)
+- [Jetpack App Startup library](https://developer.android.com/topic/libraries/app-startup)
+- [Baseline Profiles & Startup Profiles](https://developer.android.com/topic/performance/baselineprofiles/overview)
+- [Macrobenchmark StartupTimingMetric & ArtMetric](https://developer.android.com/topic/performance/benchmarking/macrobenchmark-metrics)

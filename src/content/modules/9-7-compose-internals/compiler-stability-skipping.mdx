@@ -1,0 +1,127 @@
+export const meta = {
+  slug: 'compiler-stability-skipping',
+  title: 'Compose Compiler: Stability, Strong Skipping & Metrics',
+  module: '9-7-compose-internals',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['compiler', 'stability', 'strong-skipping', 'immutable', 'metrics', 'ir', 'stability-config'],
+  prerequisites: ['recomposition-skipping'],
+  related: ['performance-optimization', 'snapshot-applier-composer'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.7',
+  order: 5,
+}
+
+# Compose Compiler: Stability Inference, Strong Skipping & IR
+
+## Concept
+The **Compose Compiler** (bundled directly with Kotlin 2.0+ via `org.jetbrains.kotlin.plugin.compose`) transforms `@Composable` functions at compile time: it infers parameter stability, inserts restart/skip groups with `$changed` bitmasks, and applies **Strong Skipping Mode** (enabled by default since Kotlin 2.0.20).
+
+## Why
+Understanding how the compiler classifies parameters—and why Strong Skipping does **not** eliminate the value of `@Immutable` / `@Stable` or `stability_config.conf`—helps Senior/Lead engineers fix stubborn list jank using real compiler reports instead of guesswork.
+
+## How it works
+
+### 1. Stability Categories
+- **`Immutable` (`@Immutable`):** Deeply immutable—primitives, `String`, function types, and `data class`es whose `val` properties are all immutable. Runtime checks equality via `.equals()`.
+- **`Stable` (`@Stable`):** Properties may change, **only** if backed by Snapshot `State` (e.g., `MutableState`, `SnapshotStateList`), and `equals()` remains consistent.
+- **`Unstable`:** Classes with `var` properties, standard `List<T>` / `Map<K, V>` interfaces (because `MutableList` implements `List`), or classes from external modules lacking the Compose compiler plugin (such as `java.time.LocalDate` or `:domain` pure-Kotlin models).
+
+### 2. Strong Skipping Mode (Default Since Kotlin 2.0.20)
+1. **All restartable composables become skippable:** Even if a composable receives unstable parameters (`List<Product>`, `ViewModel`), the compiler still emits a skip check:
+   - **Stable params** are checked with structural `equals()`.
+   - **Unstable params** are checked with **referential equality (`===`)**.
+2. **Automatic lambda memoization:** Lambdas (including those capturing unstable variables!) are automatically wrapped in `remember(captures)` by the compiler unless annotated with `@DontMemoize`.
+
+**Crucial caveat:** Strong Skipping skips via `===` for unstable types. If your repository or mapper constructs a **new `List` instance** or unannotated `:domain` wrapper on every emission while contents are unchanged, `old === new` is `false` and the child **still recomposes**! Marking types `@Immutable`, using `kotlinx.collections.immutable`, or listing pure-Kotlin modules in `stability_config.conf` upgrades checks back to structural `equals()`.
+
+<ComposeDiagram
+  type="recomposition-tree"
+  caption="Strong skipping + stability inference allow unchanged product cards to skip recomposition."
+/>
+
+## Code example
+```kotlin
+// 1. Configure Compose Compiler plugin + Stability Config + Reports (Kotlin 2.0.20+)
+// app/build.gradle.kts
+composeCompiler {
+    reportsDestination = layout.buildDirectory.dir("compose_compiler")
+    metricsDestination = layout.buildDirectory.dir("compose_compiler")
+    stabilityConfigurationFiles.add(
+        rootProject.layout.projectDirectory.file("compose_stability.conf")
+    )
+}
+
+// compose_stability.conf — stabilize JDK & pure-Kotlin domain module types without Compose dependency!
+// java.time.LocalDate
+// java.time.Instant
+// com.lenskart.domain.model.*
+// kotlin.collections.List  (use ONLY if your codebase strictly passes read-only lists!)
+```
+
+```kotlin
+// 2. Simplified generated Compose IR / Bytecode concept:
+// You write:
+@Composable
+fun PriceLabel(priceInr: Int, onClick: () -> Unit) {
+    Text("₹$priceInr", modifier = Modifier.clickable(onClick = onClick))
+}
+
+// Compiler transforms roughly into:
+fun PriceLabel(
+    priceInr: Int,
+    onClick: () -> Unit,
+    $composer: Composer,
+    $changed: Int
+) {
+    val $composer = $composer.startRestartGroup(0x1A2B3C)
+    // Checks $changed bitmask + $composer.changed(priceInr)
+    if ($dirty != 0 || !$composer.skipping) {
+        Text("₹$priceInr", Modifier.clickable(onClick = onClick), $composer, 0)
+    } else {
+        $composer.skipToGroupEnd() // Skips body in O(1)
+    }
+    $composer.endRestartGroup()?.updateScope { nextComposer, _ ->
+        PriceLabel(priceInr, onClick, nextComposer, updateChangedFlags($changed))
+    }
+}
+```
+
+## Lenskart-inspired scenario
+A multi-module app keeps `:core:domain` as a pure Kotlin/JVM module (no Android/Compose runtime dependency). Without `compose_stability.conf`, `Product` from `:core:domain` is treated as **unstable** inside `:feature:catalog`. Adding `com.lenskart.domain.model.*` to `compose_stability.conf` lets the Compose compiler verify stability across module boundaries and skip unchanged cards via `equals()` instead of relying only on `===`.
+
+## Common mistakes
+- **Using `var` fields inside `@Immutable` or `@Stable` classes falsely:** Lying to the compiler breaks recomposition (UI stops updating when data changes). Only annotate `@Immutable` when fields are truly deeply immutable.
+- **Assuming Strong Skipping makes `stability_config.conf` obsolete:** Strong Skipping still fails to skip whenever a new unstable instance (`map { ... }`, `copy(...)` returning a fresh `List`) is allocated per emission.
+- **Debugging stability without compiler reports:** Always inspect `*-composables.txt` and `*-classes.txt` generated by `reportsDestination` before adding annotations randomly.
+
+## Internals & performance
+- **Compiler pipeline:** Kotlin K2 FIR frontend → Compose IR lowering (adds `$composer`, `$changed` / `$default` bitmasks, `startRestartGroup`, `remember` wrappers for lambdas) → JVM/ART bytecode.
+- **`@NonRestartableComposable`:** Disables restart group generation on thin wrapper functions so they execute inline inside the caller's group without `$changed` overhead.
+- **`@DontMemoize`:** Opts a specific lambda out of Strong Skipping auto-memoization when needed.
+
+## Quick revision
+- Since Kotlin 2.0.20, Strong Skipping Mode is enabled by default: unstable params skip via `===`, stable params via `equals()`, and lambdas auto-memoize.
+- `@Immutable` / `@Stable` and `stabilityConfigurationFiles` still matter whenever fresh object instances are created frequently.
+- Inspect `reportsDestination` (`*-composables.txt`, `*-classes.txt`) to verify `restartable` and `skippable` flags objectively.
+- `$changed` bitmask passes parameter dirty/stable states efficiently across the tree without extra runtime lookups.
+
+<QuickCheck
+  question="What happens to lambdas like onClick = { viewModel.select(item) } when Strong Skipping Mode is enabled?"
+  options={[
+    "They prevent the child composable from skipping",
+    "The Compose compiler automatically wraps the lambda in remember() keyed by its captures",
+    "They are converted to LiveData",
+    "They disable the $changed bitmask"
+  ]}
+  correctIndex={1}
+  explanation="Strong Skipping automatically memoizes lambdas with unstable or stable captures using remember(captures) behind the scenes, eliminating most manual remember-lambda boilerplate."
+/>
+
+## References
+- [Strong skipping mode](https://developer.android.com/develop/ui/compose/performance/stability/strongskipping)
+- [Fix stability issues (`stabilityConfigurationFiles`)](https://developer.android.com/develop/ui/compose/performance/stability/fix)
+- [Compose Compiler Gradle plugin](https://developer.android.com/develop/ui/compose/compiler)

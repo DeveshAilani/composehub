@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
 import { useBookmarks } from '../contexts/BookmarkContext'
 import { Link } from 'react-router-dom'
-import { Bookmark, X, Clock, ChevronRight, ArrowRight } from 'lucide-react'
+import { Bookmark, X, Clock, ChevronRight, ArrowRight, Star } from 'lucide-react'
 import { SubjectIcon } from '../components/SubjectIcon'
+import { ImportantBadge } from '../components/ImportantBadge'
 import {
   formatTitle,
   getModuleLabel,
@@ -10,6 +11,7 @@ import {
   getDifficultyBg,
   getDifficultyColor,
   getDifficultyLabel,
+  isTopicImportant,
 } from '../utils/content'
 import { getTopicMetaMap } from '../utils/modules'
 import { ACTIVE_SUBJECTS, getSubjectBySlug, type ActiveSubjectSlug } from '../utils/subjects'
@@ -17,6 +19,7 @@ import { ACTIVE_SUBJECTS, getSubjectBySlug, type ActiveSubjectSlug } from '../ut
 export default function BookmarksPage() {
   const { bookmarks, toggle } = useBookmarks()
   const [subjectFilter, setSubjectFilter] = useState<'all' | ActiveSubjectSlug>('all')
+  const [importantOnly, setImportantOnly] = useState(false)
   const bookmarkArray = Array.from(bookmarks)
   const topicMeta = useMemo(() => getTopicMetaMap(), [])
 
@@ -29,9 +32,12 @@ export default function BookmarksPage() {
   }, [bookmarkArray, topicMeta])
 
   const filteredBookmarks = useMemo(() => {
-    if (subjectFilter === 'all') return sortedBookmarks
-    return sortedBookmarks.filter((t) => t.subject === subjectFilter)
-  }, [sortedBookmarks, subjectFilter])
+    return sortedBookmarks.filter((t) => {
+      if (subjectFilter !== 'all' && t.subject !== subjectFilter) return false
+      if (importantOnly && !isTopicImportant(t)) return false
+      return true
+    })
+  }, [sortedBookmarks, subjectFilter, importantOnly])
 
   if (sortedBookmarks.length === 0) {
     return (
@@ -42,14 +48,14 @@ export default function BookmarksPage() {
           </div>
           <h1 className="text-2xl font-bold text-[var(--color-fg)] mb-2">No bookmarks yet</h1>
           <p className="text-sm text-[var(--color-fg-muted)] mb-7 max-w-md mx-auto">
-            Bookmark topics you want to revisit across Kotlin, Jetpack Compose, or Coroutines. Click Save on any
-            topic page.
+            Bookmark topics you want to revisit across all 19 Android &amp; Kotlin Groups. Click Save
+            on any topic page.
           </p>
           <Link
             to="/"
             className="inline-flex items-center gap-2 px-5 py-2.5 bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-sm font-semibold rounded-xl hover:bg-[var(--color-accent-hover)] transition-colors"
           >
-            Explore Subjects
+            Explore Topic Groups
             <ChevronRight size={16} />
           </Link>
         </div>
@@ -70,48 +76,43 @@ export default function BookmarksPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex flex-wrap items-center p-1 rounded-xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)] text-xs">
-            <button
-              type="button"
-              onClick={() => setSubjectFilter('all')}
-              className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
-                subjectFilter === 'all'
-                  ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]'
-                  : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
-              }`}
-            >
-              All ({sortedBookmarks.length})
-            </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            value={subjectFilter}
+            onChange={(e) => setSubjectFilter(e.target.value as 'all' | ActiveSubjectSlug)}
+            aria-label="Filter bookmarks by topic group"
+            className="px-3 py-1.5 rounded-xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-fg)] focus:outline-none focus:border-[var(--color-accent)]"
+          >
+            <option value="all">All Groups ({sortedBookmarks.length})</option>
             {ACTIVE_SUBJECTS.map((subj) => {
               const count = sortedBookmarks.filter((t) => t.subject === subj.slug).length
               return (
-                <button
-                  key={subj.slug}
-                  type="button"
-                  onClick={() => setSubjectFilter(subj.slug as ActiveSubjectSlug)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors ${
-                    subjectFilter === subj.slug
-                      ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]'
-                      : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
-                  }`}
-                >
-                  <SubjectIcon
-                    slug={subj.slug}
-                    size={13}
-                    variant={subjectFilter === subj.slug ? 'mono' : 'brand'}
-                  />
-                  <span>{subj.shortTitle} ({count})</span>
-                </button>
+                <option key={subj.slug} value={subj.slug}>
+                  {String(subj.groupNumber).padStart(2, '0')} · {subj.shortTitle} ({count})
+                </option>
               )
             })}
-          </div>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setImportantOnly((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors ${
+              importantOnly
+                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/40'
+                : 'bg-[var(--color-bg-elevated)] text-[var(--color-fg-muted)] border-[var(--color-border)] hover:text-[var(--color-fg)]'
+            }`}
+            aria-pressed={importantOnly}
+          >
+            <Star size={12} fill={importantOnly ? 'currentColor' : 'none'} />
+            <span>★ Most Asked</span>
+          </button>
 
           <Link
             to="/"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-accent)] hover:underline"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-accent)] hover:underline ml-1"
           >
-            Browse subjects
+            Browse groups
             <ArrowRight size={14} />
           </Link>
         </div>
@@ -120,6 +121,7 @@ export default function BookmarksPage() {
       <div className="space-y-3">
         {filteredBookmarks.map((topic) => {
           const subjectLabel = getSubjectBySlug(topic.subject)?.shortTitle || 'Topic'
+          const important = isTopicImportant(topic)
 
           return (
             <div
@@ -139,6 +141,9 @@ export default function BookmarksPage() {
                     <h2 className="text-sm sm:text-base font-semibold text-[var(--color-fg)] group-hover:text-[var(--color-accent)] transition-colors truncate">
                       {formatTitle(topic.title)}
                     </h2>
+                    {important && (
+                      <ImportantBadge interviewQuestions={topic.interviewQuestions} compact />
+                    )}
                     <span
                       className="flex-shrink-0 px-2 py-0.5 text-[11px] font-medium rounded-full"
                       style={{
@@ -180,7 +185,7 @@ export default function BookmarksPage() {
 
         {filteredBookmarks.length === 0 && (
           <div className="p-8 text-center rounded-2xl border border-[var(--color-border)] bg-[var(--color-bg-elevated)] text-sm text-[var(--color-fg-muted)]">
-            No bookmarks saved in this subject yet.
+            No bookmarks match the selected filter.
           </div>
         )}
       </div>

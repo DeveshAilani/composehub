@@ -1,0 +1,206 @@
+export const meta = {
+  slug: 'coroutines-cancellation-internals',
+  title: 'Cooperative Cancellation: ensureActive(), yield(), NonCancellable & runInterruptible',
+  module: '2-2-coroutines-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 12,
+  tags: ['cancellation', 'ensureactive', 'yield', 'noncancellable', 'runinterruptible', 'cooperative', 'Q14'],
+  prerequisites: ['coroutines-job-vs-supervisorjob'],
+  related: ['coroutines-timeouts-cancellable-continuation', 'coroutines-runcatching-cancellation-trap', 'coroutines-job-support-states'],
+  isImportant: true,
+  interviewQuestions: ['Q14'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.2',
+  order: 9,
+}
+
+# Cooperative Cancellation: `ensureActive()`, `yield()`, `NonCancellable` & `runInterruptible`
+
+## Concept
+Coroutines cannot be killed mid-instruction (just as Java deprecated `Thread.stop()` because forcibly terminating a thread corrupts shared state and leaks file handles). Instead, **cancellation is cooperative**: calling `job.cancel()` transitions the `Job` to `Cancelling` (`isActive = false`), and the coroutine stops cleanly at its next cancellation checkpoint (`delay`, `ensureActive()`, `yield()`, or `runInterruptible`).
+
+<Callout type="memory" title="Memory Hook: Cooperative Checkpoints + Safe Cleanup">
+- **CPU loop ignoring `cancel()`?** -> Add **`ensureActive()`** (instant flag check) or **`yield()`** (check plus reschedule).
+- **Blocking Java I/O ignoring `cancel()`?** -> Wrap in **`runInterruptible { }`** (`cancel()` invokes `thread.interrupt()`).
+- **Need `suspend` cleanup inside `finally`?** -> Wrap in **`withContext(NonCancellable) { }`**.
+</Callout>
+
+## Why
+A tight CPU loop or blocking socket read (`InputStream.read()`) never hits a `kotlinx.coroutines` suspension point, so even after the user navigates back and `viewModelScope` cancels, the loop keeps burning battery until completion. Meanwhile, running a `suspend` database cleanup directly inside `finally` fails immediately unless you understand `NonCancellable`.
+
+## How it works
+1. **`ensureActive()` vs `isActive` vs `yield()`**:
+   - `if (!isActive) return` lets a loop clean up and exit without throwing.
+   - `coroutineContext.ensureActive()` checks `if (!isActive) throw getCancellationException()` via a fast volatile field read on `JobSupport._state`.
+   - `yield()` runs `ensureActive()` **and** re-dispatches the rest of the coroutine to the back of its `Dispatcher` queue so other queued coroutines can run on single/limited threads.
+2. **`NonCancellable` in `finally`**:
+   - Once a coroutine is cancelled (`Cancelling`), calling any cancellable `suspend` function inside `finally` throws `CancellationException` immediately.
+   - `withContext(NonCancellable) { ... }` temporarily substitutes a singleton always-active `Job` so brief cleanup (`closeSession()`, `flushLog()`) finishes safely. Never pass `NonCancellable` to `launch(NonCancellable)`, as that severs parent linkage.
+3. **`runInterruptible { ... }`**:
+   - Registers an atomic `ThreadState` completion handler on the coroutine's `Job`; when cancelled, it calls **`Thread.interrupt()`** on the running worker thread and converts `InterruptedException` into `CancellationException`.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+import java.io.InputStream
+
+// Bad: CPU loop ignores job.cancel() until all items finish
+suspend fun badHeavyCompute(items: List<Int>): Int = withContext(Dispatchers.Default) {
+    var sum = 0
+    for (i in items) {
+        sum += expensiveMath(i)
+    }
+    sum
+}
+
+// Good: cooperative cancellation + NonCancellable cleanup in finally
+suspend fun goodHeavyCompute(items: List<Int>): Int = withContext(Dispatchers.Default) {
+    var sum = 0
+    try {
+        for (i in items) {
+            ensureActive() // Throws CancellationException immediately once cancelled
+            sum += expensiveMath(i)
+        }
+        sum
+    } finally {
+        withContext(NonCancellable) {
+            flushProgressLog(sum) // Runs even when Job is Cancelling
+        }
+    }
+}
+
+// Bridging blocking Java I/O with runInterruptible
+suspend fun readStreamCancellable(stream: InputStream): ByteArray =
+    runInterruptible(Dispatchers.IO) {
+        stream.readBytes() // Cancelling coroutine interrupts thread reading stream
+    }
+
+private fun expensiveMath(x: Int) = x * 2
+private suspend fun flushProgressLog(sum: Int) { delay(10) }
+```
+
+## Real-world Android scenario
+When filtering 20,000 catalog items or computing a 3D frame mesh on `Dispatchers.Default`, checking `ensureActive()` every chunk stops wasted CPU work the instant the user backs out of the screen, while wrapping cache file deletion inside `finally { withContext(NonCancellable) { ... } }` avoids corrupt temporary files.
+
+## Common mistakes & best practices
+- **Using `launch(NonCancellable)` to survive `onCleared()`**: Detaches from structured concurrency and leaks work. Use `WorkManager` or an injected `@ApplicationScope` instead.
+- **Swallowing `CancellationException` in loops**: Catching `Exception` inside `while (true) { try { delay(100) } catch (e: Exception) { ... } }` creates an unkillable zombie loop. Always rethrow `CancellationException`.
+- **Calling `yield()` on every micro-iteration**: `yield()` re-queues a `DispatchedContinuation` every call; use `ensureActive()` (`O(1)` volatile read) or call `yield()` every N iterations.
+
+## Internals & performance
+`coroutineContext.ensureActive()` reads `JobSupport._state` (a volatile field check) with near-zero allocation when the job is still active, whereas `yield()` dispatches a runnable onto the scheduler queue so competing tasks get CPU turns.
+
+## Interview Q&A
+
+### Q14. How does coroutine cancellation work?
+Coroutine cancellation is **cooperative**. Calling `job.cancel()` moves the `Job` into the **`Cancelling`** state (`isActive` immediately becomes `false`) and notifies registered cancellation handlers—it does **not** forcibly terminate the thread running the coroutine.
+
+The coroutine actually stops when it next reaches a cancellation checkpoint:
+1. **Standard `kotlinx.coroutines` suspend functions** (`delay`, `yield`, `withContext`, `Channel.receive`, `Mutex.lock`), which use `CancellableContinuation` and throw `CancellationException`.
+2. **Explicit checks in CPU loops**: `isActive` (graceful early exit) or `ensureActive()` / `yield()` (throws `CancellationException`).
+3. **Blocking Java I/O**: wrapping blocking reads in `runInterruptible`, which triggers `Thread.interrupt()` when the coroutine cancels.
+
+Why can a cancelled coroutine keep running? Usually for two reasons: either CPU/blocking code never checks cancellation (`Thread.sleep`, `for` loops without `ensureActive()`), or a broad `catch (e: Exception)` / `runCatching` block accidentally swallowed `CancellationException` instead of rethrowing it. Additionally, any `suspend` cleanup inside `finally` must be wrapped in `withContext(NonCancellable)`.
+
+#### Simple Example
+```kotlin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+
+fun main() = runBlocking {
+    val job = launch {
+        var i = 0
+        while (i < 1_000_000) {
+            ensureActive() // Throws CancellationException once job.cancel() is called
+            i++
+        }
+    }
+    delay(10)
+    job.cancel()
+    job.join()
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import kotlinx.coroutines.CancellationException
+
+// Always rethrow CancellationException when catching Exception around repository calls
+suspend fun refreshSafe(refreshCall: suspend () -> Unit, reportError: (Throwable) -> Unit) {
+    try {
+        refreshCall()
+    } catch (ce: CancellationException) {
+        throw ce // Propagates cancellation cleanly up the call stack
+    } catch (e: Exception) {
+        reportError(e)
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+import java.io.InputStream
+import java.io.OutputStream
+
+// Production file download combining:
+// 1. runInterruptible for blocking InputStream
+// 2. NonCancellable finally cleanup to delete partial corrupt temp file
+suspend fun downloadToTempFile(
+    input: InputStream,
+    output: OutputStream,
+    deletePartialFile: suspend () -> Unit
+) = withContext(Dispatchers.IO) {
+    var completed = false
+    try {
+        runInterruptible {
+            input.copyTo(output) // Interrupts blocking OS read if coroutine cancels
+        }
+        completed = true
+    } finally {
+        output.close()
+        if (!completed) {
+            withContext(NonCancellable) {
+                deletePartialFile() // Safe suspend cleanup even during Cancelling state
+            }
+        }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Answer (Q14)">
+"Coroutine cancellation is cooperative: `job.cancel()` flips `isActive` to `false` without forcibly killing the thread. Standard suspending functions like `delay` check cancellation via `CancellableContinuation` and throw `CancellationException`, whereas CPU loops need `isActive`/`ensureActive()`/`yield()`, and blocking Java I/O needs `runInterruptible`. Never swallow `CancellationException` in `catch (Exception)` or `runCatching`, and wrap `finally` suspend cleanup in `withContext(NonCancellable)`."
+</Callout>
+
+## Quick revision
+- Cooperative cancellation: `isActive`, `ensureActive()` (`O(1)` check), `yield()` (check + reschedule).
+- `runInterruptible(Dispatchers.IO)` maps coroutine cancellation to `Thread.interrupt()`.
+- `withContext(NonCancellable)` strictly inside `finally` for short suspend cleanup—never `launch(NonCancellable)`.
+- Never swallow `CancellationException` in loops or repository wrappers.
+
+<QuickCheck
+  question={'You need to save an audit record (`suspend fun saveAudit()`) inside a `finally` block even when the parent coroutine was cancelled. What is the correct approach?'}
+  options={[
+    'Call `saveAudit()` directly inside `finally` without any wrapper',
+    'Wrap it inside `launch(NonCancellable) { saveAudit() }`',
+    'Wrap it inside `withContext(NonCancellable) { saveAudit() }`',
+    'Catch `CancellationException` before `finally` and call `saveAudit()`'
+  ]}
+  correctIndex={2}
+  explanation="Inside finally, the Job is already in Cancelling state, so direct suspend calls throw CancellationException immediately. withContext(NonCancellable) lets cleanup suspend safely while keeping structured execution until it completes."
+/>
+
+## References
+- [Cancellation and Timeouts (Kotlin Docs)](https://kotlinlang.org/docs/cancellation-and-timeouts.html)
+- [runInterruptible API Reference](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/run-interruptible.html)

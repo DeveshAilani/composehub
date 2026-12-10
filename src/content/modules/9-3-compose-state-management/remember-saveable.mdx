@@ -1,0 +1,189 @@
+export const meta = {
+  slug: 'remember-saveable',
+  title: 'rememberSaveable: State Restoration & Custom Savers',
+  module: '9-3-compose-state-management',
+  difficulty: 'intermediate',
+  estimatedMinutes: 11,
+  tags: ['remembersaveable', 'saver', 'bundle', 'process-death', 'rotation', 'viewmodel', 'q40'],
+  prerequisites: ['remember-mutablestate'],
+  related: ['process-death-restoration', 'coroutines-flow-integration'],
+  isImportant: true,
+  interviewQuestions: ['Q40'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.3',
+  order: 2,
+}
+
+# `rememberSaveable`: State Restoration, `Saver` & `ViewModel` Integration
+
+## Concept
+While `remember` only retains state inside the active composition tree, **`rememberSaveable`** persists UI state across **configuration changes** (rotation, split-screen, locale switches) and **OS process death** using Android's `SavedStateRegistry` and `Bundle`. For screen business logic and async operations, **`ViewModel`** (backed by `ViewModelStore` + optional `SavedStateHandle`) complements `rememberSaveable`.
+
+<Callout type="memory">
+- **`remember`:** Survives recomposition only; wiped on rotation or leaving navigation back stack entry if disposed.
+- **`rememberSaveable`:** Survives recomposition + configuration changes + OS process death (via `Bundle`, ~1 MB Binder limit).
+- **`ViewModel`:** Survives configuration changes in memory; survives process death only for fields backed by `SavedStateHandle` or durable storage (Room/DataStore).
+</Callout>
+
+## Why
+Users expect search text, active tabs, and filter selections to remain intact after rotating their phone or switching to another app while Android reclaims background memory. Choosing the right storage boundary prevents both lost input and `TransactionTooLargeException` crashes.
+
+## How it works
+1. **`SavedStateRegistry` hook:** `rememberSaveable` registers a provider lambda on `LocalSavedStateRegistryOwner.current` keyed by its positional callsite (or explicit `key`).
+2. **Serialization on `onSaveInstanceState`:** When the Activity stops or recreates, the `Saver` converts the value into a `Bundle`-supported type (`Primitive`, `String`, `Parcelable`, `Serializable`, `ArrayList`, `SparseArray`).
+3. **Custom `Saver`, `listSaver`, and `mapSaver`:** Custom classes without `@Parcelize` use a `Saver<Original, Saveable>` (or `listSaver` / `mapSaver`) to map fields into primitives cleanly.
+4. **ViewModel integration:** `ViewModel` lives inside `ViewModelStore` (`NonConfigurationInstances` on Activity, or `NavBackStackEntry`), keeping heavy objects, network jobs (`viewModelScope`), and `StateFlow` pipelines alive across rotation without serializing them into a `Bundle`.
+
+```kotlin
+// Custom Saver using listSaver (clean, zero Bundle boilerplate)
+data class PriceRangeFilter(val minInr: Int, val maxInr: Int, val onlyInStock: Boolean)
+
+val PriceRangeFilterSaver = listSaver<PriceRangeFilter, Any>(
+    save = { listOf(it.minInr, it.maxInr, it.onlyInStock) },
+    restore = { PriceRangeFilter(it[0] as Int, it[1] as Int, it[2] as Boolean) }
+)
+
+@Composable
+fun FilterControls() {
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable(stateSaver = PriceRangeFilterSaver) {
+        mutableStateOf(PriceRangeFilter(500, 5000, true))
+    }
+
+    OutlinedTextField(value = query, onValueChange = { query = it })
+}
+```
+
+## Lenskart-inspired scenario
+In the eyewear catalog:
+- The **loaded list of 200 frames** lives in `CatalogViewModel` (`StateFlow`) backed by Room—never inside `rememberSaveable` (which would overflow the Binder `Bundle` limit).
+- The **search query text**, **selected tab index**, and **`LazyGridState` scroll position** (`rememberLazyGridState` uses `rememberSaveable` internally!) survive rotation and OS process death cleanly.
+
+## Common mistakes
+- **Storing large lists, bitmaps, or DTOs in `rememberSaveable` or `SavedStateHandle`:** Android enforces a shared ~1 MB Binder transaction limit across the entire Activity `Bundle`—exceeding it crashes with `TransactionTooLargeException`. Store only IDs, filter strings, and indices.
+- **Assuming `ViewModel` automatically survives OS process death:** Plain properties (`var count = 0`) in a `ViewModel` disappear when the OS kills the process in the background. Persist critical inputs in `SavedStateHandle` or Room/DataStore.
+- **Passing `rememberSaveable { MyData() }` without `mutableStateOf` when mutation matters:** Use `stateSaver` with `mutableStateOf(...)` so restoring or updating triggers recomposition.
+
+## Internals & performance
+- **Auto-wrapping `MutableState`:** When you write `rememberSaveable { mutableStateOf("") }`, Compose wraps `autoSaver` in a state-saver (`Saver<MutableState<T>, Any>`) that preserves the `SnapshotMutableState` policy and saves `.value`.
+- **Navigation back-stack retention:** When navigating forward to a detail screen and popping back, a screen's composition leaves the tree (`remember` dies), whereas `rememberSaveable` restores from the `NavBackStackEntry`'s `SavedStateRegistry` on back navigation!
+
+## Interview Q&A
+
+### Q40. Explain `remember` vs `rememberSaveable` vs `ViewModel`.
+
+These three mechanisms solve different lifetimes in Android and Jetpack Compose:
+
+| Mechanism | Recomposition | Config Change (Rotation) | Back Stack Pop/Return | Process Death | Best Use Case |
+|---|---|---|---|---|---|
+| **`remember`** | Survives | Lost | Lost | Lost | Cheap derived objects, animations (`Animatable`), `CoroutineScope`, local transient state |
+| **`rememberSaveable`** | Survives | Survives | Survives (`NavBackStackEntry`) | Survives (`Bundle`) | Small restorable UI state: search query, selected tab, scroll state (`LazyListState`), form draft fields |
+| **`ViewModel`** | Survives | Survives (`ViewModelStore`) | Survives while on back stack | Only via `SavedStateHandle` | Screen business state, repositories/use cases, `viewModelScope` coroutines, heavy in-memory data |
+
+**Senior/Lead trade-offs & failure modes:**
+- **Never treat `rememberSaveable` or `SavedStateHandle` as a database:** They serialize into Android's `Bundle` over Binder IPC (~1 MB total budget across all saved components). Storing product lists or bitmaps triggers `TransactionTooLargeException` on backgrounding.
+- **Process death truth:** Neither `remember`, `rememberSaveable`, nor `ViewModel` alone guarantees durable persistence for critical business records (like a submitted payment or offline cart). Durable domain records belong in **Room** or **DataStore**, with `SavedStateHandle` holding only lightweight navigation keys/query parameters so `ViewModel` can reload from the repository after process death.
+
+#### Simple Example
+```kotlin
+@Composable
+fun StateRetentionComparison() {
+    // 1. Resets to 0 on rotation or process death
+    var transientCount by remember { mutableIntStateOf(0) }
+
+    // 2. Survives rotation and OS process death via SavedStateRegistry Bundle
+    var savedCount by rememberSaveable { mutableIntStateOf(0) }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { transientCount++ }) { Text("remember: $transientCount") }
+        Button(onClick = { savedCount++ }) { Text("saveable: $savedCount") }
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+@Composable
+fun CatalogTabsScreen(
+    products: List<Product>, // Owned by ViewModel (survives rotation without Bundle limits)
+    onRefresh: () -> Unit
+) {
+    // Small UI-only selection survives rotation & process death via rememberSaveable
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    // rememberLazyListState internally uses rememberSaveable with LazyListState.Saver!
+    val listState = rememberLazyListState()
+
+    Column {
+        TabRow(selectedTabIndex = selectedTab) {
+            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("All") })
+            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Sunglasses") })
+        }
+        LazyColumn(state = listState) {
+            items(products, key = { it.id }) { product ->
+                ProductCard(product)
+            }
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production pattern: ViewModel owns async data + SavedStateHandle holds small search key;
+// UI keeps ephemeral focus/scroll state in remember/rememberSaveable.
+@HiltViewModel
+class ProductSearchViewModel @Inject constructor(
+    private val repository: ProductRepository,
+    private val savedStateHandle: SavedStateHandle
+) : ViewModel() {
+
+    // Small string survives process death and triggers fresh repository query upon recreation
+    val query: StateFlow<String> = savedStateHandle.getStateFlow(key = "query", initialValue = "")
+
+    @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+    val results: StateFlow<SearchUiState> = query
+        .debounce(300)
+        .distinctUntilChanged()
+        .flatMapLatest { q ->
+            if (q.isBlank()) flowOf(SearchUiState.Empty)
+            else repository.searchFramesFlow(q) // Room + Retrofit SSOT reloads cleanly after process death!
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = SearchUiState.Empty
+        )
+
+    fun onQueryChange(newQuery: String) {
+        savedStateHandle["query"] = newQuery
+    }
+}
+```
+
+<Callout type="interview">
+**30-second spoken script:** "`remember` keeps objects in the slot table only across recompositions. `rememberSaveable` serializes small UI state—like scroll index, selected tab, or text input—into `SavedStateRegistry`'s `Bundle`, so it survives configuration changes, navigation back-stack returns, and OS process death. `ViewModel` lives in `ViewModelStore` across configuration changes to hold screen business logic, coroutines, and heavy state in memory—and pairs with `SavedStateHandle` (holding small IDs/queries) plus Room/DataStore to recover cleanly after process death without blowing the ~1 MB Binder `Bundle` limit."
+</Callout>
+
+## Quick revision
+- `remember` = recomposition only; `rememberSaveable` = recomposition + rotation + process death (`Bundle`).
+- `ViewModel` = configuration-change retention in memory + `viewModelScope` + DI integration.
+- Use `listSaver` / `mapSaver` / `Saver` for custom non-`Parcelable` types in `rememberSaveable`.
+- Store small keys/inputs in `Bundle` (`SavedStateHandle`), never large lists or bitmaps (`TransactionTooLargeException`).
+
+<QuickCheck
+  question="Which state survives BOTH configuration changes AND OS process death?"
+  options={[
+    "remember { mutableStateOf(0) }",
+    "rememberSaveable { mutableStateOf(0) }",
+    "A plain var inside a @Composable",
+    "A regular ViewModel field without SavedStateHandle"
+  ]}
+  correctIndex={1}
+  explanation="rememberSaveable writes values into Android's SavedStateRegistry Bundle, surviving recomposition, rotation, and background process death."
+/>
+
+## References
+- [Save UI state in Compose](https://developer.android.com/develop/ui/compose/state-saving)
+- [SavedStateHandle documentation](https://developer.android.com/topic/libraries/architecture/viewmodel/viewmodel-savedstate)
+- [Saver API reference](https://developer.android.com/reference/kotlin/androidx/compose/runtime/saveable/Saver)

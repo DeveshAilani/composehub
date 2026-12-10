@@ -1,0 +1,363 @@
+export const meta = {
+  slug: 'mvvm-viewmodel',
+  title: 'MVVM & ViewModel: UI State, One-Time Events & Lifecycle Safety',
+  module: '5-4-mvvm-architecture',
+  difficulty: 'intermediate',
+  estimatedMinutes: 14,
+  tags: ['mvvm', 'viewmodel', 'stateflow', 'udf', 'one-time-events', 'lifecycle', 'hilt', 'Q31', 'Q37'],
+  prerequisites: ['remember-mutablestate', 'navigation'],
+  related: ['mvi-udf', 'repository-di', 'coroutines-flow-integration', 'viewmodel-store-internals', 'arch-solid-design-principles'],
+  isImportant: true,
+  interviewQuestions: ['Q31', 'Q37'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 05',
+  guideTopic: '5.4',
+  order: 1,
+}
+
+# MVVM & `ViewModel`: UI State, One-Time Events & Lifecycle Safety
+
+## Concept
+**MVVM (Model–View–ViewModel)** divides UI into three clear roles: the **View** (`@Composable` or Activity/Fragment) observes immutable state and forwards user actions; the **ViewModel** survives configuration changes, runs screen coroutines inside `viewModelScope`, and owns **UI State**; and the **Model** (Repositories and UseCases) coordinates data sources and business rules.
+
+<Callout type="memory" title="Memory Hook: State Persists, Events Acknowledge">
+- **Persistent UI State** belongs in `StateFlow<UiState>`, collected lifecycle-aware (`collectAsStateWithLifecycle()`).
+- **One-Time Effects** (snackbars, navigation): Official Android guidance recommends modeling them as **state properties cleared via ViewModel acknowledgement** rather than fire-and-forget `SharedFlow(replay = 0)` streams that can drop events during rotation.
+</Callout>
+
+## Why
+UI components (`Activity`, `Fragment`, `@Composable`) are short-lived and destroyed on every screen rotation or back-stack pop. Keeping network calls or mutable UI flags directly inside Views triggers duplicated requests, leaks `Context`, and turns business logic untestable without Android instrumentation. MVVM gives screens a **lifecycle-aware state holder** (`ViewModel`) with clean unidirectional data flow.
+
+## How it works
+
+### 1. The Four Building Blocks of Android MVVM
+- **View (Route + Stateless Screen)**: Split the stateful route (`hiltViewModel()`, `collectAsStateWithLifecycle()`) from a pure stateless screen composable taking `(uiState, callbacks)`. That keeps `@Preview` and Compose UI tests fast and DI-free.
+- **`ViewModel` & `viewModelScope`**: Outlives rotation via `ViewModelStore`, cancels in-flight jobs automatically in `onCleared()`, and runs `viewModelScope` with `SupervisorJob() + Dispatchers.Main.immediate`.
+- **Repository (Model)**: Coordinates Room, Retrofit, and memory cache behind a domain interface so ViewModels never construct HTTP requests or SQL queries directly.
+- **Lifecycle-Aware Collection**: Always collect flows with `collectAsStateWithLifecycle()` in Compose (or `repeatOnLifecycle(Lifecycle.State.STARTED)` in Views) so collection pauses automatically when the app moves to background.
+
+### 2. UI State vs Actions vs One-Time Events
+- **UI State**: What the screen should display *right now* (`StateFlow<UiState>`).
+- **Actions (User Intents)**: Method calls or event objects sent from UI to ViewModel (`onRetryClicked()`, `applyCoupon(code)`).
+- **One-Time Effects (Navigation / Snackbars)**:
+  - **Official State-Driven Pattern (Recommended)**: Include `val userMessage: String? = null` or `val navigateToOrderId: String? = null` inside `UiState`, trigger the UI effect inside `LaunchedEffect`, and call `viewModel.onMessageShown()` / `onNavigationHandled()` so it survives rotation and never fires twice.
+  - **Buffered `Channel` (`receiveAsFlow()`)**: Acceptable when sequential queuing semantics are desired, **provided** you collect with `repeatOnLifecycle` + `Dispatchers.Main.immediate`—never `SharedFlow(replay = 0)`, which silently drops events emitted while the UI is stopped during rotation!
+
+<ComposeDiagram
+  type="udf"
+  caption="Unidirectional Data Flow in MVVM: ViewModel exposes immutable StateFlow down; Composables send events up."
+/>
+
+## Code example
+```kotlin
+sealed interface ProductDetailUiState {
+    data object Loading : ProductDetailUiState
+    data class Success(
+        val product: Product,
+        val isWishlisted: Boolean,
+        val selectedColor: String,
+        val userMessage: String? = null
+    ) : ProductDetailUiState
+    data class Error(val message: String) : ProductDetailUiState
+}
+
+@HiltViewModel
+class ProductDetailViewModel @Inject constructor(
+    private val repository: ProductRepository,
+    savedStateHandle: SavedStateHandle
+) : ViewModel() {
+
+    private val productId: Long = checkNotNull(savedStateHandle["productId"])
+
+    private val _uiState = MutableStateFlow<ProductDetailUiState>(ProductDetailUiState.Loading)
+    val uiState: StateFlow<ProductDetailUiState> = _uiState.asStateFlow()
+
+    init {
+        loadProduct()
+    }
+
+    fun loadProduct() {
+        viewModelScope.launch {
+            _uiState.value = ProductDetailUiState.Loading
+            repository.getProduct(productId)
+                .onSuccess { product ->
+                    _uiState.value = ProductDetailUiState.Success(
+                        product = product,
+                        isWishlisted = product.isWishlisted,
+                        selectedColor = product.colors.firstOrNull().orEmpty()
+                    )
+                }
+                .onFailure { err ->
+                    _uiState.value = ProductDetailUiState.Error(err.message ?: "Failed to load")
+                }
+        }
+    }
+
+    fun selectColor(color: String) {
+        _uiState.update { state ->
+            if (state is ProductDetailUiState.Success) state.copy(selectedColor = color) else state
+        }
+    }
+
+    fun showSavedBanner() {
+        _uiState.update { state ->
+            if (state is ProductDetailUiState.Success) state.copy(userMessage = "Added to wishlist") else state
+        }
+    }
+
+    fun onUserMessageShown() {
+        _uiState.update { state ->
+            if (state is ProductDetailUiState.Success) state.copy(userMessage = null) else state
+        }
+    }
+}
+
+// Stateful route composable (connects ViewModel + Navigation + Lifecycle collection)
+@Composable
+fun ProductDetailRoute(
+    onBackClick: () -> Unit,
+    viewModel: ProductDetailViewModel = hiltViewModel()
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    ProductDetailScreen(
+        uiState = uiState,
+        onSelectColor = viewModel::selectColor,
+        onMessageShown = viewModel::onUserMessageShown,
+        onRetry = viewModel::loadProduct,
+        onBackClick = onBackClick
+    )
+}
+
+// Pure stateless UI composable (easy to @Preview and UI test without Hilt!)
+@Composable
+fun ProductDetailScreen(
+    uiState: ProductDetailUiState,
+    onSelectColor: (String) -> Unit,
+    onMessageShown: () -> Unit,
+    onRetry: () -> Unit,
+    onBackClick: () -> Unit
+) {
+    when (uiState) {
+        ProductDetailUiState.Loading -> LoadingIndicator()
+        is ProductDetailUiState.Error -> ErrorView(uiState.message, onRetry)
+        is ProductDetailUiState.Success -> { /* render product, color chips, and LaunchedEffect(uiState.userMessage) */ }
+    }
+}
+```
+
+<ComposeDiagram
+  type="mvvm-vs-mvi"
+  caption="When to stick with clean MVVM vs upgrading to full MVI with explicit Intents and Reducers."
+/>
+
+<Callout type="lenskart">
+Splitting `ProductDetailRoute` (injects `hiltViewModel()`) from `ProductDetailScreen` (takes pure `uiState` + lambdas) lets teams write `@Preview`s for `Loading`, `Error`, and `Success` states and run fast Compose UI tests without mocking Hilt.
+</Callout>
+
+## Common mistakes & Best practices
+- **Passing `ViewModel` down into child composables**: Couples reusable UI cards to one screen's ViewModel and breaks `@Preview`. Pass only immutable data and lambdas down.
+- **Calling `viewModel.loadProduct()` inside `LaunchedEffect(Unit)`**: Re-triggers API requests on every screen rotation because the composition restarts. Trigger initial loads in `ViewModel.init {}` or via `stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)`.
+- **Emitting one-time navigation events via `MutableSharedFlow(replay = 0)`**: If the ViewModel emits while the Fragment/Compose lifecycle is briefly stopped during rotation, the event is silently lost forever.
+- **Putting networking or SQL directly inside `ViewModel`**: Turning `ViewModel` into a 1,000-line God class violates MVVM just as badly as a bloated Activity. Delegate data orchestration to Repositories and multi-step business rules to UseCases.
+
+## Internals & performance
+- **Why `WhileSubscribed(5_000)`**: On configuration change (rotation), Compose tears down and re-subscribes within ~50–300 ms. A 5-second stop timeout keeps upstream Room/network flows hot across rotation while cancelling them 5 seconds after the user backgrounds the app.
+- **`viewModelScope` Dispatcher**: Uses `Dispatchers.Main.immediate`, avoiding unnecessary handler message queueing when already on the main thread while remaining safe for coroutine launches.
+
+## Interview Q&A
+
+### Q31. Explain MVVM. Why do we use it?
+**MVVM (Model–View–ViewModel)** separates UI rendering from screen state management and data/business operations:
+- **View (`@Composable` / Activity / Fragment)**: Renders immutable `UiState` and forwards user actions upward—holding zero business logic.
+- **`ViewModel`**: Owns screen state (`StateFlow<UiState>`), survives configuration changes via `ViewModelStore`, and cancels coroutines automatically in `onCleared()`.
+- **Model (Repository / UseCases / Data Sources)**: Implements business policies and coordinates Room, Retrofit, and local caches.
+
+**Why we use it:** Unlike MVC (tightly coupled to Views) or MVP (requires manual attach/detach and a `ViewContract` reference inside the Presenter), MVVM has **no reference from ViewModel to View**. That makes ViewModels cleanly JVM-testable without Robolectric, survives rotation natively, and maps naturally to Jetpack Compose's reactive rendering. **Limitation:** MVVM is only a presentation pattern—stuffing Retrofit, Room, and 50 unrelated rules into a giant ViewModel still produces unmaintainable code unless paired with Repositories and clean domain boundaries.
+
+#### Simple Example
+```kotlin
+class GreetingViewModel : androidx.lifecycle.ViewModel() {
+    private val _name = kotlinx.coroutines.flow.MutableStateFlow("Android")
+    val name: kotlinx.coroutines.flow.StateFlow<String> = _name
+
+    fun updateName(value: String) {
+        _name.value = value
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+data class WishlistUiState(
+    val isLoading: Boolean = false,
+    val frames: List<String> = emptyList(),
+    val error: String? = null
+)
+
+class WishlistViewModel(
+    private val repository: WishlistRepository
+) : androidx.lifecycle.ViewModel() {
+    private val _uiState = kotlinx.coroutines.flow.MutableStateFlow(WishlistUiState(isLoading = true))
+    val uiState = _uiState.asStateFlow()
+
+    init { refresh() }
+
+    fun refresh() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            repository.fetchSavedFrames()
+                .onSuccess { list -> _uiState.update { it.copy(isLoading = false, frames = list) } }
+                .onFailure { e -> _uiState.update { it.copy(isLoading = false, error = e.message) } }
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Reactive MVVM combining SavedStateHandle query + Room SSOT Flow + WhileSubscribed(5_000)
+// Survives configuration changes without restarting Room queries, and cancels cleanly in background
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class CatalogSearchViewModel(
+    private val savedStateHandle: androidx.lifecycle.SavedStateHandle,
+    private val repository: CatalogRepository
+) : androidx.lifecycle.ViewModel() {
+
+    val query: kotlinx.coroutines.flow.StateFlow<String> =
+        savedStateHandle.getStateFlow(KEY_QUERY, "")
+
+    val uiState: kotlinx.coroutines.flow.StateFlow<CatalogUiState> = query
+        .debounce(250)
+        .distinctUntilChanged()
+        .flatMapLatest { q ->
+            repository.observeMatchingProducts(q)
+                .map<List<Product>, CatalogUiState> { CatalogUiState.Content(it) }
+                .catch { emit(CatalogUiState.Error(it.message ?: "Search failed")) }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000),
+            initialValue = CatalogUiState.Loading
+        )
+
+    fun onQueryChanged(newQuery: String) {
+        savedStateHandle[KEY_QUERY] = newQuery
+    }
+
+    private companion object { const val KEY_QUERY = "search_query" }
+}
+```
+
+### Q37. How do you handle UI state and one-time events?
+First, model persistent screen rendering using a **single immutable `StateFlow<UiState>`** exposed read-only (`asStateFlow()`), updated atomically via `.update { ... }`, and collected lifecycle-aware with `collectAsStateWithLifecycle()`. Clearly distinguish three concepts:
+- **State**: What the UI renders right now (loading spinner, cart items, error message).
+- **Actions**: User intentions passed up to the ViewModel (`onApplyCoupon()`).
+- **Effects (One-Time Events)**: Transient actions like showing a snackbar or navigating after checkout succeeds.
+
+For **one-time events**, official Android Architecture guidance strongly recommends **representing effects as state properties inside `UiState` with explicit acknowledgement** (`userMessage: String?`, cleared via `onMessageShown()`), rather than fire-and-forget `SharedFlow` or `Channel` streams. Why? `SharedFlow(replay = 0)` drops events if emitted while the UI is stopped during rotation, and even `Channel` offers no guarantee the UI finished displaying or navigating before process death or interruption. Where sequential queueing is explicitly needed, a `Channel(Channel.BUFFERED)` collected on `Dispatchers.Main.immediate` inside `repeatOnLifecycle(STARTED)` can work—but **critical operations (order confirmation navigation, error acknowledgment)** should always use **state-driven delivery with explicit reset**.
+
+#### Simple Example
+```kotlin
+data class CartUiState(
+    val itemCount: Int = 0,
+    val snackbarMessage: String? = null
+)
+
+class SimpleCartViewModel : androidx.lifecycle.ViewModel() {
+    private val _state = kotlinx.coroutines.flow.MutableStateFlow(CartUiState())
+    val state = _state.asStateFlow()
+
+    fun addItem() {
+        _state.update { it.copy(itemCount = it.itemCount + 1, snackbarMessage = "Item added") }
+    }
+
+    fun onSnackbarShown() {
+        _state.update { it.copy(snackbarMessage = null) }
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Compose UI consuming State-modeled one-time Snackbar safely across rotation
+@Composable
+fun CartScreen(
+    state: CartUiState,
+    snackbarHostState: SnackbarHostState,
+    onSnackbarShown: () -> Unit
+) {
+    LaunchedEffect(state.snackbarMessage) {
+        val message = state.snackbarMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        onSnackbarShown() // Acknowledged ONLY after snackbar completes/dismisses
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Unique-ID State Events (prevents identical messages from colliding) + critical navigation safety
+data class UiMessage(
+    val id: Long = java.util.UUID.randomUUID().mostSignificantBits,
+    val text: String
+)
+
+sealed interface CheckoutNavTarget {
+    data class OrderConfirmation(val orderId: String) : CheckoutNavTarget
+}
+
+data class CheckoutScreenState(
+    val isSubmitting: Boolean = false,
+    val messages: List<UiMessage> = emptyList(),
+    val navTarget: CheckoutNavTarget? = null
+)
+
+class CheckoutEventsViewModel : androidx.lifecycle.ViewModel() {
+    private val _uiState = kotlinx.coroutines.flow.MutableStateFlow(CheckoutScreenState())
+    val uiState = _uiState.asStateFlow()
+
+    fun enqueueMessage(text: String) {
+        // List queue handles rapid consecutive errors without overwriting the previous message!
+        _uiState.update { it.copy(messages = it.messages + UiMessage(text = text)) }
+    }
+
+    fun consumeMessage(id: Long) {
+        _uiState.update { state -> state.copy(messages = state.messages.filterNot { it.id == id }) }
+    }
+
+    fun onOrderPlaced(orderId: String) {
+        _uiState.update { it.copy(isSubmitting = false, navTarget = CheckoutNavTarget.OrderConfirmation(orderId)) }
+    }
+
+    fun onNavigated() {
+        _uiState.update { it.copy(navTarget = null) }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Q31 & Q37">
+"MVVM separates Views from business and data logic by exposing observable `StateFlow<UiState>` from a lifecycle-retaining `ViewModel`, keeping the ViewModel free of View references and easily unit-testable. For UI state and one-time events, I keep screen state in an immutable `StateFlow` collected with `collectAsStateWithLifecycle()`, and following Google's official guidance, I model transient effects like snackbars or navigation inside `UiState` with an explicit ViewModel acknowledgement callback—avoiding `SharedFlow` event drops during configuration changes."
+</Callout>
+
+## Quick revision
+- Separate stateful `Route(viewModel)` from stateless `Screen(uiState, callbacks)`.
+- Expose immutable `StateFlow<UiState>` using `_uiState.update { ... }` and collect via `collectAsStateWithLifecycle()`.
+- Trigger initial loads in `ViewModel.init` or `stateIn(WhileSubscribed(5_000))`—never `LaunchedEffect(Unit)`.
+- Model one-time UI effects inside `UiState` with explicit consumption callbacks (`onShown()`, `onNavigated()`).
+
+<QuickCheck
+  question={'Why does official Android guidance discourage using MutableSharedFlow(replay = 0) for ViewModel one-time navigation events?'}
+  options={[
+    "SharedFlow cannot emit data classes",
+    "If the ViewModel emits while the UI is stopped during rotation, replay = 0 silently drops the event with no delivery guarantee",
+    "SharedFlow blocks the Main Thread forever",
+    "Compose forbids collecting SharedFlow"
+  ]}
+  correctIndex={1}
+  explanation="Because lifecycle-aware collection pauses when the Activity stops during rotation or backgrounding, an event emitted on a zero-replay SharedFlow is dropped if no collector is active at that exact instant."
+/>
+
+## References
+- [ViewModel overview (Android Developers)](https://developer.android.com/topic/libraries/architecture/viewmodel)
+- [UI events & one-time effects guidance](https://developer.android.com/topic/architecture/ui-layer/events)
+- [State holders and UI State](https://developer.android.com/topic/architecture/ui-layer/stateholders)

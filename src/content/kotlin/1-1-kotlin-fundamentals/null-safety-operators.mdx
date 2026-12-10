@@ -1,0 +1,124 @@
+export const meta = {
+  slug: 'null-safety-operators',
+  title: 'Null Safety: ?, ?., ?:, !!, Platform Types & Smart Checks',
+  module: '1-1-kotlin-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 9,
+  tags: ['null-safety', 'elvis', 'safe-call', 'platform-types', 'java-interop', 'let'],
+  prerequisites: ['kotlin-type-hierarchy'],
+  related: ['lateinit-vs-lazy', 'scope-functions'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.1',
+  order: 6,
+}
+
+# Null Safety: `?`, `?.`, `?:`, `!!`, Platform Types & Smart Checks
+
+## Concept
+Kotlin moves nullability from a runtime surprise (`NullPointerException`) into the **compile-time type system**. A `String` can never hold `null`; only `String?` can. Before dereferencing a nullable variable, the compiler forces you to prove safety through safe calls, Elvis fallbacks, or smart-cast null checks.
+
+<Callout type="memory" title="Memory Hook: The 4 Null Markers">
+- **`?.` (Safe Call)**: "If not null, call it; otherwise evaluate to `null`."
+- **`?:` (Elvis)**: "If left is `null`, evaluate right (fallback value, `return`, or `throw`)."
+- **`!!` (Not-Null Assertion)**: "Trust me, crash with NPE if I'm wrong." (Avoid in production!)
+- **`!` (Platform Type `String!`)**: "Came from unannotated Java—could be null or non-null."
+</Callout>
+
+## Why
+`NullPointerException` (NPE) was historically the #1 runtime crash in Java Android apps. Kotlin eliminates most NPEs at compile time—leaving only explicit `!!`, uninitialized `lateinit` reads, unannotated Java platform types, or leaking `this` during superclass initialization as crash vectors.
+
+## How it works
+
+### 1. Nullable vs Non-Null Types
+`String` and `String?` are distinct types (`String` is a subtype of `String?`). Assigning `String?` to `String` fails at compile time unless narrowed.
+
+### 2. Safe Call Chaining (`?.`) & Elvis (`?:`)
+`user?.address?.city` short-circuits to `null` at the first `null` receiver instead of throwing. Pair it with `?:` to supply defaults or exit early (`?: return`, `?: throw ...`)—both right-hand sides evaluate lazily only when the left side is `null`.
+
+### 3. Java Platform Types (`T!`)
+When Java code lacks `@Nullable` / `@NotNull` (or JSpecify) annotations, Kotlin treats the type as a **platform type `T!`**, relaxing compile-time null checks. Always type Java boundaries explicitly as nullable (`val name: String? = intent.getStringExtra("id")`) so Kotlin enforces null handling before use.
+
+### 4. `requireNotNull` and `checkNotNull`
+Prefer `requireNotNull(arg) { "message" }` (`IllegalArgumentException`) or `checkNotNull(state) { "message" }` (`IllegalStateException`) over `!!` so Crashlytics receives actionable diagnostics rather than generic NPEs.
+
+<KotlinDiagram
+  type="null-safety-flow"
+  caption="Tap each scenario to choose the cleanest Kotlin null-handling pattern."
+/>
+
+## Code example
+```kotlin
+data class FrameSpec(val templeMm: Int?)
+data class Eyewear(val name: String, val spec: FrameSpec?)
+
+// Clean idiomatic null handling
+fun formatTempleSize(eyewear: Eyewear?): String {
+    val size = eyewear?.spec?.templeMm ?: return "Size unavailable"
+    return "${size}mm"
+}
+
+// Common Trap: chaining ?.let + ?: when the lambda can return null
+fun findAliasOrFallback(name: String?): String {
+    // If lookupAlias(it) returns null, the ?: fallback STILL runs even when name != null!
+    return name?.let { lookupAlias(it) } ?: "Guest"
+}
+
+// Clear alternative: plain if/else with smart cast
+fun greetSafely(name: String?) {
+    if (name != null) {
+        println("Hello $name (${lookupAlias(name)})")
+    } else {
+        println("Name was null")
+    }
+}
+
+fun lookupAlias(name: String): String? = null
+
+// Java interop boundary: explicitly type platform types (String!) as nullable
+fun readIntentExtra(intent: android.content.Intent): String {
+    val extra: String? = intent.getStringExtra("coupon_code")
+    return extra?.trim().orEmpty()
+}
+```
+
+## Real-world Java boundary scenario
+When reading extras from an Android `Intent` or receiving callbacks from a legacy Java payment SDK (`String!`), assigning an unannotated Java return directly to `val txnId: String = sdk.transactionId` compiles without warnings—yet crashes at runtime with `NullPointerException: sdk.transactionId must not be null` if the SDK returns `null`. Typing it as `val txnId: String? = sdk.transactionId` and handling `?: return PaymentResult.MissingId` eliminates the crash cleanly.
+
+<Callout type="takeaway" title="Key Summary: Can Kotlin Still Throw NPE?">
+Even with compile-time null safety, an NPE can still happen in four ways: (1) explicitly using `!!`, (2) calling `throw NullPointerException()`, (3) assigning `null` from an unannotated Java **platform type (`T!`)** into a non-null Kotlin variable, or (4) leaking `this` from an open superclass constructor before subclass fields initialize.
+</Callout>
+
+## Common mistakes & Best practices
+- **Abusing `?.let { ... } ?: run { ... }`**: If `let`'s lambda evaluates to `null`, the `?:` branch runs unexpectedly even when the outer receiver wasn't null. Prefer `if (x != null) ... else ...`.
+- **Using `!!` on `Bundle`/`Intent` arguments**: Replace with `requireNotNull(args?.getString("id")) { "Missing id" }`.
+- **Ignoring stdlib null helpers**: Use `list.orEmpty()`, `str.orEmpty()`, `str.isNullOrBlank()`, and `list.filterNotNull()`.
+
+## Internals & performance
+- For every non-null public function parameter (`fun save(user: User)`), `kotlinc` injects `Intrinsics.checkNotNullParameter(user, "user")` at method entry so Java callers fail fast with the parameter name if they pass `null`.
+- Calling `?.let` on a non-null `val` is `inline`, so it allocates zero lambda objects—though a direct `if (x != null)` check often reads more clearly.
+
+## Quick revision
+- `String` (non-null) vs `String?` (nullable).
+- `?.` safe call, `?:` Elvis fallback/early exit, avoid `!!` in production.
+- Beware `?.let { ... } ?: ...` if the inner lambda can return `null`.
+- Explicitly annotate Java `T!` platform types as `T?` at interop boundaries.
+- Leverage stdlib helpers: `orEmpty()`, `isNullOrBlank()`, `filterNotNull()`.
+
+<QuickCheck
+  question={'What happens if `val name: String? = "Aviator"` and you run `name?.let { null } ?: "Fallback"`?'}
+  options={[
+    "It evaluates to null",
+    "It evaluates to \"Aviator\"",
+    "It evaluates to \"Fallback\" because let returned null",
+    "It throws NullPointerException"
+  ]}
+  correctIndex={2}
+  explanation="Because `let` returns the lambda's last expression (`null`), the right side of `?:` executes even though `name` was not null."
+/>
+
+## References
+- [Null safety in Kotlin](https://kotlinlang.org/docs/null-safety.html)
+- [Java interop & platform types](https://kotlinlang.org/docs/java-interop.html#null-safety-and-platform-types)

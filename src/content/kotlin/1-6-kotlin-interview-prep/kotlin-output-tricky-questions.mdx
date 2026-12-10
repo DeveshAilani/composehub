@@ -1,0 +1,262 @@
+export const meta = {
+  slug: 'kotlin-output-tricky-questions',
+  title: 'Kotlin Output-Based & Tricky Senior Interview Questions',
+  module: '1-6-kotlin-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 14,
+  tags: ['output-questions', 'tricky', 'puzzles', 'interview', 'bytecode', 'gotchas'],
+  prerequisites: ['classes-constructors-properties', 'functions-lambdas-hof', 'data-class-equals-hashcode-internals'],
+  related: ['kotlin-coding-problems-senior', 'kotlin-memory-hooks-cheatsheet'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.6',
+  order: 2,
+}
+
+# Kotlin Output-Based & Tricky Senior Interview Questions
+
+## Concept
+Senior and Lead Android interviews frequently open with *"Predict the exact output or compile error of this 10-line Kotlin snippet—and explain why at the compiler or bytecode level."* Mastering these **12 high-frequency puzzles** trains you to trace Kotlin desugaring quickly instead of guessing.
+
+<Callout type="memory" title="Memory Hook: Always Trace Compiler Desugaring First">
+When reading a tricky snippet, check three things immediately:
+1. Does a **superclass `init`** read an overridden `open` member before subclass fields initialize?
+2. Is `==` calling `Object.equals` (e.g., `IntArray`, `data class`), or is `===` hitting the **Integer cache (`-128..127`)**?
+3. Is a lambda **`inline`** (non-local `return`), a **member vs extension** (member wins; extensions dispatch statically), or a **lazy `Sequence`** missing a terminal call?
+</Callout>
+
+## Why
+Output puzzles compress real production bugs into ten lines—catching `NullPointerException` inside `init` blocks, lost keys inside `HashMap`s, silent `while` closure mutations, and unexpected early exits from `forEach`.
+
+## How it works: 12 Tricky Output Puzzles
+
+### Puzzle 1: Calling `open val` Inside Base `init`
+```kotlin
+open class Parent {
+    open val text: String = "Parent"
+    init {
+        println("Parent init length = ${text.length}")
+    }
+}
+
+class Child(override val text: String = "Child") : Parent()
+
+fun main() {
+    Child()
+}
+```
+- **Output**: Throws **`NullPointerException` at runtime** (even though `text: String` is non-nullable).
+- **Why**: Superclass constructor and `init` always run **before** subclass fields initialize. Inside `Parent.init`, calling the overridden `getText()` reads the still-uninitialized `Child.text` field (`null`), so `null.length` throws NPE. *(If `text` were an `open val code = 42`, it would print `0`.)*
+
+### Puzzle 2: `Int?` Referential Equality `===` (`Integer` Cache `-128..127`)
+```kotlin
+fun main() {
+    val a: Int? = 100
+    val b: Int? = 100
+    val c: Int? = 200
+    val d: Int? = 200
+    println("${a == b}, ${a === b}, ${c == d}, ${c === d}")
+}
+```
+- **Output**: **`true, true, true, false`**
+- **Why**: Nullable `Int?` boxes to `java.lang.Integer`. On the JVM, `Integer.valueOf()` caches boxed instances in `-128..127` (`a === b` is `true`), whereas `200` allocates two distinct `Integer` objects (`c === d` is `false`, while structural `==` is `true`).
+
+### Puzzle 3: `data class` Containing an `IntArray`
+```kotlin
+data class Sample(val id: Int, val scores: IntArray)
+
+fun main() {
+    val s1 = Sample(1, intArrayOf(10, 20))
+    val s2 = Sample(1, intArrayOf(10, 20))
+    println("${s1 == s2} | ${s1.copy(id = 2).scores === s1.scores}")
+}
+```
+- **Output**: **`false | true`**
+- **Why**: `IntArray` inherits `Object.equals()` (reference identity), making `s1 == s2` return `false` unless you manually override `equals`/`hashCode` with `contentEquals()`. Meanwhile, `copy()` performs a shallow copy, sharing the exact same `IntArray` reference (`=== true`).
+
+### Puzzle 4: Member vs Extension & Static Dispatch Priority
+```kotlin
+open class Base {
+    open fun greet() = "Base Member"
+}
+class Derived : Base() {
+    override fun greet() = "Derived Member"
+}
+fun Base.greet() = "Base Extension"
+fun Derived.greet() = "Derived Extension"
+fun Derived.greet(tag: String) = "$tag Extension"
+
+fun main() {
+    val b: Base = Derived()
+    println(b.greet())
+    println(Derived().greet("DH"))
+}
+```
+- **Output**:
+  `Derived Member`
+  `DH Extension`
+- **Why**: When a member function has the exact same signature as an extension (`greet()`), the **member always wins** via runtime dynamic dispatch (`Derived Member`). Extensions still **overload** members cleanly when parameters differ (`greet(String)`).
+
+### Puzzle 5: Anonymous Function vs `inline` Lambda Return
+```kotlin
+fun testReturn(): String {
+    listOf(1, 2, 3, 4).forEach(fun(it) {
+        if (it == 2) return
+        print("$it ")
+    })
+    print("| ")
+    listOf(1, 2, 3, 4).forEach {
+        if (it == 3) return "Exited Early!"
+        print("$it ")
+    }
+    return "Finished!"
+}
+
+fun main() {
+    println(testReturn())
+}
+```
+- **Output**: **`1 3 4 | 1 2 Exited Early!`**
+- **Why**: Inside anonymous `fun(it)`, bare `return` exits only `fun(it)` (skipping `2`, continuing `3 4`). Inside the `inline` lambda `{ ... }`, bare `return "Exited Early!"` performs a non-local return directly out of `testReturn()`.
+
+### Puzzle 6: `while` Closure Capturing `var` vs `for` Loop
+```kotlin
+fun main() {
+    val closures = mutableListOf<() -> Int>()
+    var i = 0
+    while (i < 3) {
+        closures.add { i }
+        i++
+    }
+    println(closures.map { it() })
+}
+```
+- **Output**: **`[3, 3, 3]`** (whereas `for (j in 0..<3) closures.add { j }` prints `[0, 1, 2]`).
+- **Why**: `i` is one mutable `var` boxed into a shared `Ref.IntRef` updated to `3` before any lambda executes. A Kotlin `for` loop binds a fresh local variable per iteration.
+
+### Puzzle 7: Lazy `Sequence` Evaluation Order
+```kotlin
+fun main() {
+    val seq = listOf(1, 2, 3)
+        .asSequence()
+        .map {
+            print("M$it ")
+            it * 10
+        }
+        .filter {
+            print("F$it ")
+            it > 10
+        }
+    print("Created | ")
+    println(seq.first())
+}
+```
+- **Output**: **`Created | M1 F10 M2 F20 20`**
+- **Why**: Zero work runs until terminal `.first()`, which pulls items horizontally one by one (`1` fails `> 10`; `2` passes `> 10` and short-circuits before touching `3`).
+
+### Puzzle 8: `val` with Custom `get()` Is Not Constant
+```kotlin
+var counter = 0
+val nextId: Int
+    get() = ++counter
+
+fun main() {
+    println("$nextId, $nextId, $nextId")
+}
+```
+- **Output**: **`1, 2, 3`**
+- **Why**: `val` forbids reassignment (`nextId = ...`), not returning fresh values from a custom getter with no backing field.
+
+### Puzzle 9: `?.let { } ?: fallback()` With Nullable Result
+```kotlin
+fun fallback(): String {
+    print("Fallback ")
+    return "Default"
+}
+
+fun main() {
+    val a: String? = "Kotlin"
+    val res1 = a?.let { null } ?: fallback()
+    val res2 = "Ok" ?: fallback()
+    println("| $res1 | $res2")
+}
+```
+- **Output**: **`Fallback | Default | Ok`**
+- **Why**: `a` is non-null, so `let` runs and returns `null`, triggering Elvis `fallback()`. Meanwhile `"Ok"` short-circuits `?:` so `fallback()` is skipped the second time.
+
+### Puzzle 10: Java Null Platform Type Boundary
+```kotlin
+// Suppose Java helper returns null:
+// public class JavaApi { public static String token() { return null; } }
+
+fun main() {
+    // Line A: val t: String = JavaApi.token() // Throws NullPointerException immediately!
+    val len: Int? = JavaApi.token()?.length
+    println(len)
+}
+```
+- **Output**: Line A throws **`NullPointerException`** (`Intrinsics.checkNotNullExpressionValue`) immediately at the assignment boundary, whereas safe call `?.` handles it and prints `null`.
+- **Why**: Kotlin injects a runtime null check when assigning an unannotated Java platform type (`String!`) into a non-null Kotlin `String`.
+
+### Puzzle 11: `const val` Inlining vs `object` Initialization Timing
+```kotlin
+object Config {
+    init { print("ConfigInit ") }
+    const val VERSION = 2
+    val env = "PROD"
+}
+
+fun main() {
+    print("A:${Config.VERSION} ")
+    print("B:${Config.env}")
+}
+```
+- **Output**: **`A:2 ConfigInit B:PROD`**
+- **Why**: `const val VERSION = 2` is inlined into `main()` at compile time, so reading `Config.VERSION` never loads or initializes `Config`. Accessing runtime property `Config.env` triggers `<clinit>` (`init` runs right then).
+
+### Puzzle 12: `HashMap` Mutable Key Lookup Trap
+```kotlin
+data class Tag(var name: String)
+
+fun main() {
+    val map = hashMapOf<Tag, Int>()
+    val k = Tag("VIP")
+    map[k] = 1
+    k.name = "REGULAR"
+    println("${map[k]} | ${map[Tag("VIP")]} | size=${map.size}")
+}
+```
+- **Output**: **`null | null | size=1`**
+- **Why**: The entry lives inside bucket `hash("VIP")` holding `Tag("REGULAR")`. `map[k]` checks empty bucket `hash("REGULAR")` (`null`); `map[Tag("VIP")]` finds the bucket but fails `equals()` (`"REGULAR" != "VIP"`), stranding one unreachable entry.
+
+## Common mistakes & Best practices
+- **Guessing console output intuitively**: Always trace `init` inheritance order, array `Object.equals()`, `inline` non-local returns, and `const val` compile-time inlining explicitly step by step.
+
+## Internals & performance
+- Every puzzle above directly mirrors a real production defect (leaked `HashMap` entries, NPEs in `open` constructor callbacks, spurious UI errors from `?.let {} ?: fallback`, or accidental eager/lazy mismatches).
+
+## Quick revision
+- Base `init` runs before subclass fields (`NullPointerException` or `0`).
+- `Int?` caches `-128..127`; arrays compare references unless using `contentEquals()`.
+- Member functions beat matching extensions; extensions dispatch statically.
+- Anonymous `fun` `return` is local; `inline` lambda `return` exits the outer function.
+- `const val` inlining skips `<clinit>` until a runtime property on the `object` is touched.
+
+<QuickCheck
+  question={'What does `listOf(10, 20, 30).asSequence().map { print("M"); it }.filter { print("F"); it > 15 }.first()` output?'}
+  options={[
+    "MMMFF20",
+    "MFMF20",
+    "MFMFMF20",
+    "Nothing prints because Sequence is lazy"
+  ]}
+  correctIndex={1}
+  explanation="Terminal `.first()` triggers horizontal per-element evaluation: item 10 prints `M` then `F` (fails `> 15`); item 20 prints `M` then `F` (passes `> 15`), short-circuiting before touching 30."
+/>
+
+## References
+- [Kotlin Language Puzzles & Idioms](https://kotlinlang.org/docs/idioms.html)
+- [Equality & Integer Boxing on JVM](https://kotlinlang.org/docs/numbers.html#numbers-representation-on-the-jvm)
+- [Sequences Evaluation Order](https://kotlinlang.org/docs/sequences.html#sequence-processing-example)

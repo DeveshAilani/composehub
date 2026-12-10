@@ -1,0 +1,223 @@
+export const meta = {
+  slug: 'background-execution-doze-services-limits',
+  title: 'Android Background Execution: Threads, Services, JobScheduler, AlarmManager, Doze & FGS Limits',
+  module: '8-1-background-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 16,
+  tags: ['background-execution', 'services', 'foreground-service', 'android-15', 'android-16', 'jobscheduler', 'alarmmanager', 'doze', 'app-standby', 'workmanager'],
+  prerequisites: ['android-services-broadcast-provider-intents', 'coroutines-threads-vs-coroutines'],
+  related: ['workmanager-architecture-internals-chaining', 'workmanager-practical-implementation', 'android-looper-handler-anr'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 08',
+  guideTopic: '8.1',
+  order: 1,
+}
+
+# Android Background Execution: Threads, Services, JobScheduler, AlarmManager, Doze & FGS Limits
+
+## Concept
+Android **background execution** covers any work your app performs when its UI is not in the foreground—or work that must outlive the active screen—using the right balance between **immediate execution** and **battery conservation**. Think of Android's OS scheduler like a strict airport air-traffic controller: every app wants runway time (CPU, radio, GPS), so Android groups non-urgent flights into shared takeoff windows (**Doze** and **App Standby**), caps active foreground lanes (**Android 15/16 Foreground Service timeouts**), and routes deferrable cargo through `JobScheduler` and `WorkManager`.
+
+<Callout type="memory" title="Memory Hook: Android Background Execution Rules">
+- **`Service` runs on the Main Thread**: `onCreate()`, `onStartCommand()`, and `onBind()` all run on the UI Looper unless you offload them.
+- **Android 15/16 FGS Cap**: `dataSync` and `mediaProcessing` share a **6-hour / 24h cumulative timeout**—handle `Service.onTimeout()` with fast `stopSelf()` or crash with `RemoteServiceException`.
+- **Doze & App Standby**: Doze batches jobs into periodic maintenance windows; App Standby Buckets (`Active` → `Restricted`) throttle background quotas.
+- **Exact Alarms Restricted**: `SCHEDULE_EXACT_ALARM` is denied by default on API 33+; check `canScheduleExactAlarms()` first.
+</Callout>
+
+## Why
+Before Android 8.0, apps routinely ran silent background services forever, woke devices on implicit broadcasts like `CONNECTIVITY_CHANGE`, and drained batteries in pockets. Modern Android (versions 12 through 16) enforces aggressive background bans, quota limits, and runtime exceptions. Senior engineers must pick the exact primitive (`Coroutine`, `WorkManager`, `Foreground Service`, `User-Initiated Data Transfer Job`, or `AlarmManager`) so critical operations succeed reliably without triggering ANRs, `ForegroundServiceStartNotAllowedException`, or Play Vitals crashes.
+
+## How it works
+
+### 1. Evolution of Android Background Execution Restrictions
+Android steadily narrowed unguarded background work to protect battery, thermal headroom, and user privacy:
+- **Android 6.0 (API 23)**: Introduced **Doze Mode** and **App Standby** to defer network, jobs, and syncs when idle.
+- **Android 8.0 (API 26)**: Blocked background `startService()` (forcing `startForegroundService()` with a visible notification within seconds) and banned most implicit manifest `BroadcastReceiver`s.
+- **Android 9 (API 28)**: Introduced **App Standby Buckets** (`Active`, `Working Set`, `Frequent`, `Rare`) and the `Restricted` bucket later in Android 12.
+- **Android 12 (API 31)**: Banned starting Foreground Services (FGS) from the background in most cases (`ForegroundServiceStartNotAllowedException`) and restricted `SCHEDULE_EXACT_ALARM`.
+- **Android 14 (API 34)**: Made **`foregroundServiceType`** mandatory in both Manifest and `startForeground()`, and added **User-Initiated Data Transfer (UIDT) Jobs** (`setUserInitiated(true)`).
+- **Android 15 (API 35)**: Added `mediaProcessing` FGS type, enforced a **6-hour cumulative limit per 24 hours** for `dataSync` and `mediaProcessing`, introduced `Service.onTimeout()`, and blocked `BOOT_COMPLETED` receivers from starting `dataSync`, `camera`, `mediaPlayback`, `phoneCall`, and `mediaProjection` FGS.
+- **Android 16 (API 36)**: Tightened `JobScheduler` **runtime quotas** (`STOP_REASON_QUOTA`) even for jobs starting while the app is visible or running alongside an active FGS, while adding `JobScheduler.getPendingJobReasons()` and `getPendingJobReasonsHistory()` for diagnostics.
+
+### 2. Main Thread vs Background Thread
+Every core Android component callback—`Activity.onCreate()`, `Service.onStartCommand()`, `BroadcastReceiver.onReceive()`, and `ContentProvider.onCreate()`—executes on the **Main Thread** (driven by `Looper.getMainLooper()`).
+
+<AndroidGuideDiagram
+  type="looper-handler-anr"
+  caption="Step through how the Main Thread Looper processes component callbacks and triggers ANRs when blocked."
+/>
+
+- Blocking `Service.onStartCommand()` with disk I/O or a network call stalls UI rendering (if visible) and triggers an **ANR** after ~20 seconds for a foreground service or ~200 seconds for a background service.
+- **In-process background threads** (`CoroutineScope(SupervisorJob() + Dispatchers.IO)` or `Dispatchers.Default`) move work off the main thread, **but they do not keep the OS process alive** once the user leaves the app—that is why OS scheduling components exist.
+
+### 3. Services: Started, Bound & Foreground Services
+A `Service` is an application component for headless work (covered in depth alongside `BroadcastReceiver` and `Binder` IPC in [Services, Broadcasts, ContentProviders & Intents](/topics/android-services-broadcast-provider-intents)):
+
+- **Started Service (`startService`)**: Launched via an `Intent`; lives independently of the caller until `stopSelf(startId)` or `stopService()` runs. `onStartCommand()` returns one of three restart flags after OS process kills:
+  - `START_STICKY`: Recreates the service with a `null` Intent (good for persistent state monitors).
+  - `START_NOT_STICKY`: Stays stopped until explicitly started again.
+  - `START_REDELIVER_INTENT`: Recreates the service and redelivers the last Intent.
+- **Bound Service (`bindService`)**: Acts as a client-server endpoint returning an `IBinder` (`LocalBinder`, `Messenger`, or AIDL). Lives only while at least one client stays bound. If a service is **both started and bound**, it stays alive until **both** stopped and all clients unbind.
+- **Foreground Service (FGS)**: Displays an ongoing, user-noticeable notification (`ServiceCompat.startForeground(...)`) for active work like navigation, audio playback, calls, or live media recording.
+
+#### Android 14 / 15 / 16 Foreground Service Limits
+1. **Mandatory `foregroundServiceType` & Permissions**: Declare exact types in `AndroidManifest.xml` (such as `mediaPlayback`, `location`, `camera`, `dataSync`, `mediaProcessing`, `shortService`), request matching foreground-service permissions (e.g., `FOREGROUND_SERVICE_DATA_SYNC`), and post a notification (`POST_NOTIFICATIONS` on Android 13+).
+2. **6-Hour Timeout for `dataSync` & `mediaProcessing` (Android 15+)**: Both types share a **6-hour cumulative budget per 24-hour window** while running in the background (reset only when the user brings the app back to the foreground). When the budget runs out, the system calls **`Service.onTimeout(startId: Int, fgsType: Int)`** and immediately revokes foreground status. Your code must call **`stopSelf(startId)`** within a few seconds, or Android crashes the app with a fatal **`RemoteServiceException`**.
+3. **`shortService` Hard Limit (Android 14+)**: Intended for brief tasks under 3 minutes that cannot be deferred; exceeding ~3 minutes also triggers `onTimeout()`.
+4. **Background & `BOOT_COMPLETED` Launch Bans**: Starting an FGS from the background throws `ForegroundServiceStartNotAllowedException` unless covered by narrow exemptions (such as high-priority FCM or exact alarm). On Android 15+, `BOOT_COMPLETED` receivers are explicitly barred from launching `dataSync`, `camera`, `mediaPlayback`, `phoneCall`, and `mediaProjection` FGS.
+
+### 4. `JobScheduler` & User-Initiated Data Transfer (UIDT) Jobs
+`JobScheduler` (API 21+) is Android's system-level job engine. Instead of waking the CPU and cellular radio independently for each app, `JobScheduler` queues `JobInfo` specs with system constraints (`NETWORK_TYPE_UNMETERED`, charging, idle, content URI triggers) and executes them in batched windows.
+- **Key strengths**: Survives app kills and reboots (`setPersisted(true)`), integrates directly with Doze maintenance windows, and executes `JobService.onStartJob()` on the **main thread** (still requiring an async thread/coroutine!).
+- **Android 16 Quota Tightening**: Jobs started while the app was visible (top-state) or running concurrently alongside a Foreground Service now still consume standard **job runtime quotas** (`STOP_REASON_QUOTA`) once the app leaves the foreground. Use `JobScheduler.getPendingJobReasons(jobId)` and `getPendingJobReasonsHistory(jobId)` to diagnose delays.
+- **User-Initiated Data Transfer (UIDT) Jobs (API 34+)**: For large user-triggered uploads/downloads (like backing up a 2 GB video or downloading offline maps), call `JobInfo.Builder.setUserInitiated(true)` (with `RUN_USER_INITIATED_JOBS` permission and a progress notification). UIDT jobs **bypass App Standby Bucket quotas** and run until the transfer finishes or thermal/memory limits intervene.
+
+### 5. `AlarmManager`: Exact vs Inexact & Doze Behavior
+`AlarmManager` fires a `PendingIntent` or `OnAlarmListener` at a specific **wall-clock (`RTC`)** or **elapsed-boot (`ELAPSED_REALTIME`)** timestamp:
+- **Inexact alarms (`set`, `setWindow`, `setAndAllowWhileIdle`)**: Let the OS shift triggers slightly to batch wakeups and save battery. Preferred for non-time-critical reminders.
+- **Exact alarms (`setExact`, `setExactAndAllowWhileIdle`, `setAlarmClock`)**: Fire precisely at the requested millisecond (even punching through Doze briefly with `setExactAndAllowWhileIdle`, subject to ~9-minute throttling per app).
+- **Android 13–15 Restrictions**: For apps targeting API 33+, `SCHEDULE_EXACT_ALARM` is **denied by default** on new installs. Always check `alarmManager.canScheduleExactAlarms()` before calling `setExact*()`, or catch `SecurityException` and prompt the user via `Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM`. Only true alarm clocks and calendar apps may declare `USE_EXACT_ALARM` (which Play Store policy audits strictly).
+
+### 6. `WorkManager` Overview
+`WorkManager` is Jetpack's recommended unified API for **deferrable, guaranteed-to-run background work**. Internally it delegates to `JobScheduler` on API 23+ (and `AlarmManager` + `BroadcastReceiver` on older devices), persists every job in a Room SQLite database (`WorkDatabase`), and handles retries, backoff, chaining, and reboot rescheduling automatically.
+
+### 7. Doze Mode & App Standby Buckets
+Understanding Android's power-saving states explains why background tasks pause even when constraints look satisfied:
+
+| Mechanism | When It Triggers | What Gets Deferred / Throttled | How Work Still Runs |
+| :--- | :--- | :--- | :--- |
+| **Light Doze** | Screen off, device on battery (even while moving) | Network access briefly paused between frequent short windows | Periodic short maintenance windows |
+| **Deep Doze** | Screen off, unplugged, **stationary** for extended period | Standard alarms, network access, `JobScheduler`, Wi-Fi scans, WakeLocks | Exponentially spaced **maintenance windows**; high-priority FCM; `setAlarmClock()` |
+| **App Standby Buckets** | Continuously assigned by OS usage patterns | Job execution quota, alarm frequency, network priority | Higher buckets get larger daily runtime budgets |
+
+#### The 5 App Standby Buckets (API 28–31+)
+1. **Active**: App is currently in foreground, running an FGS, or recently used. Minimal restrictions.
+2. **Working Set**: App runs regularly (e.g., daily) without currently being active. Jobs and alarms may defer slightly (hours).
+3. **Frequent**: App used a few times a week. Stricter job/alarm batching and capped high-priority FCM quota.
+4. **Rare**: App rarely opened. Jobs and network access strongly deferred (up to ~24 hours); alarms batched tightly.
+5. **Restricted** (Android 12+): Triggered by excessive battery drain or long disuse. Jobs can run **at most once per day** in a short batched window; no expedited jobs.
+
+## Code example
+An Android 15/16-safe Foreground Service paired with an `AlarmManager` exact-alarm permission guard:
+
+```kotlin
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.ServiceCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+class VideoExportForegroundService : Service() {
+    // 1. Service callbacks run on Main Thread -> launch CPU/IO work on a dedicated Scope
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        }
+
+        // Promote to foreground immediately before starting work
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgsType)
+
+        serviceScope.launch {
+            try {
+                exportVideoWithCheckpoints()
+            } catch (ce: CancellationException) {
+                throw ce // Never swallow coroutine cancellation
+            } finally {
+                stopSelf(startId) // Stop safely only for this startId
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    // 2. Android 15+: invoked when the 6-hour/24h mediaProcessing quota expires
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        serviceScope.cancel() // Trigger checkpoint save via cancellation cleanup
+        stopSelf(startId)     // Must finish quickly to avoid RemoteServiceException
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun buildNotification(): Notification = Notification()
+    private suspend fun exportVideoWithCheckpoints() { /* resumable video export */ }
+
+    companion object {
+        private const val NOTIFICATION_ID = 2001
+    }
+}
+
+// 3. Exact alarm helper safe for Android 13–15+
+fun scheduleReminderSafely(
+    context: Context,
+    triggerAtMillis: Long,
+    pendingIntent: PendingIntent
+) {
+    val alarmManager = context.getSystemService(AlarmManager::class.java)
+    val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+
+    if (canExact) {
+        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+    } else {
+        // Degrade gracefully to an inexact battery-friendly window instead of crashing
+        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Blocking `Service.onStartCommand()` or `JobService.onStartJob()`**: Both run on the Main Thread. Always dispatch I/O or CPU work onto `CoroutineWorker`, `Dispatchers.IO`/`Default`, or a bounded thread pool.
+- **Omitting `Service.onTimeout()` on `dataSync` / `mediaProcessing`**: On Android 15+, failing to call `stopSelf()` within a few seconds of `onTimeout()` throws a fatal `RemoteServiceException` and damages Play Vitals.
+- **Starting `dataSync` FGS from `BOOT_COMPLETED` or background**: Throws `ForegroundServiceStartNotAllowedException`. Schedule `WorkManager` or a `JobScheduler` job instead.
+- **Calling `setExact()` blindly on Android 13–15+**: Causes `SecurityException` when `SCHEDULE_EXACT_ALARM` is denied by default. Always check `alarmManager.canScheduleExactAlarms()` or use `WorkManager` if exact-second timing is unnecessary.
+- **Abusing FGS for deferrable server sync**: Wastes the shared 6-hour FGS budget and triggers Android 16 `STOP_REASON_QUOTA` restrictions; use `WorkManager` or UIDT jobs instead.
+
+## Internals & performance
+Why does Android go to such lengths to enforce background limits? Every background wake-up transitions the cellular modem from idle to **high-power connected state**, keeping the radio powered for an additional **10–20 seconds of tail energy** after a tiny 2 KB request finishes. By funneling work through `JobScheduler` and `WorkManager`, `JobSchedulerService` in `system_server` evaluates **App Standby Buckets**, thermal state, battery charge, and Doze maintenance windows to coalesce dozens of app wakeups into a single radio burst—while tracking `ActivityManagerService` process importance (`oom_adj_score`) so cached background processes can be safely killed under RAM pressure without losing persisted jobs.
+
+## Quick revision
+- Every `Service`, `BroadcastReceiver`, and `JobService` callback starts on the **Main Thread**; offload work immediately.
+- Android 15+ enforces a **6-hour / 24h cumulative cap** on `dataSync` and `mediaProcessing` FGS, firing `Service.onTimeout()` where `stopSelf()` must run promptly.
+- `BOOT_COMPLETED` cannot launch `dataSync`/`camera`/`mediaPlayback` FGS on Android 15+; use `WorkManager` or `JobScheduler`.
+- **Doze Mode** defers jobs and alarms until periodic maintenance windows; **App Standby Buckets** (`Active` → `Restricted`) dynamically scale job quotas (`STOP_REASON_QUOTA` in Android 16).
+- `AlarmManager` exact alarms require `canScheduleExactAlarms()` checks on modern Android; prefer **UIDT jobs** (`setUserInitiated(true)`) for large user-triggered transfers.
+
+<QuickCheck
+  question={'Your app targets Android 15 and runs a foreground service with foregroundServiceType="dataSync" for 4 hours in the morning, stops it, and runs another dataSync FGS for 2 hours in the afternoon while the user never reopens the app. What happens at the 6-hour mark?'}
+  options={[
+    'Each individual Service instance gets a fresh 6-hour timer, so the afternoon service runs for another 6 hours',
+    'Android silently promotes the service into a WorkManager Expedited job',
+    'Android invokes Service.onTimeout(startId, fgsType) on the shared 6-hour/24h budget; failing to call stopSelf() quickly throws a fatal RemoteServiceException',
+    'The service continues running normally unless the device enters Deep Doze'
+  ]}
+  correctIndex={2}
+  explanation={'On Android 15+, the 6-hour per 24-hour cap is cumulative across all services of the same dataSync or mediaProcessing type until the user brings the app to the foreground. Reaching 6 hours triggers Service.onTimeout(), requiring immediate stopSelf().'}
+/>
+
+## References
+- [Background work overview & Android guidelines](https://developer.android.com/develop/background-work/background-tasks)
+- [Foreground service types & Android 15/16 timeouts](https://developer.android.com/develop/background-work/services/fgs/timeout)
+- [Optimize for Doze and App Standby](https://developer.android.com/training/monitoring-device-state/doze-standby)
+- [Schedule exact alarms safely (`AlarmManager`)](https://developer.android.com/develop/background-work/services/alarms/schedule)
+- [Behavior changes: Apps targeting Android 16 (`JobScheduler` quotas & UIDT)](https://developer.android.com/about/versions/16/behavior-changes-16)

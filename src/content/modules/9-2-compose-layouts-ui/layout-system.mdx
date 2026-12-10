@@ -1,0 +1,143 @@
+export const meta = {
+  slug: 'layout-system',
+  title: 'Custom Layouts: Constraints, Measure, Place & Intrinsics',
+  module: '9-2-compose-layouts-ui',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['layout', 'constraints', 'measure', 'placeable', 'intrinsics', 'subcomposelayout'],
+  prerequisites: ['layouts-scaffold'],
+  related: ['modifier-internals', 'lazy-column-grid'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.2',
+  order: 4,
+}
+
+# Layout System: Measure, Place, and Custom Layouts
+
+## Concept
+Compose layout is a **single-pass, constraint-based** protocol. Parents pass `Constraints` down the tree, each child measures itself once and returns a `Placeable`, and the parent positions children inside its `layout(width, height) { }` block.
+
+## Why
+Single-pass measurement guarantees linear `O(N)` layout time instead of exponential multi-pass slowdowns. Mastering `Layout`, `Constraints`, `Intrinsics`, and `SubcomposeLayout` lets you build custom grids, wrapping chips, and constraint-driven containers cleanly.
+
+## How it works
+1. **Constraints:** `Constraints(minWidth, maxWidth, minHeight, maxHeight)` passed from parent to child.
+2. **Measure:** Parent calls `measurable.measure(constraints)` once per child, returning a `Placeable` holding measured `width` and `height`.
+3. **Place:** Parent returns `layout(totalWidth, totalHeight) { placeable.placeRelative(x, y) }` (automatically mirroring in RTL locales).
+4. **Intrinsics:** Lightweight pre-measure queries (`minIntrinsicWidth`, `maxIntrinsicHeight`) used by containers like `IntrinsicSize.Min` to size siblings evenly without double measurement.
+5. **`SubcomposeLayout`:** Defers composing children until the Layout phase so composition can depend on measured parent `Constraints` (used internally by `LazyColumn`, `BoxWithConstraints`, and `Scaffold`).
+6. **`LookaheadScope`:** Performs a lookahead pre-pass for shared element transitions and predictive layout animations.
+
+<ComposeDiagram
+  type="constraints"
+  caption="Compose measures every child in a single pass: constraints flow down, measured sizes flow up, and placements run inside layout()."
+/>
+
+## Code example
+```kotlin
+@Composable
+fun FlowLayout(
+    modifier: Modifier = Modifier,
+    horizontalSpacing: Dp = 8.dp,
+    verticalSpacing: Dp = 8.dp,
+    content: @Composable () -> Unit
+) {
+    Layout(content = content, modifier = modifier) { measurables, constraints ->
+        val hGap = horizontalSpacing.roundToPx()
+        val vGap = verticalSpacing.roundToPx()
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val placeables = measurables.map { it.measure(childConstraints) }
+
+        val positions = ArrayList<IntOffset>(placeables.size)
+        var x = 0
+        var y = 0
+        var rowHeight = 0
+        var maxRowWidth = 0
+
+        placeables.forEach { placeable ->
+            if (x > 0 && x + placeable.width > constraints.maxWidth) {
+                maxRowWidth = maxOf(maxRowWidth, x - hGap)
+                x = 0
+                y += rowHeight + vGap
+                rowHeight = 0
+            }
+            positions.add(IntOffset(x, y))
+            x += placeable.width + hGap
+            rowHeight = maxOf(rowHeight, placeable.height)
+        }
+        maxRowWidth = maxOf(maxRowWidth, (x - hGap).coerceAtLeast(0))
+
+        val totalWidth = constraints.constrainWidth(maxRowWidth)
+        val totalHeight = constraints.constrainHeight(y + rowHeight)
+
+        layout(totalWidth, totalHeight) {
+            placeables.forEachIndexed { index, placeable ->
+                placeable.placeRelative(positions[index])
+            }
+        }
+    }
+}
+
+// Usage
+FlowLayout {
+    filters.forEach { FilterChipPill(it) }
+}
+```
+
+<PhoneMockup
+  variant="filter-chips"
+  title="Lenskart Wrapping Filter Chips"
+  caption="Tap chips inside the preview to see how FlowLayout / FlowRow wraps filter pills cleanly onto new rows."
+/>
+
+## Lenskart-inspired scenario
+Product filter chips (Brand, Shape, Color, Price) wrap across rows depending on viewport width:
+- `FlowLayout` measures every chip once with relaxed `minWidth = 0`.
+- It computes `(x, y)` coordinates and places chips using `placeRelative` for automatic RTL mirroring.
+- Works across compact phones, tablets, and foldables without hardcoded column counts.
+
+## Common mistakes
+- **Calling `measurable.measure()` twice on the same child:** Throws `IllegalStateException` in Compose. Use `Intrinsics` (`IntrinsicSize.Min` / `Max`) when a parent needs a size hint before measuring.
+- **Not guarding `Constraints.Infinity`:** Inside scrollable parents, `constraints.maxWidth` or `maxHeight` can be `Constraints.Infinity`. Avoid multiplying or casting infinity directly into pixel dimensions.
+- **Forgetting `placeRelative`:** Calling `place(x, y)` ignores RTL languages like Arabic or Hebrew; `placeRelative` mirrors coordinates automatically.
+
+## Internals & performance
+- **Single measure pass:** Every `LayoutNode` is measured once per layout frame unless explicitly invalidated.
+- **`SubcomposeLayout` cost:** Subcomposition pauses and runs composition inside the layout phase, which is noticeably heavier than `Layout`. Use `Layout` (or built-in `FlowRow`/`LazyRow`) whenever children don't strictly depend on measured pixel bounds.
+- **`LayoutCoordinates`:** Reading `onGloballyPositioned` or `onPlaced` gives access to `size`, `positionInRoot()`, and `boundsInWindow()` without forcing extra measure passes.
+
+## Deep dive: Layout phase execution
+```text
+Composition: Layout(content) -> emits LayoutNode with MeasurePolicy
+Layout pass (top-down):
+  1. Parent passes Constraints down -> calls measurable.measure(childConstraints)
+  2. Child measures once -> returns Placeable(width, height) up
+  3. Parent returns layout(totalWidth, totalHeight) { placeable.placeRelative(x, y) }
+Draw pass: draws recorded DrawScope commands in tree order
+```
+
+## Quick revision
+- Single-pass protocol: constraints down → sizes up → `placeRelative` inside `layout { }`.
+- Never measure the same `Measurable` twice in one layout pass.
+- Use `Intrinsics` (`IntrinsicSize.Min`) when sibling widths/heights must match before final layout.
+- Reserve `SubcomposeLayout` for cases where composition depends on viewport constraints (`LazyColumn`, `Scaffold`).
+
+<QuickCheck
+  question="Why does Compose forbid calling measurable.measure() twice on the same child in a single Layout pass?"
+  options={[
+    "Because children are immutable after Draw",
+    "To guarantee O(N) linear single-pass layout performance and prevent exponential measure blowups",
+    "Because Placeable cannot store width and height",
+    "Because SubcomposeLayout measures everything automatically"
+  ]}
+  correctIndex={1}
+  explanation="Forcing single-pass measurement prevents nested layouts from causing O(2^N) exponential re-measurement passes. Use Intrinsics if a parent needs a lightweight size query first."
+/>
+
+## References
+- [Custom layouts in Compose](https://developer.android.com/develop/ui/compose/layouts/custom)
+- [Intrinsic measurements](https://developer.android.com/develop/ui/compose/layouts/intrinsic-measurements)
+- [SubcomposeLayout reference](https://developer.android.com/reference/kotlin/androidx/compose/ui/layout/SubcomposeLayout)

@@ -1,0 +1,257 @@
+export const meta = {
+  slug: 'room-datastore-persistence',
+  title: 'Room Database: Entities, DAOs, Relations, Migrations, Flow & Internals',
+  module: '6-3-room-database',
+  difficulty: 'intermediate',
+  estimatedMinutes: 16,
+  tags: ['room', 'sqlite', 'ksp', 'dao', 'relations', 'migrations', 'invalidation-tracker', 'flow'],
+  prerequisites: ['sqlite-architecture-wal-optimization', 'coroutines-flow-integration'],
+  related: ['datastore-preferences-proto-internals', 'offline-first-ssot-sync-caching', 'repository-di', 'process-death-restoration', 'networking-retrofit-coil'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 06',
+  guideTopic: '6.3',
+  order: 1,
+}
+
+# Room Database: Entities, DAOs, Relations, Migrations, Flow & Internals
+
+## Concept
+**Room** is Jetpack's compile-time persistence layer over SQLite that generates boilerplate `Cursor` mapping code via KSP, verifies your SQL queries against your schema at build time, and exposes reactive Kotlin `Flow<T>` streams whenever tables change. Think of Room as a type-safe compiler guard sitting in front of SQLite—catching broken table names and mismatched columns during Gradle build instead of crashing in production.
+
+*(For lightweight settings and Proto preferences, see [Jetpack DataStore: Preferences, Proto, Flow Recovery & Internals](/topics/datastore-preferences-proto-internals).)*
+
+<Callout type="memory" title="Memory Hook: KSP Guards SQL, @Transaction Prevents Flicker, InvalidationTracker Pushes Flows">
+- **Compile-time safety**: KSP (`room-compiler`) parses `@Entity` and `@Dao` SQL strings at build time, generating `_Impl` classes.
+- **No direct object references**: Model `1:1`, `1:N`, and `M:N` relations with `@Embedded` + `@Relation` POJOs inside `@Transaction`.
+- **`@Upsert` beats `REPLACE`**: Updates matching primary keys without triggering silent `ON DELETE CASCADE` wipes on child rows.
+- **`InvalidationTracker`**: Installs SQLite temp triggers that mark dirty tables on commit and re-trigger active `Flow<T>` queries automatically.
+</Callout>
+
+## Why
+Writing raw `SQLiteOpenHelper` queries by hand leaves SQL typos invisible until runtime, forces tedious `Cursor` indexing code, and pushes cache invalidation logic onto every ViewModel. Room turns SQLite into an idiomatic Kotlin reactive data source (`Flow<T>` + `suspend`) capable of backing Compose screens as a live Single Source of Truth while supporting KMP via `androidx.sqlite` drivers.
+
+<ComposeDiagram
+  type="offline-first"
+  caption="Offline-First pipeline: Compose UI observes Room's Flow reactively; network sync updates Room."
+/>
+
+## How it works
+
+### 1. Room Architecture & KSP Code Generation
+Room consists of three core annotations compiled by **KSP (`room-compiler`)** (prefer KSP over legacy `kapt`, which requires extra Java stub generation):
+1. **`@Entity`**: Defines a SQLite table schema from a Kotlin `data class`.
+2. **`@Dao`**: Defines queries, inserts, upserts, and transactions on an `interface` or `abstract class`.
+3. **`@Database`**: Abstract subclass of `RoomDatabase` registering entities, version number, and DAOs.
+
+At compile time, KSP generates `AppDatabase_Impl` and `WishlistDao_Impl`, plus optional schema JSON files (`room.schemaLocation`) used to verify upgrades.
+
+### 2. Entities (`@PrimaryKey`, `@ColumnInfo`, `@Index`)
+- **`@PrimaryKey`**: Single column (`autoGenerate = true` for local IDs) or composite `primaryKeys = ["orderId", "productId"]` on `@Entity`.
+- **`@ColumnInfo`**: Controls SQL column naming (`name = "added_at_millis"`), indexing, type affinity, and `defaultValue` (essential for `AutoMigration` when adding non-null columns!).
+- **`@Index`**: Add `indices = [Index(value = ["category"], unique = false)]` directly on `@Entity` so Room creates B-Tree indexes on foreign keys and query filters automatically.
+
+### 3. DAOs (`@Upsert`, `@Insert`, `@Query`)
+- **`@Upsert` (Room 2.5+)**: Attempts an `INSERT`; on primary-key or unique conflict, executes an `UPDATE` instead. **Why it matters:** Unlike `@Insert(onConflict = OnConflictStrategy.REPLACE)` (which performs `DELETE` + `INSERT`), `@Upsert` preserves row identity and avoids accidentally triggering `ON DELETE CASCADE` deletions on child tables!
+- **`@Query`**: Verified at compile time; supports `suspend` one-shot reads and `Flow<T>` observable queries.
+
+### 4. `RoomDatabase`, KMP `androidx.sqlite` Drivers & Coroutine Contexts
+Keep one singleton `RoomDatabase` instance per database file across your process (opening multiple instances wastes connection pools and risks invalidation desync).
+- **Room 2.7 / 2.8+ KMP decoupling**: Modern Room drops its hard dependency on Android framework `SQLiteDatabase`, running cleanly in `commonMain` across Android, iOS, and JVM via `androidx.sqlite.driver.SQLiteDriver` (such as `BundledSQLiteDriver`, which bundles an identical modern SQLite build everywhere).
+- **`.setQueryCoroutineContext(Dispatchers.IO)`**: Configures the explicit coroutine dispatcher where KMP Room executes non-blocking queries and `Flow` emissions safely off the main thread.
+
+### 5. Modeling Relationships (`@Embedded` + `@Relation`)
+Room deliberately forbids entity classes from holding direct nested entity references (preventing hidden lazy-loading I/O on the UI thread). Instead, query a **relation POJO** annotated with `@Transaction`:
+- **One-to-One (`1:1`)**: Parent `@Embedded` + child `@Relation(parentColumn = "id", entityColumn = "userId")`.
+- **One-to-Many (`1:N`)**: Parent `@Embedded` + `val items: List<OrderItemEntity>` with `@Relation`.
+- **Many-to-Many (`M:N`)**: Introduce a cross-reference `@Entity(primaryKeys = ["cartId", "tagId"])` and attach `associateBy = Junction(CartTagCrossRef::class)` inside `@Relation`.
+
+Because Room runs multiple underlying `SELECT` queries for `@Relation` POJOs, always annotate the DAO method with **`@Transaction`** so every query sees one consistent database snapshot.
+
+### 6. Type Converters (`@TypeConverter`)
+SQLite stores primitives (`INTEGER`, `REAL`, `TEXT`, `BLOB`). A `@TypeConverter` class (registered via `@TypeConverters(...)` on the database, entity, or DAO) converts rich Kotlin types (`Instant`, `BigDecimal`, `enum`, small `List<String>`) to and from SQLite primitives cleanly. Keep converters pure, fast, and deterministic.
+
+### 7. Migrations (`AutoMigration`, Manual `Migration`, `MigrationTestHelper`)
+Changing `@Entity` columns or adding tables requires bumping `@Database(version = ...)`:
+- **`AutoMigration(from = 1, to = 2)`**: Automatically diffs exported schema JSON files for simple additions (new tables or columns with `defaultValue`). Pair with an `AutoMigrationSpec` (`@RenameColumn`, `@DeleteColumn`, `@RenameTable`) when renaming or dropping fields.
+- **Manual `Migration(2, 3)`**: Required when altering primary keys, splitting tables, or changing column types (`CREATE TABLE new ...` → `INSERT INTO new SELECT ...` → `DROP TABLE old` → `ALTER TABLE new RENAME`).
+- **Testing with `MigrationTestHelper`**: Always test every migration path on real SQLite snapshots (`helper.createDatabase(..., 1)` → insert test row → `helper.runMigrationsAndValidate(..., 2, true, ...)`). Never leave `.fallbackToDestructiveMigration()` enabled blindly in production unless the database strictly caches disposable data.
+
+### 8. Atomic Transactions (`@Transaction` & `withTransaction`)
+Wrapping multi-step writes—such as clearing stale cache rows and inserting fresh API items—inside `@Transaction` (or `db.withTransaction { ... }`) executes both statements atomically. Without it, `Flow` observers briefly receive an empty list between `delete` and `insert`, causing visible UI flicker.
+
+### 9. Room with Reactive `Flow<T>` & `InvalidationTracker` Internals
+When a DAO returns `Flow<List<WishlistEntity>>`:
+1. Room registers a `TEMP TRIGGER` (`AFTER INSERT`, `AFTER UPDATE`, `AFTER DELETE`) on `wishlist_frames` inside SQLite, logging table dirty bits into an in-memory/temp `room_table_modification_log`.
+2. Whenever a transaction commits, Room's **`InvalidationTracker`** runs a background check on `room_table_modification_log` and notifies all active table observers.
+3. The `Flow` re-executes the `SELECT` query off-main and emits the fresh list automatically into `ViewModel` (`stateIn(WhileSubscribed(5_000))`) → Compose (`collectAsStateWithLifecycle()`).
+
+## Code example
+```kotlin
+// 1. Entity with Index, ForeignKey & Upsert-friendly schema
+@Entity(
+    tableName = "wishlist_frames",
+    indices = [Index(value = ["addedAtMillis"])]
+)
+data class WishlistEntity(
+    @PrimaryKey val productId: Long,
+    val name: String,
+    val price: Int,
+    val imageUrl: String,
+    val addedAtMillis: Long
+)
+
+@Entity(
+    tableName = "frame_notes",
+    foreignKeys = [
+        ForeignKey(
+            entity = WishlistEntity::class,
+            parentColumns = ["productId"],
+            childColumns = ["frameId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["frameId"])]
+)
+data class FrameNoteEntity(
+    @PrimaryKey(autoGenerate = true) val noteId: Long = 0,
+    val frameId: Long,
+    val note: String
+)
+
+// 1:Many relation POJO (must be queried inside @Transaction)
+data class WishlistWithNotes(
+    @Embedded val frame: WishlistEntity,
+    @Relation(parentColumn = "productId", entityColumn = "frameId")
+    val notes: List<FrameNoteEntity>
+)
+
+@Dao
+interface WishlistDao {
+    // Emits automatically whenever wishlist_frames changes via InvalidationTracker
+    @Query("SELECT * FROM wishlist_frames ORDER BY addedAtMillis DESC")
+    fun observeWishlist(): Flow<List<WishlistEntity>>
+
+    @Transaction
+    @Query("SELECT * FROM wishlist_frames ORDER BY addedAtMillis DESC")
+    fun observeWishlistWithNotes(): Flow<List<WishlistWithNotes>>
+
+    // @Upsert updates existing rows without triggering ON DELETE CASCADE wipes on frame_notes!
+    @Upsert
+    suspend fun upsertFrames(items: List<WishlistEntity>)
+
+    @Query("DELETE FROM wishlist_frames WHERE productId = :id")
+    suspend fun removeFromWishlist(id: Long)
+
+    @Query("DELETE FROM wishlist_frames")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(items: List<WishlistEntity>) {
+        clearAll()
+        upsertFrames(items)
+    }
+}
+
+// 2. Room Database (with KMP driver + AutoMigration + TypeConverter example)
+class InstantConverters {
+    @TypeConverter fun fromEpochMillis(value: Long?): Instant? = value?.let(Instant::ofEpochMilli)
+    @TypeConverter fun toEpochMillis(instant: Instant?): Long? = instant?.toEpochMilli()
+}
+
+@Database(
+    entities = [WishlistEntity::class, FrameNoteEntity::class],
+    version = 2,
+    exportSchema = true,
+    autoMigrations = [AutoMigration(from = 1, to = 2)]
+)
+@TypeConverters(InstantConverters::class)
+abstract class ShopDatabase : RoomDatabase() {
+    abstract fun wishlistDao(): WishlistDao
+}
+
+// Room 2.7/2.8+ KMP builder setup with BundledSQLiteDriver & explicit coroutine context:
+fun buildShopDatabase(builder: RoomDatabase.Builder<ShopDatabase>): ShopDatabase =
+    builder
+        .setDriver(BundledSQLiteDriver())
+        .setQueryCoroutineContext(Dispatchers.IO)
+        .addMigrations(MIGRATION_2_3)
+        .build()
+
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE wishlist_frames ADD COLUMN badge TEXT NOT NULL DEFAULT ''")
+    }
+}
+
+// 3. Connecting Room Flow -> ViewModel -> Compose
+@HiltViewModel
+class WishlistViewModel @Inject constructor(
+    private val dao: WishlistDao
+) : ViewModel() {
+
+    val wishlist: StateFlow<List<WishlistEntity>> = dao.observeWishlist()
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    fun remove(id: Long) {
+        viewModelScope.launch { dao.removeFromWishlist(id) }
+    }
+}
+
+@Composable
+fun WishlistScreen(viewModel: WishlistViewModel = hiltViewModel()) {
+    val items by viewModel.wishlist.collectAsStateWithLifecycle()
+
+    LazyColumn {
+        items(items, key = { it.productId }) { frame ->
+            WishlistRow(frame = frame, onRemove = { viewModel.remove(frame.productId) })
+        }
+    }
+}
+```
+
+<Callout type="lenskart">
+When a shopper taps the heart icon on a frame on the Home screen and opens the Wishlist tab—or kills the app and reopens it offline—Room's `observeWishlist(): Flow` emits the updated list instantaneously across every subscribed screen.
+</Callout>
+
+## Common mistakes & Best practices
+- **Using `OnConflictStrategy.REPLACE` on parent tables**: SQLite implements `REPLACE` as `DELETE` + `INSERT`, silently destroying child rows linked with `ON DELETE CASCADE`. Use `@Upsert` instead.
+- **Returning `List<T>` instead of `Flow<List<T>>` from Room DAO**: Forces manual re-querying after every write. Returning `Flow` makes UI updates automatic.
+- **Omitting `@Transaction` on delete + insert refreshes or `@Relation` queries**: Without `@Transaction`, collectors briefly receive an empty list between delete and insert (visible UI flicker), and `@Relation` sub-queries can read inconsistent snapshots.
+- **Shipping `.fallbackToDestructiveMigration()` on user data**: Silently wipes user drafts, offline orders, or wishlists whenever schema version increments. Reserve destructive fallback strictly for disposable cache tables and test real migrations with `MigrationTestHelper`.
+- **Using `.allowMainThreadQueries()`**: Blocks UI rendering and causes Compose frame drops or ANRs. Always use `suspend` and `Flow`.
+
+## Internals & performance
+- **Table-level invalidation**: `InvalidationTracker` tracks dirty flags per **table**, not per **row**. Updating one unrelated row in `wishlist_frames` re-runs `observeFrameById(42)`. Chaining `.distinctUntilChanged()` on `Flow<T>` prevents redundant ViewModel and Compose emissions when the filtered result is unchanged.
+- **Query cancellation & dispatcher hygiene**: Room `suspend` functions cooperate with coroutine cancellation between steps; with Room KMP `.setQueryCoroutineContext(Dispatchers.IO)`, blocking SQLite driver I/O stays safely isolated from `Dispatchers.Main`.
+
+## Quick revision
+- **Architecture**: `@Entity` + `@Dao` + `@Database` verified at compile time via KSP (`room-compiler`); Room 2.7/2.8+ supports KMP via `SQLiteDriver` + `.setQueryCoroutineContext(...)`.
+- **Relations**: Use `@Embedded` + `@Relation` (and `@Junction` for M:N) inside `@Transaction` methods.
+- **Writes**: Prefer `@Upsert` over `REPLACE` to protect cascading child tables; wrap multi-step updates in `@Transaction` to stop UI flicker.
+- **Migrations**: Export schemas, use `AutoMigration` for simple changes or manual `Migration` + `MigrationTestHelper` for complex edits.
+- **Reactive `Flow`**: Powered by `InvalidationTracker` SQLite temp triggers—always pair with `.distinctUntilChanged()` and `stateIn(WhileSubscribed(5_000))`.
+
+<QuickCheck
+  question={'Why should Room DAOs prefer @Upsert and wrap delete + insert refreshes inside @Transaction?'}
+  options={[
+    "@Upsert preserves parent-child foreign-key rows instead of deleting them like REPLACE, and @Transaction prevents Flow collectors from observing an empty intermediate state",
+    "@Upsert compresses SQLite pages automatically and @Transaction enables Main thread queries",
+    "Room refuses to compile @Insert without @Transaction",
+    "@Transaction disables InvalidationTracker triggers"
+  ]}
+  correctIndex={0}
+  explanation="OnConflictStrategy.REPLACE executes DELETE + INSERT, which triggers ON DELETE CASCADE on child tables; @Upsert performs INSERT ... ON CONFLICT DO UPDATE cleanly. Wrapping delete + insert inside @Transaction executes them atomically so Flow collectors emit one clean update with zero flicker."
+/>
+
+## References
+- [Save data in a local database using Room (Android Developers)](https://developer.android.com/training/data-storage/room)
+- [Define relationships between objects in Room](https://developer.android.com/training/data-storage/room/relationships)
+- [Migrate your Room database & AutoMigrations](https://developer.android.com/training/data-storage/room/migrating-db-versions)
+- [Room Kotlin Multiplatform (`androidx.sqlite`)](https://developer.android.com/kotlin/multiplatform/room)

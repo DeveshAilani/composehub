@@ -1,0 +1,234 @@
+export const meta = {
+  slug: 'delegation-by',
+  title: 'Delegation (by): Class Delegation & Property Delegates',
+  module: '1-4-advanced-kotlin',
+  difficulty: 'intermediate',
+  estimatedMinutes: 11,
+  tags: ['delegation', 'by', 'class-delegation', 'property-delegation', 'observable', 'viewmodels', 'Q8'],
+  prerequisites: ['objects-companion-interfaces', 'lateinit-vs-lazy'],
+  related: ['extension-functions-properties', 'dsl-operators-infix'],
+  isImportant: true,
+  interviewQuestions: ['Q8'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.4',
+  order: 3,
+}
+
+# Delegation (`by`): Class Delegation & Property Delegates
+
+## Concept
+Kotlin builds the **Delegation pattern directly into the language with `by`** in two forms:
+1. **Class Delegation** (`class LoggingRepo(repo: Repo) : Repo by repo`): Implements composition and the Decorator pattern with zero forwarding boilerplate.
+2. **Property Delegation** (`var name: String by Delegate()`): Routes a property's getter and setter to a reusable helper implementing `getValue` / `setValue`.
+
+<Callout type="memory" title="Memory Hook: by = Forward the Work">
+- **Class `by`**: "I implement interface `X` by forwarding all un-overridden methods directly to field `x`."
+- **Property `by`**: "Whenever someone reads or writes this property, invoke `delegate.getValue()` / `delegate.setValue()`."
+</Callout>
+
+## Why
+Inheritance is fragile (`final` by default in Kotlin), yet manual composition in Java forces writing dozens of repetitive one-line forwarding methods (`override fun size() = inner.size()`). Likewise, cross-cutting property behaviors—like `by lazy`, `SharedPreferences`, Jetpack's `by viewModels()`, and Compose's `by remember { mutableStateOf(...) }`—would be copy-pasted everywhere without property delegates.
+
+## How it works
+
+### 1. Class Delegation Internals
+When you write `class LoggingStore(private val inner: ProductStore) : ProductStore by inner`, the compiler generates forwarding methods in bytecode for every interface method of `ProductStore` targeting `inner`, while allowing you to `override` specific methods selectively.
+- **Self-dispatch trap**: If `inner.methodA()` calls `this.methodB()` inside `inner`, it invokes **`inner`'s own `methodB()`**, never `LoggingStore`'s overridden `methodB()`!
+
+### 2. Property Delegation Internals
+Writing `var query: String by PrefDelegate()` generates a hidden `query$delegate` field holding `PrefDelegate()`, plus a static class-level `$$delegatedProperties` `KProperty[]` metadata array initialized once per class.
+- Every property read calls `query$delegate.getValue(this, ::query)`.
+- Every write calls `query$delegate.setValue(this, ::query, newValue)`.
+- Any type implementing `ReadOnlyProperty<ThisRef, T>`, `ReadWriteProperty<ThisRef, T>`, or `operator fun getValue` / `setValue` (even as `inline` extension functions, which Compose `State<T>` uses!) works as a property delegate.
+
+### 3. Built-In Standard Delegates
+- **`lazy { ... }`**: Computes a `val` lazily on first read and caches it.
+- **`Delegates.observable(initial) { prop, old, new -> ... }`**: Fires a callback after every reassignment.
+- **`Delegates.vetoable(initial) { prop, old, new -> predicate }`**: Validates before committing—returning `false` rejects the new value.
+- **Map-backed properties (`val name: String by map`)**: Reads keys directly from a `Map` or writes to a `MutableMap`.
+- **`provideDelegate`**: Hook invoked at property declaration time to validate names or wire registration before binding.
+
+## Code example
+```kotlin
+import kotlin.properties.Delegates
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
+
+// 1. Class Delegation: Decorator pattern with zero forwarding boilerplate
+interface ProductStore {
+    fun getFrame(id: Long): String
+    fun clearCache()
+}
+
+class LoggingProductStore(private val delegate: ProductStore) : ProductStore by delegate {
+    // Only intercept getFrame(); clearCache() forwards automatically
+    override fun getFrame(id: Long): String {
+        println("Fetching frame $id")
+        return delegate.getFrame(id)
+    }
+}
+
+// 2. Custom Property Delegate
+class ClampedIntDelegate(private var value: Int, private val range: IntRange) :
+    ReadWriteProperty<Any?, Int> {
+    override fun getValue(thisRef: Any?, property: KProperty<*>): Int = value
+    override fun setValue(thisRef: Any?, property: KProperty<*>, value: Int) {
+        this.value = value.coerceIn(range)
+    }
+}
+
+class LensFilterViewModel {
+    var minRating: Int by ClampedIntDelegate(4, 1..5)
+
+    var selectedCategory: String by Delegates.observable("All") { _, old, new ->
+        println("Category changed: $old -> $new")
+    }
+
+    var maxBudget: Int by Delegates.vetoable(5000) { _, _, new ->
+        new >= 500 // Rejects values below 500
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Assuming class delegation overrides internal calls inside the wrapped delegate**: Inside `delegate`, `this` is still `delegate`, not the outer wrapper!
+- **Allocating property delegates inside Compose without `remember`**: Writing `var x by mutableStateOf(0)` inside a composable recreates the delegate on every recomposition—always wrap in `remember { mutableStateOf(0) }`.
+- **Hiding expensive I/O or locking behind property syntax**: Property reads look like cheap field access to callers (`config.token`), so avoid blocking disk reads or hidden synchronization inside `getValue` on UI paths.
+
+## Internals & performance
+- Class delegation emits direct forwarding (`this.$$delegate_0.clearCache()`), easily inlined by ART/JIT.
+- Property delegates reuse one static `$$delegatedProperties` `KProperty[]` array per class (no per-call reflection allocation). Compose's `by remember { mutableStateOf(...) }` even declares `inline operator fun getValue/setValue` extensions on `State<T>` / `MutableState<T>`, compiling straight to `state.value` reads.
+
+## Interview Q&A
+
+### Q8. What are Kotlin delegates?
+Kotlin **delegates** are a first-class language mechanism (`by`) for reusing behavior via composition rather than inheritance. Kotlin supports two kinds of delegation:
+1. **Class (interface) delegation** (`class Wrapper(private val inner: Api) : Api by inner`): The compiler generates forwarding methods in bytecode for every method of `Api`, letting you override only the methods you want to intercept or decorate.
+2. **Property delegation** (`var x: String by MyDelegate()`): The compiler creates a hidden `x$delegate` field and routes every read/write of `x` to `getValue(thisRef, property)` and `setValue(thisRef, property, value)` operator functions. Standard built-in delegates include `lazy`, `Delegates.observable`, `Delegates.vetoable`, and `Map` delegation, while Jetpack adds `by viewModels()` and `by remember { mutableStateOf(...) }`.
+
+**Senior trade-offs & failure modes**:
+- **Hidden costs**: A property read looks like a cheap field lookup, yet a delegate might hold locks (`SynchronizedLazyImpl`), touch `SharedPreferences`, or allocate a delegate wrapper instance per property (`prop$delegate` + static `KProperty` metadata).
+- **Class delegation `this` trap**: If `inner.foo()` calls `this.bar()` inside `inner`, it calls `inner`'s `bar()`, **not** the outer decorator's `override fun bar()`!
+- **Lifecycle safety**: Avoid storing an `Activity` or `View` reference inside a long-lived delegate instance (such as a singleton or retained `ViewModel`).
+
+#### Simple Example
+```kotlin
+import kotlin.properties.Delegates
+
+interface Greeter {
+    fun sayHello(): String
+    fun sayBye(): String
+}
+
+class EnglishGreeter : Greeter {
+    override fun sayHello() = "Hello"
+    override fun sayBye() = "Goodbye"
+}
+
+// Class delegation: forwards sayBye() automatically, overrides sayHello()
+class FormalGreeter(private val base: Greeter) : Greeter by base {
+    override fun sayHello() = "Good morning!"
+}
+
+fun main() {
+    var count: Int by Delegates.vetoable(0) { _, _, new -> new >= 0 }
+    count = 5
+    count = -1 // Rejected by vetoable! Stays 5
+    println("${FormalGreeter(EnglishGreeter()).sayHello()} | count=$count")
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import android.content.SharedPreferences
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
+
+// Practical Android property delegate backed by SharedPreferences
+class StringPrefDelegate(
+    private val prefs: SharedPreferences,
+    private val key: String,
+    private val defaultValue: String = ""
+) : ReadWriteProperty<Any?, String> {
+    override fun getValue(thisRef: Any?, property: KProperty<*>): String =
+        prefs.getString(key, defaultValue) ?: defaultValue
+
+    override fun setValue(thisRef: Any?, property: KProperty<*>, value: String) {
+        prefs.edit().putString(key, value).apply()
+    }
+}
+
+class SessionPrefs(prefs: SharedPreferences) {
+    var lastCurrency: String by StringPrefDelegate(prefs, "currency", "INR")
+    var preferredCity: String by StringPrefDelegate(prefs, "city", "Bengaluru")
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import kotlin.properties.ReadOnlyProperty
+import kotlin.reflect.KProperty
+
+// Trap 1: Class delegation internal self-call bypasses outer decorator override
+interface PaymentGateway {
+    fun charge(amount: Long): Boolean
+    fun receiptHeader(): String
+}
+
+class DefaultGateway : PaymentGateway {
+    override fun receiptHeader() = "BASE"
+    override fun charge(amount: Long): Boolean {
+        // Calls its OWN receiptHeader(), NEVER a decorator's override!
+        println("Charging $amount with header=${receiptHeader()}")
+        return true
+    }
+}
+
+class BrandedGateway(private val inner: PaymentGateway) : PaymentGateway by inner {
+    override fun receiptHeader() = "VIP" // Ignored when inner.charge() calls receiptHeader()!
+}
+
+// Trap 2: provideDelegate validates property contracts at class creation time
+class PositiveConfigDelegate(private val value: Int) : ReadOnlyProperty<Any?, Int> {
+    override fun getValue(thisRef: Any?, property: KProperty<*>): Int = value
+}
+
+class ConfigProvider(private val rawTimeout: Int) {
+    operator fun provideDelegate(thisRef: Any?, prop: KProperty<*>): ReadOnlyProperty<Any?, Int> {
+        require(rawTimeout > 0) { "Invalid negative timeout for '${prop.name}': $rawTimeout" }
+        return PositiveConfigDelegate(rawTimeout)
+    }
+}
+
+class NetworkConfig {
+    val connectTimeoutMs: Int by ConfigProvider(5000)
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Q8">
+"Kotlin provides two kinds of delegation using `by`. **Class delegation** forwards interface methods automatically to a wrapped instance, giving clean composition over inheritance without forwarding boilerplate—though internal `this` calls inside the wrapped object still invoke its own methods, not overrides. **Property delegation** routes property reads and writes through a delegate's `getValue` and `setValue` operators, powering `by lazy`, `Delegates.observable`/`vetoable`, `by viewModels()`, and Compose `by remember { mutableStateOf(...) }`. Always check whether a delegate hides locking, disk I/O, or lifecycle retention."
+</Callout>
+
+## Quick revision
+- Class delegation (`: Interface by impl`) = zero-boilerplate Decorator/Composition.
+- Internal `this` calls inside `impl` never route back to outer overrides.
+- Property delegation (`by Delegate()`) creates `$delegate` + calls `getValue`/`setValue`.
+- Built-ins: `lazy`, `observable`, `vetoable`, `Map`, plus `provideDelegate`.
+- Jetpack uses `by` heavily in `by viewModels()` and `by remember { mutableStateOf(...) }`.
+
+<QuickCheck
+  question={'What happens in `class Wrapper(private val base: Printer) : Printer by base` if `Wrapper` overrides `header()` and `base.printAll()` calls `header()` internally?'}
+  options={[
+    "Wrapper.header() is called via dynamic dispatch",
+    "base.header() is called because `base` has no knowledge of `Wrapper`",
+    "Compilation fails unless `header()` is marked open in Wrapper",
+    "Throws StackOverflowError"
+  ]}
+  correctIndex={1}
+  explanation="Class delegation generates forwarding methods on `Wrapper`. Inside `base`, `this` still refers to `base`, so internal calls bypass `Wrapper` overrides."
+/>
+
+## References
+- [Delegation (class by)](https://kotlinlang.org/docs/delegation.html)
+- [Delegated properties](https://kotlinlang.org/docs/delegated-properties.html)

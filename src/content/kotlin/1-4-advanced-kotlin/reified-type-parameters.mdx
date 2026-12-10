@@ -1,0 +1,119 @@
+export const meta = {
+  slug: 'reified-type-parameters',
+  title: 'reified Type Parameters: Defeating JVM Type Erasure',
+  module: '1-4-advanced-kotlin',
+  difficulty: 'advanced',
+  estimatedMinutes: 8,
+  tags: ['reified', 'generics', 'type-erasure', 'inline', 'android', 'reflection'],
+  prerequisites: ['inline-noinline-crossinline', 'generics-variance-projections'],
+  related: ['jvm-bytecode-decompilation', 'reflection-annotations-ksp'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.4',
+  order: 2,
+}
+
+# `reified` Type Parameters: Defeating JVM Type Erasure
+
+## Concept
+On the JVM, generic type arguments (`<T>`) are **erased at compile time**—inside a normal function `fun <T> parse()`, runtime code has no idea whether `T` is `User` or `Product`. Pairing **`inline`** with **`reified`** pastes the function body at the call site where the compiler knows the concrete type, substituting `T::class.java` directly into bytecode.
+
+<Callout type="memory" title="Memory Hook: reified = Real Type Pasted at Call Site">
+**"Reify"** means *"make real"*. Normally the JVM erases `<T>` to `Object`. Because an `inline` function expands separately at every call site like `fromJson<Product>(json)`, the compiler swaps `T::class.java` straight to `Product::class.java`.
+</Callout>
+
+## Why
+In Java and non-reified Kotlin, APIs require ugly `Class<T>` tokens (`startActivity(this, DetailActivity::class.java)` or `gson.fromJson(json, Product::class.java)`). With `reified`, Kotlin APIs like `viewModels<CatalogViewModel>()` and `Json.decodeFromString<CatalogResponse>(raw)` become clean and type-safe. (For the full comparison of `inline`/`noinline`/`crossinline`/`reified`, see `inline-noinline-crossinline` in `1.3`.)
+
+## How it works
+
+### 1. Why `reified` Requires `inline`
+A non-inline function compiles once into a single JVM method with `<T>` erased. Only an `inline` function stamps bytecode individually at every call site, where `T` is statically known.
+
+### 2. What `reified T` Unlocks
+Inside an `inline fun <reified T>`, you can use `T::class`, `T::class.java`, `value is T`, `value as? T`, and `kotlin.reflect.typeOf<T>()` (or forward `T` to another `inline fun <reified R>`).
+
+### 3. Boundaries & Limitations
+- **Functions and inline property getters only**: Classes cannot declare `class Box<reified T>`.
+- **Inaccessible from Java**: Java doesn't inline Kotlin bytecode, so expose a standard `Class<T>` overload if Java callers need the API.
+- **Nested generics remain erased in `is T`**: `value is T` when `T = List<String>` checks only `value is List<*>` at runtime! Use `typeOf<T>()` when full nested `KType` arguments matter.
+
+<KotlinDiagram
+  type="reified-erasure"
+  caption="Normal JVM generic erasure vs inline + reified callsite substitution."
+/>
+
+## Code example
+```kotlin
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import kotlin.reflect.typeOf
+
+// 1. Android Activity launcher without passing ::class.java manually
+inline fun <reified T : Activity> Context.startActivity(
+    configure: Intent.() -> Unit = {}
+) {
+    val intent = Intent(this, T::class.java).apply(configure)
+    startActivity(intent)
+}
+
+// 2. Type-safe collection filter using reified `is T`
+inline fun <reified T> List<*>.filterIsInstanceOf(): List<T> = buildList {
+    for (item in this@filterIsInstanceOf) {
+        if (item is T) add(item)
+    }
+}
+
+// 3. Production pattern: regular Class<T> core + 1-line inline reified wrapper
+fun <T> parseJson(json: String, clazz: Class<T>): T {
+    @Suppress("UNCHECKED_CAST")
+    return "Parsed ${clazz.simpleName}: $json" as T
+}
+
+inline fun <reified T> parseJson(json: String): T = parseJson(json, T::class.java)
+
+// 4. Full nested generic inspection via typeOf<T>()
+inline fun <reified T> inspectFullType(): String = typeOf<T>().toString()
+```
+
+## Real-world Jetpack & Serialization pattern
+Jetpack's `viewModels<MyViewModel>()`, `hiltViewModel<MyViewModel>()`, and `kotlinx.serialization`'s `Json.decodeFromString<CatalogResponse>(raw)` all use a tiny 1-line `inline reified` wrapper that delegates immediately to a non-inline `ViewModelProvider` or `KSerializer` core—delivering ergonomic syntax with zero bytecode duplication.
+
+<Callout type="takeaway" title="Key Summary: Thin Reified Wrapper Rule">
+Never put 40 lines of parsing or reflection logic inside an `inline fun <reified T>`. Keep the heavy implementation inside a normal function taking `Class<T>` (or `KType`), and write a 1-line `inline fun <reified T>` wrapper calling `core(T::class.java)`—eliminating code bloat while preserving Java interoperability.
+</Callout>
+
+## Common mistakes & Best practices
+- **Duplicating heavy logic inside `inline reified` helpers**: Copies the entire body to every call site, bloating `.dex` size. Always extract a non-inline core function.
+- **Checking nested generics with `is T`**: Calling `isType<List<Int>>(listOf("a"))` checks only `is List<*>` and returns `true` with an unchecked warning! Use `typeOf<T>()` to inspect nested generic type arguments.
+- **Forgetting Java callers**: Provide the `Class<T>` overload publicly if mixed Java/Kotlin modules consume your SDK.
+
+## Internals & performance
+- `inline reified` substitutes `LDC Product.class` directly in bytecode—avoiding reflection lookups on `Class` tokens when kept to a thin wrapper.
+- `typeOf<T>()` builds a `KType` instance encoding nested generic arguments without pulling in full `kotlin-reflect` member introspection.
+
+## Quick revision
+- `reified` requires `inline` so concrete types substitute at call sites.
+- Enables `T::class`, `T::class.java`, `is T`, `as? T`, and `typeOf<T>()`.
+- Invalid on classes; hidden from Java callers.
+- Best practice: 1-line `inline reified` wrapper delegating to a regular `Class<T>` function.
+- Nested generics (`List<String>`) still erase in `is T`—use `typeOf<T>()` when needed.
+
+<QuickCheck
+  question={'What is the recommended way to structure a 40-line `reified` JSON parser utility in Kotlin?'}
+  options={[
+    "Put all 40 lines directly inside the `inline fun <reified T>` body",
+    "Make the class `reified class JsonParser<reified T>`",
+    "Keep a regular `fun <T> parse(json: String, clazz: Class<T>)` implementation and a 1-line `inline fun <reified T> parse(json: String)` wrapper",
+    "Use `crossinline` on the type parameter"
+  ]}
+  correctIndex={2}
+  explanation="Keeping the core logic in a regular function taking `Class<T>` prevents duplicating 40 lines of bytecode at every call site while giving Kotlin callers `reified` syntax and Java callers a working API."
+/>
+
+## References
+- [Reified type parameters](https://kotlinlang.org/docs/inline-functions.html#reified-type-parameters)
+- [typeOf() and KType](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin.reflect/type-of.html)

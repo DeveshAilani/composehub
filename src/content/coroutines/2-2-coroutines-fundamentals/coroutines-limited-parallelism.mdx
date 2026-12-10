@@ -1,0 +1,108 @@
+export const meta = {
+  slug: 'coroutines-limited-parallelism',
+  title: 'limitedParallelism(n): Custom Views Without New Thread Pools',
+  module: '2-2-coroutines-fundamentals',
+  difficulty: 'advanced',
+  estimatedMinutes: 8,
+  tags: ['limitedparallelism', 'dispatchers', 'thread-pool', 'confinement', 'io', 'performance'],
+  prerequisites: ['coroutines-dispatchers-scheduler'],
+  related: ['coroutines-mutex-semaphore-confinement', 'coroutines-android-anr-leak-prevention'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.2',
+  order: 6,
+}
+
+# `limitedParallelism(n)`: Custom Views Without New Thread Pools
+
+## Concept
+Before Coroutines 1.6, capping concurrent database writes or isolating single-threaded state required allocating a separate `Executors.newFixedThreadPool(n).asCoroutineDispatcher()` that wasted OS threads and leaked if not closed. **`dispatcher.limitedParallelism(n, name)`** (promoted to **stable** in `kotlinx.coroutines` 1.9.0) creates a lightweight **restricted view** over the existing `DefaultScheduler` with zero new OS thread pools.
+
+<Callout type="memory" title="Memory Hook: View Over Existing Pool, Not New OS Pool">
+Calling `Dispatchers.IO.limitedParallelism(4, name = "ImageUpload")`:
+- Allocates **0 dedicated OS thread pools** (no `.close()` required).
+- Limits that view to **at most 4 concurrent tasks** using `LimitedDispatcher`.
+- On `Dispatchers.IO`, **`limitedParallelism(k)` gets its own isolated capacity** (even `k > 64`) without starving other `Dispatchers.IO` callers.
+</Callout>
+
+## Why
+1. **Preventing IO Starvation**: If a slow third-party SDK runs 64 blocking socket calls on `Dispatchers.IO`, it saturates the global 64-thread cap and stalls Room or Retrofit calls app-wide. Isolating that SDK on `Dispatchers.IO.limitedParallelism(4)` protects the rest of `Dispatchers.IO`.
+2. **Thread Confinement**: `Dispatchers.Default.limitedParallelism(1)` guarantees strict non-overlapping execution for mutable caches without spawning a dedicated `newSingleThreadContext` OS thread.
+
+## How it works
+1. **`LimitedDispatcher` Architecture**: Wraps the parent dispatcher using a lock-free task queue (`LockFreeTaskQueue`) and an atomic `runningWorkers` counter (`<= parallelism`).
+2. **`Default.limitedParallelism(n)` vs `IO.limitedParallelism(n)`**:
+   - `Dispatchers.Default.limitedParallelism(n)` draws from the CPU core pool (cannot exceed CPU cores). Setting `n = 1` gives lightweight sequential confinement.
+   - `Dispatchers.IO.limitedParallelism(n)` allocates an **independent** elastic view directly over `DefaultScheduler`, separate from `Dispatchers.IO`'s global 64 limit.
+3. **`kotlinx.coroutines` 1.9–1.10 Hardening**:
+   - **Stable API (1.9.0+)**: No `@OptIn(ExperimentalCoroutinesApi::class)` annotation is needed anymore.
+   - **Optional `name` parameter (1.9.0+)**: `limitedParallelism(4, "UploadPool")` sets a clean `toString()` / debug identifier.
+   - **Failure-handling hardening (1.10.2+)**: Improved internal handling if a delegate dispatcher rejects or fails during worker dispatch, preventing stuck worker counts inside `LimitedDispatcher`.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+
+class FileSyncRepository {
+    // Stable in kotlinx.coroutines 1.9+ with optional debug name
+    private val uploadDispatcher = Dispatchers.IO.limitedParallelism(3, name = "ImageUpload")
+
+    // Single-threaded confinement view for mutable map (zero .close() needed)
+    private val indexDispatcher = Dispatchers.Default.limitedParallelism(1, name = "CatalogIndex")
+
+    private val inMemoryIndex = mutableMapOf<Long, String>()
+
+    suspend fun uploadFrames(files: List<String>) = coroutineScope {
+        files.map { path ->
+            async(uploadDispatcher) {
+                uploadBlockingFile(path) // Max 3 concurrent uploads
+            }
+        }.awaitAll()
+    }
+
+    suspend fun updateIndex(id: Long, tag: String) = withContext(indexDispatcher) {
+        inMemoryIndex[id] = tag // Strictly sequential; safe without Mutex
+    }
+
+    private fun uploadBlockingFile(path: String) = "ok:$path"
+}
+```
+
+## Real-world Android scenario
+When a user uploads 20 high-resolution photos while simultaneously scrolling a catalog feed, running uploads on `Dispatchers.IO.limitedParallelism(2, "PhotoUpload")` caps upload concurrency to 2 slots—keeping global `Dispatchers.IO` free for instant Room queries and catalog API responses.
+
+## Common mistakes & best practices
+- **Calling `.limitedParallelism(1)` inside a method body**: Creating a fresh `LimitedDispatcher` per call creates separate queues and breaks mutual exclusion! Always store the view as a `private val` property.
+- **Expecting `limitedParallelism(1)` to pin one OS `Thread.id`**: It guarantees **sequential non-overlapping execution** and happens-before memory visibility, not thread-ID affinity. Native JNI/OpenGL/SQLite code requiring the exact same OS thread needs a dedicated single-thread `Executor` or `HandlerThread`.
+- **Running blocking I/O on `Dispatchers.Default.limitedParallelism(n)`**: It still shares CPU worker slots; always base blocking views on `Dispatchers.IO`.
+
+## Internals & performance
+Idle `LimitedDispatcher` views keep zero threads parked in memory—workers return straight to `DefaultScheduler` as soon as the lock-free queue drains. Naming views in 1.9+ (`limitedParallelism(n, "Name")`) also makes `CoroutineDispatcher` debugging and stack traces immediately readable.
+
+## Quick revision
+- `limitedParallelism(n, name)` (stable in 1.9+) creates a zero-pool view over `DefaultScheduler` with no `.close()` needed.
+- Store views once in a `private val`—never recreate per function call.
+- `IO.limitedParallelism(n)` gets an isolated budget separate from the global 64-thread cap.
+- `Default.limitedParallelism(1)` gives sequential confinement (not fixed OS thread ID).
+
+<QuickCheck
+  question={'You create `val single = Dispatchers.Default.limitedParallelism(1)` once on a singleton repository and run `withContext(single) { count++ }` from 500 concurrent coroutines. What is true?'}
+  options={[
+    'count++ has a race condition because DefaultScheduler has multiple worker threads',
+    'It is thread-safe (count == 500) because LimitedDispatcher allows only 1 task at a time with happens-before guarantees',
+    'You must call single.close() in onCleared() or it leaks an OS thread',
+    'It runs all 500 tasks on Android Main thread'
+  ]}
+  correctIndex={1}
+  explanation="A single shared LimitedDispatcher(1) serializes all submitted tasks onto one queue, guaranteeing mutual exclusion and memory visibility without allocating a dedicated OS thread or needing .close()."
+/>
+
+## References
+- [CoroutineDispatcher.limitedParallelism API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-coroutine-dispatcher/limited-parallelism.html)
+- [Shared Mutable State: Thread Confinement](https://kotlinlang.org/docs/shared-mutable-state-and-concurrency.html#thread-confinement-coarse-grained)

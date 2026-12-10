@@ -1,0 +1,230 @@
+export const meta = {
+  slug: 'compose-basics',
+  title: 'Compose Basics: Declarative UI Paradigm',
+  module: '9-1-compose-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 12,
+  tags: ['basics', 'declarative', 'composable', 'phases', 'slot-table', 'q38'],
+  prerequisites: [],
+  related: ['compose-setup-preview', 'core-ui-components', 'recomposition-skipping'],
+  isImportant: true,
+  interviewQuestions: ['Q38'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.1',
+  order: 1,
+}
+
+# Compose Basics: Declarative UI Paradigm
+
+## Concept
+Jetpack Compose is Android's modern **declarative UI** toolkit written in Kotlin. Instead of imperatively mutating XML views (`textView.setText(...)`, `view.setVisibility(...)`), you describe what the UI should look like for a given state (`UI = f(state)`), and Compose keeps the screen synchronized automatically.
+
+<Callout type="memory">
+- **Imperative (XML):** You hold view references and mutate widgets step by step as events arrive.
+- **Declarative (Compose):** You emit UI from current state; when observed state changes, Compose reruns only affected scopes.
+- **Three phases:** Composition (what) → Layout (where) → Drawing (pixels).
+</Callout>
+
+## Why
+In imperative View hierarchies, complex screens easily drift out of sync: hiding one view, forgetting to clear an error label, or updating a recycled `RecyclerView` row causes stale UI bugs. Making UI a function of immutable state eliminates manual view synchronization and removes fragile `findViewById` / `ViewBinding` lifecycle plumbing.
+
+## How it works
+1. **Composable Functions (`@Composable`):** Functions annotated with `@Composable` do not return `View` objects. The Compose compiler transforms them to receive a `Composer` parameter and emit UI nodes directly into a **Slot Table** (a gap-buffer array structure).
+2. **Initial Composition:** On the first pass, Compose executes your `@Composable` functions and builds the node tree (`LayoutNode`).
+3. **Recomposition:** When a tracked Snapshot state (`mutableStateOf`, `collectAsStateWithLifecycle`) changes, Compose re-executes only the composables that read that state and skips unchanged subtrees.
+4. **State Primitives Overview:**
+   - `MutableState` (`mutableStateOf`, `mutableIntStateOf`): Observable value holder tracked by the Snapshot system.
+   - `remember`: Caches a value in the slot table across recompositions.
+   - `rememberSaveable`: Persists small UI state across configuration changes and process death via `SavedStateRegistry`.
+   - **State Hoisting:** Moving state up to a caller (`value` + `onValueChange`) so child composables stay stateless and reusable.
+   - `derivedStateOf`: Buffers high-frequency state reads so downstream composables only recompose when the derived output changes.
+5. **Layout & Drawing:** After composition, Compose measures each child in a **single layout pass** (no multi-pass `RelativeLayout` blowups) and records GPU drawing commands onto the `Canvas`.
+
+<ComposeDiagram
+  type="phases"
+  caption="Click each scenario to see which of the 3 Compose phases run vs get skipped."
+/>
+
+## Code example
+```kotlin
+@Composable
+fun ProductScreen(viewModel: ProductViewModel = hiltViewModel()) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    when (val state = uiState) {
+        is UiState.Loading -> LoadingScreen()
+        is UiState.Error -> ErrorScreen(state.message) { viewModel.retry() }
+        is UiState.Success -> ProductList(state.products) { product ->
+            viewModel.onProductClick(product)
+        }
+    }
+}
+
+@Composable
+fun ProductList(products: List<Product>, onClick: (Product) -> Unit) {
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        items(products, key = { it.id }) { product ->
+            ProductCard(product = product, onClick = { onClick(product) })
+        }
+    }
+}
+
+@Composable
+fun ProductCard(product: Product, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick,
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = product.imageUrl,
+                contentDescription = product.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(80.dp)
+                    .clip(RoundedCornerShape(8.dp))
+            )
+            Spacer(Modifier.width(16.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(product.name, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "₹${product.price}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+```
+
+## Lenskart-inspired scenario
+A product catalog showing eyeglasses. Each `ProductCard` renders immutable `Product` data. When the shopper filters by `"Blue Light"` lenses, `ViewModel` emits a new `UiState.Success(filteredList)`. Compose recomposes `ProductList` and reuses cards with matching stable keys (`product.id`) rather than rebuilding an adapter or diffing mutable view holders manually.
+
+## Common mistakes
+- **Forgetting `remember` around `mutableStateOf`:** Calling `mutableStateOf("")` bare inside a composable resets the state on every recomposition.
+- **Side effects directly in composition:** Triggering network calls, analytics, or DB writes directly inside a `@Composable` body breaks when composition runs multiple times or in parallel—use `LaunchedEffect`, `rememberCoroutineScope`, or `ViewModel`.
+- **Missing keys in `LazyColumn`:** Falling back to positional indices causes wrong row reuse on insertions or deletions.
+- **Mutating plain object fields (`var`):** Compose only observes Snapshot `State` reads, not arbitrary `var` fields on regular classes.
+
+## Internals & performance
+- **Single-pass layout:** Traditional XML `LinearLayout` weights or nested `RelativeLayout`s can trigger exponential `O(2^N)` measure passes. Compose enforces a single measure per child (`O(N)`).
+- **Slot table structural sharing:** Unchanged groups in the slot table are skipped in `O(1)` amortized time using gap-buffer pointer advancement.
+- **Read state as low as possible:** Passing lambdas or hoisting reads down to leaf composables shrinks the recomposition scope.
+
+## Interview Q&A
+
+### Q38. What is declarative UI, and how is Compose different from XML Views?
+
+Declarative UI means you describe what the interface should look like for a given state (`UI = f(state)`), rather than holding mutable widget references and calling setters whenever events occur.
+
+In the **XML View system**, the framework inflates an XML hierarchy via reflection, builds stateful `View` objects (`TextView`, `RecyclerView`), and leaves developers responsible for keeping view properties synchronized across callbacks. Complex screens frequently suffer from stale state, `NullPointerException`s on detached views, and expensive multi-pass measurement.
+
+In **Jetpack Compose**, screens are pure Kotlin `@Composable` functions compiled against the Compose Runtime:
+- **No `View` tree for standard composables:** Compose emits `LayoutNode`s into a slot table and renders directly onto Android's `Canvas` / `RenderNode`.
+- **Fine-grained recomposition:** Snapshot state reads register the enclosing restart scope, so state changes only re-run affected scopes and skip unchanged subtrees (rather than redrawing the entire screen).
+- **Single-pass measurement:** Layout constraints flow down once and sizes flow up once, eliminating exponential re-measure bugs.
+- **Full Kotlin & interop:** Control flow (`if`, `for`, `when`) replaces XML attributes and `DataBinding`, and `ComposeView` / `AndroidView` allow incremental migration in existing apps.
+
+**Trade-offs (Senior/Lead insight):** Compose removes view-synchronization boilerplate and `RecyclerView.Adapter` ceremony, but requires discipline around **state ownership**, **side-effect APIs**, **parameter stability**, and **Baseline Profiles** (since Compose is unbundled in the app APK rather than precompiled in the Android OS framework boot image).
+
+#### Simple Example
+```kotlin
+@Composable
+fun CounterButton() {
+    var count by remember { mutableIntStateOf(0) }
+
+    Button(onClick = { count++ }) {
+        Text(text = "Clicks: $count")
+    }
+}
+// No findViewById, no manual textView.text = "Clicks: $count" setter.
+```
+
+#### Mid-Level Example
+```kotlin
+@Composable
+fun CheckoutButton(
+    isLoading: Boolean,
+    isEnabled: Boolean,
+    totalInr: Int,
+    onPayClick: () -> Unit
+) {
+    // Declarative state branching replaces manual visibility toggling
+    // (progressBar.isVisible = ...; button.isEnabled = ...)
+    Button(
+        onClick = onPayClick,
+        enabled = isEnabled && !isLoading,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        if (isLoading) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+            Text("Processing…")
+        } else {
+            Text("Pay ₹$totalInr")
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Incremental XML-to-Compose migration inside an existing Fragment without stale View leaks:
+class LegacyCheckoutFragment : Fragment(R.layout.fragment_checkout) {
+    private val viewModel: CheckoutViewModel by viewModels()
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        val composeView = view.findViewById<ComposeView>(R.id.compose_summary)
+        composeView.setViewCompositionStrategy(
+            // Dispose composition when Fragment's View lifecycle is destroyed (not on transient detach)
+            ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
+        )
+        composeView.setContent {
+            LenskartTheme {
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                CheckoutSummaryCard(
+                    state = uiState,
+                    onApplyCoupon = viewModel::applyCoupon
+                )
+            }
+        }
+    }
+}
+```
+
+<Callout type="interview">
+**30-second spoken script:** "In XML Views, we hold mutable widget references and imperatively update properties on every event, which risks out-of-sync UI and multi-pass layout overhead. In Jetpack Compose, UI is a declarative function of state written in Kotlin: composables emit lightweight `LayoutNode`s into a slot table, track Snapshot state reads so only affected scopes recompose, measure children in a single pass, and interoperate cleanly with XML via `ComposeView` and `AndroidView`—with the main trade-off being the need for Baseline Profiles and proper state/effect discipline."
+</Callout>
+
+## Quick revision
+- Declarative UI expresses screens as `UI = f(state)` rather than imperative setter mutations.
+- Every frame executes up to three phases: Composition → Layout → Drawing.
+- State reads register subscriptions in the Snapshot system; writes invalidate only affected scopes.
+- Single-pass measurement guarantees linear layout scaling without `RelativeLayout` multi-pass overhead.
+- Compose ships unbundled with your app, making Baseline Profiles important for cold startup.
+
+<QuickCheck
+  question="What are the three sequential phases Jetpack Compose runs to render a frame?"
+  options={[
+    "Inflation → Binding → Recycling",
+    "Composition → Layout → Drawing",
+    "Measure → Measure → Draw",
+    "ViewModel → Repository → Canvas"
+  ]}
+  correctIndex={1}
+  explanation="Every frame goes through Composition (what UI to show), Layout (measure & place in a single pass), and Drawing (rendering pixels to the Canvas)."
+/>
+
+## References
+- [Thinking in Compose](https://developer.android.com/develop/ui/compose/mental-model)
+- [Jetpack Compose phases](https://developer.android.com/develop/ui/compose/phases)
+- [Interoperability APIs](https://developer.android.com/develop/ui/compose/migrate/interoperability-apis/compose-in-views)

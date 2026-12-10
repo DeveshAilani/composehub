@@ -1,0 +1,260 @@
+export const meta = {
+  slug: 'coroutines-flow-output-tricky-questions',
+  title: 'Coroutines & Flow Output-Based & Tricky Senior Interview Questions',
+  module: '2-6-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 15,
+  tags: ['output-questions', 'tricky', 'puzzles', 'flow', 'supervisorscope', 'flowon', 'stateflow', 'sharedflow'],
+  prerequisites: ['coroutines-flow-context-backpressure', 'coroutines-stateflow-sharedflow-channels', 'coroutines-exception-propagation'],
+  related: ['coroutines-flow-coding-problems', 'coroutines-internals-cheatsheet'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.6',
+  order: 4,
+}
+
+# Coroutines & Flow Output-Based & Tricky Senior Interview Questions
+
+## Concept
+Senior Android interviewers frequently present compact 8–15 line snippets combining **context inheritance**, `supervisorScope`, `flowOn`, `StateFlow` conflation, `SharedFlow` buffers, `flatMapLatest`, and virtual-time scheduling, asking: *"Does this print, hang, throw, or finish—and why?"* Master these 12 output puzzles to trace any snippet systematically.
+
+<Callout type="memory" title="Memory Hook: 4-Step Trace Checklist">
+1. **Exception**: Thrown inside `launch` under `Job` vs `supervisorScope` without `try/catch` or handler?
+2. **Dispatcher (`flowOn`)**: What sits **above** `flowOn(...)` vs **below** it?
+3. **Hot Stream**: Does `StateFlow` conflate via `equals()`, or does `SharedFlow` drop `tryEmit()` when `extraBufferCapacity = 0`?
+4. **Scheduling**: Is `UNDISPATCHED` or `runCurrent()` involved?
+</Callout>
+
+## Why
+Tracing execution line by line reveals hidden concurrency traps (like `launch(SupervisorJob())` breaking parent linkage or `advanceTimeBy` without `runCurrent()`) far faster than guessing at runtime behavior.
+
+## How it works
+Work through each puzzle below, predict the output before reading the explanation, and verify which internal invariant drives the result.
+
+## Puzzle 1: `supervisorScope` Uncaught Exception Trap
+```kotlin
+fun main() = runBlocking {
+    supervisorScope {
+        launch {
+            println("C1 start")
+            delay(50)
+            throw IllegalStateException("Boom")
+        }
+        launch {
+            println("C2 start")
+            delay(200)
+            println("C2 done")
+        }
+    }
+    println("Finished")
+}
+```
+- **Output**: Prints `C1 start`, `C2 start`, then **crashes `runBlocking` with `IllegalStateException: Boom`** (`C2 done` and `Finished` never print).
+- **Why**: `supervisorScope` prevents C1 from cancelling C2 only when C1 handles or catches its exception (`try/catch` or a `CoroutineExceptionHandler` on the child `launch`). Because neither exists, the uncaught exception propagates to the scope's thread exception handler / `runBlocking`.
+
+## Puzzle 2: Multi-`flowOn` Thread Execution Trace
+```kotlin
+fun main() = runBlocking {
+    flow {
+        println("1. Emit: ${Thread.currentThread().name}")
+        emit(10)
+    }
+        .flowOn(Dispatchers.IO)
+        .map {
+            println("2. Map: ${Thread.currentThread().name}")
+            it * 2
+        }
+        .flowOn(Dispatchers.Default)
+        .collect {
+            println("3. Collect: ${Thread.currentThread().name} -> $it")
+        }
+}
+```
+- **Output**: `1. Emit` on `DefaultDispatcher-worker-*` (IO), `2. Map` on `DefaultDispatcher-worker-*` (Default), `3. Collect` on `main -> 20`.
+- **Why**: Each `flowOn` changes the context strictly **upstream (above it)** up to the preceding `flowOn`, leaving `.collect` pinned to the caller's dispatcher.
+
+## Puzzle 3: `StateFlow` Conflation & Equality Skipping
+```kotlin
+fun main() = runBlocking {
+    val state = MutableStateFlow(0)
+    val collected = mutableListOf<Int>()
+
+    val job = launch(start = CoroutineStart.UNDISPATCHED) {
+        state.collect { collected.add(it) }
+    }
+
+    state.value = 1
+    state.value = 1
+    state.value = 2
+    state.value = 3
+    delay(50)
+    job.cancel()
+    println(collected)
+}
+```
+- **Output**: **`[0, 3]`** (not `[0, 1, 2, 3]`).
+- **Why**: `UNDISPATCHED` collects `0` synchronously and suspends. Then `1, 1, 2, 3` execute back-to-back on the main thread before the resumed collector runs at `delay(50)`—so `StateFlow` conflates intermediate updates and delivers only the latest slot (`3`), while also ignoring duplicate equal assignments.
+
+## Puzzle 4: `MutableSharedFlow` Default `tryEmit()` Drop Trap
+```kotlin
+fun main() = runBlocking {
+    val events = MutableSharedFlow<String>() // replay=0, extraBufferCapacity=0
+    val first = events.tryEmit("A")
+    val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+        events.collect { println("Got: $it") }
+    }
+    val second = events.tryEmit("B")
+    println("first=$first, second=$second")
+    collector.cancel()
+}
+```
+- **Output**: `first=false, second=true` followed by `Got: B` once the collector resumes.
+- **Why**: Default `MutableSharedFlow()` has `replay = 0` and `extraBufferCapacity = 0`. With zero waiting collectors, `tryEmit("A")` returns **`false` (dropped)**. Once the `UNDISPATCHED` collector suspends inside `events.collect`, `tryEmit("B")` delivers `"B"` to the active collector buffer slot (`true`). Add `extraBufferCapacity = 64` for reliable `tryEmit`.
+
+## Puzzle 5: `CoroutineContext` `+` Key Replacement
+```kotlin
+fun main() = runBlocking {
+    val ctx1 = Dispatchers.IO + CoroutineName("Net") + SupervisorJob()
+    val ctx2 = ctx1 + CoroutineName("DB") + Dispatchers.Default
+    println("${ctx2[CoroutineName]?.name} | ${ctx2[ContinuationInterceptor]}")
+}
+```
+- **Output**: **`DB | Dispatchers.Default`**.
+- **Why**: Combining `CoroutineContext` elements with `+` replaces matching keys from the right. `CoroutineName("DB")` overwrites `"Net"` and `Dispatchers.Default` overwrites `Dispatchers.IO` (both share `ContinuationInterceptor.Key`), while `SupervisorJob` stays intact.
+
+## Puzzle 6: `flatMapLatest` Cancelling Slow Inner Flows
+```kotlin
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+fun main() = runBlocking {
+    val results = mutableListOf<String>()
+    flowOf("A", "B", "C")
+        .onEach { delay(30) }
+        .flatMapLatest { ch ->
+            flow {
+                delay(50)
+                emit(ch)
+            }
+        }
+        .collect { results.add(it) }
+    println(results)
+}
+```
+- **Output**: **`[C]`**.
+- **Why**: `"A"` delays 50 ms inside `flatMapLatest`, but `"B"` arrives after 30 ms and cancels `"A"`. Then `"C"` arrives 30 ms later and cancels `"B"`. Only `"C"` finishes its 50 ms delay and emits.
+
+## Puzzle 7: `combine` vs `zip` Count & Pairing Puzzle
+```kotlin
+fun main() = runBlocking {
+    val nums = flowOf(1, 2, 3).onEach { delay(40) }    // t=40(1), t=80(2), t=120(3)
+    val chars = flowOf("A", "B").onEach { delay(70) } // t=70(A), t=140(B)
+
+    val zipped = nums.zip(chars) { n, c -> "$n$c" }.toList()
+    val combined = nums.combine(chars) { n, c -> "$n$c" }.toList()
+    println("zip=$zipped | combine=$combined")
+}
+```
+- **Output**: **`zip=[1A, 2B] | combine=[1A, 2A, 3A, 3B]`**.
+- **Why**: `zip` pairs 1-to-1 and terminates once shorter `chars` ends (`1A`, `2B`). `combine` emits at `t=70` (`1A`), `t=80` (`2A`), `t=120` (`3A`), and `t=140` (`3B`).
+
+## Puzzle 8: `launch(SupervisorJob())` Cancels Siblings & Breaks Parent
+```kotlin
+fun main() = runBlocking {
+    val root = launch {
+        launch(SupervisorJob()) { // Bug: parent of THIS launch only!
+            launch { delay(20); throw RuntimeException("Boom") }
+            launch { delay(100); println("Sibling Done") }
+        }
+    }
+    root.join()
+    println("Root Survived: ${!root.isCancelled}")
+}
+```
+- **Output**: **`Root Survived: true`**, and `"Sibling Done"` **never prints**.
+- **Why**: Passing `SupervisorJob()` to `launch(...)` detaches from `root` (so `root` stays alive), while the outer `launch` creates a regular `Job`—meaning child 1 failing still cancels child 2! Always use `supervisorScope { }`.
+
+## Puzzle 9: Unchecked Blocking Loop Ignoring `cancel()`
+```kotlin
+fun main() = runBlocking {
+    val job = launch(Dispatchers.Default) {
+        var i = 0
+        while (i < 3) {
+            Thread.sleep(100) // Blocking wait, no cancellation check!
+            print("${++i} ")
+        }
+    }
+    delay(50)
+    job.cancelAndJoin()
+    println("Cancelled!")
+}
+```
+- **Output**: **`1 2 3 Cancelled!`**.
+- **Why**: Cancellation is cooperative. `Thread.sleep` neither checks `isActive` nor interrupts automatically—so `cancelAndJoin()` waits the full 300 ms! Fix with `while (isActive && i < 3)` or `runInterruptible { Thread.sleep(100) }`.
+
+## Puzzle 10: Nested `Mutex` Self-Deadlock
+```kotlin
+fun main() = runBlocking {
+    val mutex = kotlinx.coroutines.sync.Mutex()
+    mutex.withLock {
+        println("Acquired 1")
+        withTimeoutOrNull(100) {
+            mutex.withLock { println("Acquired 2") }
+        } ?: println("Timed out waiting for non-reentrant Mutex!")
+    }
+}
+```
+- **Output**: `Acquired 1` followed by `Timed out waiting for non-reentrant Mutex!`.
+- **Why**: Kotlin `Mutex` is **not re-entrant**; without `withTimeoutOrNull`, nesting `withLock` on the same `Mutex` deadlocks forever.
+
+## Puzzle 11: `StandardTestDispatcher` + `advanceTimeBy` Without `runCurrent()`
+```kotlin
+@Test
+fun `delayed task at exact boundary`() = runTest {
+    val list = mutableListOf<String>()
+    launch { delay(1000); list.add("Done") }
+    advanceTimeBy(1000)
+    println(list) // [] until runCurrent() runs!
+}
+```
+- **Output**: **`[]`** (empty list until `runCurrent()` or `advanceUntilIdle()` runs).
+- **Why**: `advanceTimeBy(1000)` executes tasks scheduled strictly *before* `1000 ms`; tasks scheduled at exact `1000 ms` stay queued until **`runCurrent()`** executes.
+
+## Puzzle 12: `repeatOnLifecycle` Sequential `.collect()` Trap
+```kotlin
+lifecycleScope.launch {
+    repeatOnLifecycle(Lifecycle.State.STARTED) {
+        uiStateFlow.collect { renderState(it) }
+        effectFlow.collect { showToast(it) } // Unreachable!
+    }
+}
+```
+- **Result**: **`showToast` never runs**.
+- **Why**: `StateFlow.collect` returns **`Nothing`** and suspends until cancelled, starving the second `collect`. Wrap each collector in its own `launch { ... }` inside `repeatOnLifecycle`.
+
+## Common mistakes & best practices
+- **Guessing before tracing `Job` ownership and `flowOn` boundaries**: Always draw the `Job` parent tree and split `flowOn` upward from the collector.
+- **Confusing `StateFlow` conflation with `SharedFlow` buffering**: Remember `StateFlow` drops equal values and merges synchronous writes before collector resumption.
+
+## Quick revision
+- `supervisorScope` only isolates sibling crashes when failing children handle exceptions or use `async`/`CoroutineExceptionHandler`.
+- `flowOn` shifts upstream only; `StateFlow` conflates; `SharedFlow()` with 0 buffer drops `tryEmit`.
+- `launch(SupervisorJob())` breaks structured concurrency and fails to supervise inner siblings.
+- Call `runCurrent()` after `advanceTimeBy(ms)` and use separate `launch` blocks inside `repeatOnLifecycle`.
+
+<QuickCheck
+  question={'In `runBlocking { flowOf("A", "B", "C").onEach { delay(20) }.flatMapLatest { flow { delay(50); emit(it) } }.toList() }`, what does `.toList()` contain?'}
+  options={[
+    '["A", "B", "C"]',
+    '["A"]',
+    '["C"]',
+    '[] (empty list)'
+  ]}
+  correctIndex={2}
+  explanation="Because items arrive every 20ms while each inner flow delays 50ms, each new emission cancels the previous unfinished inner flow—so only the final item C completes and emits."
+/>
+
+## References
+- [Coroutine Context and Dispatchers](https://kotlinlang.org/docs/coroutine-context-and-dispatchers.html)
+- [StateFlow & SharedFlow Reference](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-state-flow/)
+- [Testing Coroutines on Android](https://developer.android.com/kotlin/coroutines/test)

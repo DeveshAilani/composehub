@@ -1,0 +1,139 @@
+export const meta = {
+  slug: 'coroutines-select-fanout-patterns',
+  title: 'select Expressions, Fan-Out / Fan-In & Actor Pipelines',
+  module: '2-3-coroutines-internals',
+  difficulty: 'advanced',
+  estimatedMinutes: 9,
+  tags: ['select', 'fan-out', 'fan-in', 'actor', 'channels', 'concurrency'],
+  prerequisites: ['coroutines-channel-buffered-internals'],
+  related: ['coroutines-mutex-semaphore-confinement', 'coroutines-dispatchers-scheduler'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.3',
+  order: 4,
+}
+
+# `select` Expressions, Fan-Out / Fan-In & Actor Pipelines
+
+## Concept
+The **`select { }`** expression lets a single coroutine **await multiple suspending clauses concurrently**—such as two channels (`onReceive`), competing `Deferred` calls (`onAwait`), or a timeout (`onTimeout`)—and execute **only the first clause that completes**. Paired with **Fan-Out** (one channel feeding N workers) and **Fan-In** (N producers feeding one channel), you can coordinate lock-free worker pipelines cleanly.
+
+<Callout type="memory" title="Memory Hook: First Ready Wins the Race">
+- **Fan-Out**: **1 Channel -> N Worker Coroutines** (distributes work without duplicate handling).
+- **Fan-In**: **N Producers -> 1 Channel** (merges streams into one consumer).
+- **`select { ... }`**: Registers `SelectInstance` atomically across all branches; the **first winner claims execution** and detaches all losing branches!
+</Callout>
+
+## Why
+When you want the fastest response between a disk cache lookup and a fresh edge request, or want to listen to both a high-priority control channel and a data stream without polling, `select` races all clauses inside one coroutine rather than spawning extra wrapper jobs.
+
+## How it works
+1. **`select` Internals (`SelectImplementation`)**:
+   - Registers one shared `SelectInstance` across every clause (`chanA.onReceive`, `deferredB.onAwait`, `onTimeout(ms)`).
+   - The first ready clause wins an atomic CAS (`trySelect`) check, cleans up listeners on all other clauses, and executes its lambda.
+   - **`selectUnbiased { }`**: Regular `select` favors earlier clauses when multiple sources are ready simultaneously; `selectUnbiased` shuffles evaluation order to prevent starvation.
+2. **Fan-Out Worker Pool**:
+   - Launch `N` workers reading from one `ReceiveChannel` via **`for (task in channel)`**. Do **not** use `consumeEach` in multi-worker fan-out, because `consumeEach` cancels the shared channel if any single worker exits or throws!
+3. **Fan-In & Modern Actors**:
+   - Multiple coroutines send into one `SendChannel`. An **Actor** (`Channel` + single `launch { for (msg in inbox) ... }`, optionally using `CompletableDeferred` replies) isolates mutable state sequentially with zero locks.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.SendChannel
+import kotlinx.coroutines.channels.produce
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+
+// 1. Race two Deferred requests: return whichever completes first and cancel the loser
+suspend fun <T> raceFastest(
+    first: Deferred<T>,
+    second: Deferred<T>
+): T = select {
+    first.onAwait { result ->
+        second.cancel()
+        result
+    }
+    second.onAwait { result ->
+        first.cancel()
+        result
+    }
+}
+
+// 2. Fan-Out Worker Pool: 3 workers pull jobs from 1 Channel via for-loop (never consumeEach!)
+@OptIn(ExperimentalCoroutinesApi::class)
+suspend fun processBatch(urls: List<String>) = coroutineScope {
+    val channel = produce {
+        for (url in urls) send(url)
+    }
+
+    repeat(3) { workerId ->
+        launch(Dispatchers.IO) {
+            for (url in channel) {
+                println("Worker #$workerId processed $url")
+            }
+        }
+    }
+}
+
+// 3. Modern lock-free Actor using Channel + CompletableDeferred replies
+sealed interface CounterMsg {
+    data object Inc : CounterMsg
+    class Get(val reply: CompletableDeferred<Int>) : CounterMsg
+}
+
+fun CoroutineScope.launchCounterActor(): SendChannel<CounterMsg> {
+    val inbox = Channel<CounterMsg>(Channel.BUFFERED)
+    launch {
+        var count = 0 // Single-coroutine confined state: zero locks required
+        for (msg in inbox) {
+            when (msg) {
+                CounterMsg.Inc -> count++
+                is CounterMsg.Get -> msg.reply.complete(count)
+            }
+        }
+    }
+    return inbox
+}
+```
+
+## Real-world Android scenario
+When fetching catalog pricing from two redundant endpoints (local cache mirror vs fast edge CDN), racing both with `select { cache.onAwait { ... }; cdn.onAwait { ... } }` renders the fastest response right away and cancels the slower `Deferred` immediately so mobile data isn't wasted.
+
+## Common mistakes & best practices
+- **Using `channel.consumeEach { }` across Fan-Out workers**: One worker throwing or returning cancels the shared channel for every healthy worker! Always use `for (msg in channel)` in multi-worker fan-out.
+- **Forgetting to cancel the losing `Deferred` inside `select`**: The losing `Deferred` continues running inside its parent `coroutineScope`, preventing `coroutineScope` from returning early!
+- **Using deprecated `actor { }` builder**: Prefer `Channel` + `launch` (or `Flow.merge()` when only fanning in reactive streams).
+
+## Internals & performance
+`SelectImplementation` coordinates multiple suspending sources using a single continuation rather than launching N child helper coroutines—keeping multi-source racing lightweight.
+
+## Quick revision
+- `select { }` races `onReceive`, `onAwait`, `onSend`, `onTimeout`; atomic CAS picks one winner.
+- `selectUnbiased { }` prevents earlier-clause bias when multiple clauses are simultaneously ready.
+- Fan-Out = 1 `Channel` -> N workers iterating via `for (x in channel)` (never `consumeEach`).
+- Modern Actor = `Channel` + `launch` + `CompletableDeferred` replies.
+
+<QuickCheck
+  question={'You build a Fan-Out worker pool with 4 coroutines consuming from one `Channel`. Why should each worker iterate with `for (task in channel)` instead of `channel.consumeEach { ... }`?'}
+  options={[
+    'consumeEach only runs on Dispatchers.Main',
+    'consumeEach automatically closes/cancels the channel if a single worker exits or throws, killing the other 3 workers',
+    'for-loops double the channel buffer capacity',
+    'consumeEach duplicates every task across all 4 workers'
+  ]}
+  correctIndex={1}
+  explanation="consumeEach wraps iteration in consume { }, which cancels the underlying channel on completion or exception—disrupting sibling workers sharing that channel."
+/>
+
+## References
+- [Select Expression (Kotlin Docs)](https://kotlinlang.org/docs/select-expression.html)
+- [Fan-Out and Fan-In Channels](https://kotlinlang.org/docs/channels.html#fan-out)

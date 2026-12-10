@@ -1,0 +1,162 @@
+export const meta = {
+  slug: 'sqlite-architecture-wal-optimization',
+  title: 'SQLite Internals: Architecture, WAL Mode, Query Plans & Optimization',
+  module: '6-2-sqlite',
+  difficulty: 'intermediate',
+  estimatedMinutes: 14,
+  tags: ['sqlite', 'wal-mode', 'rollback-journal', 'btree', 'explain-query-plan', 'vacuum', 'n-plus-1'],
+  prerequisites: ['db-fundamentals-sql-joins-normalization'],
+  related: ['room-datastore-persistence', 'offline-first-ssot-sync-caching', 'database-sql-room-internals-prep'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 06',
+  guideTopic: '6.2',
+  order: 1,
+}
+
+# SQLite Internals: Architecture, WAL Mode, Query Plans & Optimization
+
+## Concept
+**SQLite** is an embedded, serverless SQL engine compiled directly inside your Android process—reading and writing a single local file through 4 KB B-Tree pages without any network socket or daemon server. Think of **Write-Ahead Logging (`WAL`)** like appending notes onto a sticky pad beside a printed ledger: readers keep reading the clean printed ledger undisturbed while one writer appends changes onto the sticky pad, merging them back later during checkpoints.
+
+<Callout type="memory" title="Memory Hook: Embedded Engine + Concurrent WAL + Query Plan">
+- **Serverless & In-Process**: Zero IPC or TCP hops; SQL compiles into **VDBE bytecode** and runs over 4 KB B-Tree pages.
+- **WAL Mode (`-wal` + `-shm`)**: Allows **concurrent readers alongside 1 writer**, unlike legacy Rollback Journal which blocks readers during writes.
+- **`EXPLAIN QUERY PLAN`**: Always verify `SEARCH ... USING INDEX` (or `COVERING INDEX`) instead of `SCAN TABLE` on large tables.
+- **N+1 & `VACUUM` Traps**: Batch nested queries with `JOIN` or `IN (...)`, and avoid blocking `VACUUM` on the UI thread or tight storage.
+</Callout>
+
+## Why
+Most Android storage freezes (`SQLiteDatabaseLockedException`, ANRs, sluggish lists) happen because engineers treat SQLite as a magical black box rather than an embedded file-backed engine. Knowing how page locking, WAL checkpoints, composite indexes, `CursorWindow` limits, and prepared statements work lets you diagnose slow queries and concurrency lockouts in minutes.
+
+## How it works
+
+### 1. SQLite Fundamentals
+- **Manifest typing & type affinity**: SQLite binds types to **values**, not columns (`INTEGER`, `REAL`, `TEXT`, `BLOB`, `NULL`), using column affinity as a conversion hint unless `STRICT` tables (SQLite 3.37+) are used. Note that older Android OS builds ship older SQLite versions unless you bundle `BundledSQLiteDriver` (via `androidx.sqlite`).
+- **`rowid` & `INTEGER PRIMARY KEY`**: Every standard SQLite table has an implicit 64-bit `rowid` B-Tree key. Declaring `id INTEGER PRIMARY KEY` aliases `rowid` directly for maximum lookup speed, whereas `TEXT` primary keys store an extra index mapping text keys to `rowid`.
+
+### 2. SQLite Architecture
+SQLite splits query execution into four lightweight layers inside your app process:
+1. **SQL Compiler (`Tokenizer` → `Parser` → `Code Generator`)**: Parses SQL strings and builds an execution plan compiled into bytecode for the **Virtual Database Engine (`VDBE`)**.
+2. **VDBE**: A register-based virtual machine that steps through bytecode instructions row by row.
+3. **B-Tree & Pager**: Organizes tables (B+Trees storing full row payloads in leaf pages) and indexes (B-Trees storing indexed keys + `rowid` pointers) in fixed-size pages (typically 4 KB on Android). The **Page Cache** keeps hot pages in RAM to avoid repeated flash reads.
+4. **OS Interface (`VFS`)**: Talks to POSIX file locks and flash I/O (`pread`, `pwrite`, `fsync`).
+
+### 3. SQLite Queries & Android `CursorWindow`
+- **Always parameterize (`?`)**: Never concatenate strings into SQL (`"... WHERE title = '$q'"`). Bound `?` parameters block SQL injection and let Android cache compiled `SQLiteStatement` bytecode.
+- **Full-Text Search (`FTS4` / `FTS5`)**: Powers instant offline prefix and token search (`MATCH 'aviator*'`) across thousands of notes or catalog items instead of slow `LIKE '%query%'` scans.
+- **`CursorWindow` ceiling**: Android's `CursorWindow` allocates a fixed shared native buffer (historically 2 MB, 4 MB on newer APIs) per query window. Storing large images or multi-megabyte JSON blobs directly inside columns triggers `SQLiteBlobTooBigException`—store large binaries as files and keep only file paths in SQLite.
+
+### 4. Transactions: WAL Mode vs Rollback Journal
+SQLite ensures crash recovery using one of two journaling architectures:
+
+| Dimension | Rollback Journal (`DELETE` / `TRUNCATE`) | Write-Ahead Logging (`WAL`) |
+|---|---|---|
+| **Where changes write** | Copies original pages into `-journal`, writes new pages directly to `.db` | Appends committed pages sequentially to `-wal`; `.db` stays untouched until checkpoint |
+| **Concurrency** | Exclusive writer **blocks readers** (`PENDING` → `EXCLUSIVE` lock) | **Multiple concurrent readers + 1 writer** (snapshot isolation via `-shm` index) |
+| **Write I/O** | Random writes into `.db` + journal delete/truncate | Sequential appends to `-wal` (much faster on mobile flash) |
+| **Sidecar files** | `.db` + `.db-journal` | `.db` + `.db-wal` + `.db-shm` |
+
+- **Room default**: Room automatically enables `WRITE_AHEAD_LOGGING` on Android API 16+ non-low-RAM devices (`JournalMode.AUTOMATIC`). Raw `SQLiteOpenHelper` requires calling `setWriteAheadLoggingEnabled(true)`.
+- **Checkpointing & Backup Trap**: SQLite auto-checkpoints `-wal` back into `.db` around ~1,000 pages or when the last connection closes. Because committed rows sit inside `-wal` before checkpointing, backing up only the `.db` file without closing the DB or checkpointing (`PRAGMA wal_checkpoint(TRUNCATE)`) causes silent data loss! Also, a long-lived unclosed `Cursor` pins an old read mark and **starves checkpointing**, letting `-wal` grow huge.
+
+### 5. Indexing: `EXPLAIN QUERY PLAN`, Composite & Partial Indexes
+Prefix any slow query with `EXPLAIN QUERY PLAN` during debugging:
+- `SCAN products`: Full table scan (`O(n)`)—danger signal on large tables.
+- `SEARCH products USING INDEX idx_cat (category_id=?)`: Fast B-Tree lookup (`O(log n)`).
+- `SEARCH products USING COVERING INDEX idx_cat_price (...)`: Even faster—all requested columns already live inside the index B-Tree, skipping the main table lookup entirely!
+- `USE TEMP B-TREE FOR ORDER BY`: SQLite had to sort rows in memory/temp storage because no matching index order existed.
+
+**Composite Index Leftmost Prefix Rule**:
+An index `CREATE INDEX idx_cat_price ON products(category_id, price_paise)` accelerates:
+- `WHERE category_id = ?`
+- `WHERE category_id = ? AND price_paise < ?`
+- `WHERE category_id = ? ORDER BY price_paise`
+It does **not** accelerate `WHERE price_paise < ?` alone because `price_paise` is only sorted within each `category_id`.
+
+**Partial Indexes** index only a targeted subset of rows:
+```sql
+-- Indexes only pending rows (~1% of table), keeping index tiny and writes fast
+CREATE INDEX idx_outbox_pending ON outbox(created_at) WHERE status = 'PENDING';
+```
+
+### 6. Database Optimization
+- **Prepared statement caching**: Reusing parameterized SQL strings lets Android's `SQLiteConnection` cache compiled `SQLiteStatement` handles (`LruCache`), skipping repeated SQL parsing.
+- **`VACUUM` vs `auto_vacuum`**: Deleting rows marks pages on a freelist without shrinking the file size. `VACUUM` rebuilds the entire `.db` cleanly, reclaiming space and defragmenting pages—**but** requires ~2x free disk space, blocks writers, and triggers heavy flash wear. Prefer `PRAGMA auto_vacuum = INCREMENTAL` with periodic `PRAGMA incremental_vacuum(pages)` or run `VACUUM` only inside scheduled idle `WorkManager` maintenance when needed.
+- **Eliminating N+1 queries**: Never query child rows in a Kotlin `for` loop (`orders.map { it to dao.getItems(it.id) }`). Fetch children in one `JOIN` or a single batched `WHERE order_id IN (:ids)` query (chunked below SQLite's bind parameter ceiling—`999` on older Android SQLite builds, `32766` on SQLite 3.32+).
+
+## Code example
+```sql
+-- 1. Inspecting query plans to eliminate full scans and temp sorts
+CREATE TABLE orders (
+    id INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+-- Composite covering index avoids both table scan and temp B-Tree sort
+CREATE INDEX idx_orders_user_status_created
+ON orders(user_id, status, created_at DESC);
+
+EXPLAIN QUERY PLAN
+SELECT id, created_at
+FROM orders
+WHERE user_id = 'usr_42' AND status = 'PAID'
+ORDER BY created_at DESC
+LIMIT 20;
+-- Expected output:
+-- SEARCH orders USING COVERING INDEX idx_orders_user_status_created (user_id=? AND status=?)
+
+-- 2. Partial index for background Outbox worker queries
+CREATE TABLE sync_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    payload TEXT NOT NULL,
+    state TEXT NOT NULL,
+    retry_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_sync_pending
+ON sync_outbox(retry_at ASC)
+WHERE state = 'PENDING';
+
+-- 3. Avoiding N+1 queries by fetching order items in one batched query
+SELECT oi.order_id, oi.sku, oi.quantity
+FROM order_items AS oi
+WHERE oi.order_id IN (101, 102, 103, 104);
+```
+
+## Common mistakes & Best practices
+- **Copying `.db` alone for export/backup in WAL mode**: Uncheckpointed writes reside in `-wal`. Always close the database or run `PRAGMA wal_checkpoint(TRUNCATE)` before exporting `.db` (or bundle `.db`, `-wal`, `-shm` atomically).
+- **Keeping cursors open or holding long-running transactions**: Prevents WAL checkpoints from advancing and stalls concurrent writers (`SQLiteDatabaseLockedException`). Always `use {}` cursors and keep write transactions short without network I/O inside them!
+- **Pass-through huge lists to `IN (:ids)`**: Passing 2,000 IDs on Android API 26 (`SQLite 3.19`, limit `999`) crashes with `SQLiteException: too many SQL variables`. Always chunk lists in Kotlin (`.chunked(500)`) or use a temporary table.
+- **Running `SELECT COUNT(*)` without a covering index on 100k rows**: SQLite walks every B-Tree leaf page to count rows unless a compact index exists or an `INTEGER` counter cache is maintained.
+
+## Internals & performance
+- **Connection pooling in WAL mode**: Android's `SQLiteConnectionPool` opens one **primary write connection** and multiple **read connections** (typically up to `wal_pool_size`, e.g., 4) when WAL is enabled, letting UI read queries run concurrently while a background sync transaction writes.
+- **Synchronous setting in WAL**: Android Framework / Room configures `PRAGMA synchronous = NORMAL` under WAL mode (instead of `FULL`), avoiding an extra `fsync` on every commit until checkpointing—boosting write throughput dramatically while remaining crash-safe against process kills.
+
+## Quick revision
+- **Architecture**: In-process SQL compiler → VDBE bytecode → 4 KB B-Tree pages + RAM Page Cache.
+- **WAL Mode**: Writes append to `-wal` using `-shm`, allowing concurrent readers + 1 writer; Room enables it automatically.
+- **Query Plans**: Use `EXPLAIN QUERY PLAN` to ensure `SEARCH USING INDEX` / `COVERING INDEX` and respect the composite leftmost prefix rule.
+- **Optimization**: Cache parameterized statements (`?`), avoid N+1 loops, keep large binaries out of `CursorWindow`, and close cursors promptly so WAL checkpoints don't stall.
+
+<QuickCheck
+  question={'An app enables SQLite WAL mode and leaves an unclosed Cursor open on a background thread while inserting thousands of rows. What happens?'}
+  options={[
+    "SQLite automatically upgrades to multi-writer mode",
+    "The -wal file grows unbounded because checkpointing cannot overwrite pages still pinned by that open reader's snapshot",
+    "SQLite switches silently back to Rollback Journal mode",
+    "CursorWindow automatically flushes the -wal file every 10 seconds"
+  ]}
+  correctIndex={1}
+  explanation="In WAL mode, a checkpoint cannot reset the -wal file past the oldest active reader mark. Keeping a Cursor open indefinitely causes checkpoint starvation and unbounded -wal file growth."
+/>
+
+## References
+- [SQLite Write-Ahead Logging (WAL)](https://www.sqlite.org/wal.html)
+- [SQLite EXPLAIN QUERY PLAN](https://www.sqlite.org/eqp.html)
+- [SQLite VACUUM Documentation](https://www.sqlite.org/lang_vacuum.html)
+- [SQLite Best Practices (Android Developers)](https://developer.android.com/training/data-storage/sqlite)

@@ -1,0 +1,289 @@
+export const meta = {
+  slug: 'mvi-udf',
+  title: 'Android Architecture Patterns: MVC, MVP, MVVM, MVI & UDF',
+  module: '5-3-architecture-patterns',
+  difficulty: 'intermediate',
+  estimatedMinutes: 14,
+  tags: ['mvc', 'mvp', 'mvvm', 'mvi', 'redux', 'udf', 'reducer', 'stateflow', 'Q33'],
+  prerequisites: ['mvvm-viewmodel'],
+  related: ['repository-di', 'error-handling', 'clean-architecture-layers-usecases', 'arch-solid-design-principles'],
+  isImportant: true,
+  interviewQuestions: ['Q33'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 05',
+  guideTopic: '5.3',
+  order: 1,
+}
+
+# Android Architecture Patterns: MVC, MVP, MVVM, MVI & UDF
+
+## Concept
+Presentation architecture patterns decide **who owns screen state, who talks to data, and which direction updates travel**. Android evolved from tightly coupled **MVC**, to contract-heavy **MVP**, to reactive **MVVM**, and finally to **MVI / Redux-style Unidirectional Data Flow (UDF)**—where every user action flows upward as an `Intent` and one immutable `State` snapshot flows downward to render UI predictably.
+
+<Callout type="memory" title="Memory Hook: One Loop Rules Complex UI">
+In **UDF / MVI**: `UI -> Intent -> Reducer / ViewModel -> Immutable State -> UI`. State never mutates from multiple random places; there is one state snapshot and one predictable transition path.
+</Callout>
+
+## Why
+When a screen exposes five independent `MutableStateFlow` properties (`isLoading`, `products`, `filter`, `error`, `page`), partial updates and concurrent coroutines can produce impossible combinations—like showing a spinner and an error banner simultaneously. Understanding MVC, MVP, MVVM, MVI, and Redux helps you choose the right level of structure for each screen without drowning simple UI in boilerplate.
+
+## How it works
+
+### 1. Evolution of Android Presentation Architectures
+- **MVC (Model–View–Controller)**: Historically in Android, `Activity`/`Fragment` acted as both View and Controller while XML was layout. Controllers accumulated navigation, view binding, adapter updates, and business logic, making unit testing without Robolectric/Android dependencies difficult.
+- **MVP (Model–View–Presenter)**: Decoupled business logic into a plain-Kotlin `Presenter` talking to the Activity/Fragment through an explicit `ViewContract` interface (`showLoading()`, `renderItems()`). Testable on JVM, **but** requires manual attach/detach lifecycle wiring and dozens of view-contract callbacks that can drift out of sync with the actual view state.
+- **MVVM (Model–View–ViewModel)**: `ViewModel` survives configuration changes via `ViewModelStore` and exposes observable state (`StateFlow<UiState>`). The View observes state rather than the ViewModel holding a reference to a `View` interface—eliminating manual detach and lifecycle crashes.
+- **MVI (Model–View–Intent) & Redux Architecture**: Builds directly on **Unidirectional Data Flow (UDF)** inspired by Redux (`Store -> Action -> Pure Reducer -> Single Immutable State`):
+  1. **Intent**: A `sealed interface` modeling every user/system action.
+  2. **Reducer**: A pure function `(State, Intent) -> State` with zero side effects.
+  3. **State**: One immutable `@Immutable` `data class` representing the entire screen.
+  4. **Side-Effect Processor**: ViewModel launches async work outside the pure reducer and feeds outcomes back into `.update { ... }`.
+- **Clean Architecture (Cross-Cutting)**: Complements MVC/MVP/MVVM/MVI by adding Domain/Data boundaries and enforcing the **inward dependency rule** (covered deeply in [Clean Architecture & Dependency Rule](/topics/clean-architecture-layers-usecases)).
+
+### 2. Architecture Comparison Matrix
+
+| Architecture | Coupling & Ownership | State Model | Unit Testability | Best Fit & Main Trade-off |
+| --- | --- | --- | --- | --- |
+| **MVC** | Controller often entangled with Activity/XML | Scattered mutable fields | Low (needs Android framework) | Legacy/trivial prototypes; Activity quickly becomes a God class |
+| **MVP** | Presenter holds explicit `View` interface reference | Imperative view calls (`showError()`) | Good (mock View contract) | Legacy XML apps; verbose contracts and manual attach/detach |
+| **MVVM** | View observes `ViewModel`; ViewModel has zero View reference | Observable `StateFlow<UiState>` | High (pure JVM tests) | **Practical Android default**; requires discipline to keep state unified |
+| **MVI / Redux** | Strict UDF loop: `Intent -> Reduce -> State` | Single immutable state snapshot | Highest (pure reducer tests without mocks) | Complex interactive screens (filters, checkout, carts); overkill for static forms |
+
+<ComposeDiagram
+  type="mvvm-vs-mvi"
+  caption="Comparing MVVM vs MVI: MVVM exposes state and action methods directly; MVI funnels actions through explicit Intent objects and a pure reducer."
+/>
+
+## Code example
+```kotlin
+@Immutable
+data class ProductListState(
+    val products: List<Product> = emptyList(),
+    val filter: ProductFilter = ProductFilter(),
+    val sortBy: SortOption = SortOption.RELEVANCE,
+    val status: LoadStatus = LoadStatus.Idle,
+    val error: String? = null,
+    val scrollPosition: Int = 0
+)
+
+sealed interface ProductListIntent {
+    data class LoadProducts(val category: String?) : ProductListIntent
+    data class ApplyFilter(val filter: ProductFilter) : ProductListIntent
+    data class ChangeSort(val sortBy: SortOption) : ProductListIntent
+    data object Retry : ProductListIntent
+    data class ScrollTo(val position: Int) : ProductListIntent
+    data object Refresh : ProductListIntent
+}
+
+// Pure reducer: deterministic and unit-testable without mocks
+fun reduce(state: ProductListState, intent: ProductListIntent): ProductListState = when (intent) {
+    is ProductListIntent.LoadProducts -> state.copy(
+        status = LoadStatus.Loading,
+        error = null
+    )
+    is ProductListIntent.ApplyFilter -> state.copy(
+        filter = intent.filter,
+        status = LoadStatus.Loading,
+        error = null
+    )
+    is ProductListIntent.ChangeSort -> state.copy(sortBy = intent.sortBy)
+    ProductListIntent.Retry -> state.copy(status = LoadStatus.Loading, error = null)
+    is ProductListIntent.ScrollTo -> state.copy(scrollPosition = intent.position)
+    ProductListIntent.Refresh -> state.copy(status = LoadStatus.Loading, error = null)
+}
+
+@HiltViewModel
+class ProductListViewModel @Inject constructor(
+    private val repository: ProductRepository
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(ProductListState())
+    val state: StateFlow<ProductListState> = _state.asStateFlow()
+    private var activeLoadJob: Job? = null
+
+    fun onIntent(intent: ProductListIntent) {
+        _state.update { current -> reduce(current, intent) }
+
+        when (intent) {
+            is ProductListIntent.LoadProducts,
+            is ProductListIntent.ApplyFilter,
+            is ProductListIntent.ChangeSort,
+            ProductListIntent.Refresh,
+            ProductListIntent.Retry -> loadProducts(intent)
+            is ProductListIntent.ScrollTo -> Unit
+        }
+    }
+
+    private fun loadProducts(intent: ProductListIntent) {
+        activeLoadJob?.cancel() // Prevent stale response race on rapid filter changes
+        activeLoadJob = viewModelScope.launch {
+            val currentFilter = when (intent) {
+                is ProductListIntent.LoadProducts -> intent.category
+                is ProductListIntent.ApplyFilter -> intent.filter.category
+                else -> _state.value.filter.category
+            }
+
+            repository.getProducts(currentFilter, _state.value.sortBy)
+                .onSuccess { products ->
+                    _state.update {
+                        it.copy(products = products, status = LoadStatus.Success, error = null)
+                    }
+                }
+                .onFailure { e ->
+                    _state.update {
+                        it.copy(status = LoadStatus.Error, error = e.message ?: "Load failed")
+                    }
+                }
+        }
+    }
+}
+
+@Composable
+fun ProductListScreen(viewModel: ProductListViewModel = hiltViewModel()) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+
+    Column {
+        FilterChips(
+            currentFilter = state.filter,
+            onFilterChange = { viewModel.onIntent(ProductListIntent.ApplyFilter(it)) }
+        )
+        SortDropdown(
+            currentSort = state.sortBy,
+            onSortChange = { viewModel.onIntent(ProductListIntent.ChangeSort(it)) }
+        )
+
+        when (state.status) {
+            LoadStatus.Idle, LoadStatus.Loading -> LoadingList()
+            LoadStatus.Error -> ErrorBanner(state.error.orEmpty()) {
+                viewModel.onIntent(ProductListIntent.Retry)
+            }
+            LoadStatus.Success -> ProductList(
+                products = state.products,
+                onProductClick = { /* navigate */ },
+                onScroll = { pos -> viewModel.onIntent(ProductListIntent.ScrollTo(pos)) }
+            )
+        }
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mutating collections inside `State`**: Calling `_state.value.products.add(p)` on a `MutableList` breaks `StateFlow` structural equality (`==`), so Compose misses the update. Always replace with an immutable `List` copy.
+- **Putting side effects inside `reduce()`**: `MutableStateFlow.update { }` retries its lambda if another coroutine updates concurrently; non-pure side effects (network calls, analytics) inside `reduce` can run twice!
+- **Splitting coupled state across multiple `StateFlow`s**: Prevents atomic transitions (`isLoading` + `error` race) and produces brief UI flicker frames.
+- **Putting lambdas inside `Intent` objects**: Keep intents pure data (`data class` / `data object`) so state logs, replay tests, and equality stay clean.
+
+## Internals & performance
+- **`StateFlow` conflation & `@Immutable` Compose skipping**: `StateFlow` skips duplicate emissions via `equals()`, and Compose skips unchanged subtrees when state models use `@Immutable` or immutable primitives/lists.
+- **Race protection on rapid intents**: Cancelling `activeLoadJob` or routing search/filter intents through `flatMapLatest` ensures an older slow response never overwrites a newer user selection.
+
+## Interview Q&A
+
+### Q33. MVVM vs MVP vs MVC vs MVI — what would you choose?
+Each pattern addresses presentation separation at a different era and complexity tier:
+- **MVC** leaves the Activity/Controller tightly coupled to UI updates and is hard to test without Android instrumentation.
+- **MVP** makes logic JVM-testable via a `Presenter` and explicit `ViewContract` interface, **but** forces manual attach/detach lifecycle plumbing and imperative `view.showX()` calls that easily drift out of sync on configuration changes.
+- **MVVM** decouples the `ViewModel` completely from View references by exposing observable `StateFlow<UiState>`, surviving configuration changes natively via `ViewModelStore`.
+- **MVI** adds strict **Unidirectional Data Flow (UDF)** with explicit `Intent` sealed hierarchies, a pure `(State, Intent) -> State` reducer, and one immutable screen `State`.
+
+**What I choose in production:** My default for modern Android (especially Compose) is **MVVM with Unidirectional Data Flow (UDF)**—one immutable `StateFlow<UiState>` plus clear ViewModel action methods. On simple screens, full MVI intent/reducer classes add unnecessary boilerplate; on **complex, state-heavy flows** (multi-filter search, checkout, interactive editors) where concurrent events and deterministic transition testing matter, I adopt **MVI-style intents and a pure reducer**.
+
+#### Simple Example
+```kotlin
+// Comparing MVP (imperative view call) vs MVVM/MVI (reactive state snapshot)
+// MVP style:
+interface CounterView { fun showCount(value: Int) }
+class CounterPresenter(private var view: CounterView?) {
+    private var count = 0
+    fun increment() { view?.showCount(++count) }
+}
+
+// MVVM/UDF style (no View reference, reactive StateFlow):
+class CounterViewModel {
+    val count = kotlinx.coroutines.flow.MutableStateFlow(0)
+    fun increment() { count.value += 1 }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Pragmatic MVVM + UDF for a standard Login screen (clean without MVI boilerplate)
+data class LoginUiState(
+    val email: String = "",
+    val isSubmitting: Boolean = false,
+    val error: String? = null
+)
+
+class LoginViewModel(private val authRepo: AuthRepository) : androidx.lifecycle.ViewModel() {
+    private val _uiState = kotlinx.coroutines.flow.MutableStateFlow(LoginUiState())
+    val uiState = _uiState.asStateFlow()
+
+    fun onEmailChanged(email: String) {
+        _uiState.update { it.copy(email = email, error = null) }
+    }
+
+    fun submit() { /* validate & launch coroutine updating _uiState */ }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// MVI Pure Reducer + Effect emission for a complex multi-filter Cart/Checkout screen
+data class CheckoutMviState(
+    val couponCode: String = "",
+    val isApplyingCoupon: Boolean = false,
+    val discountPaise: Long = 0L,
+    val payablePaise: Long = 0L,
+    val bannerError: String? = null,
+    val pendingNavigationOrderId: String? = null
+)
+
+sealed interface CheckoutIntent {
+    data class CouponTyped(val text: String) : CheckoutIntent
+    data object ApplyCouponClicked : CheckoutIntent
+    data class CouponSucceeded(val discountPaise: Long, val newPayable: Long) : CheckoutIntent
+    data class CouponFailed(val reason: String) : CheckoutIntent
+    data class OrderConfirmed(val orderId: String) : CheckoutIntent
+    data object NavigationHandled : CheckoutIntent
+}
+
+// Pure reducer: 100% deterministic under StateFlow.update retries and trivial to test in JUnit
+fun reduceCheckout(state: CheckoutMviState, intent: CheckoutIntent): CheckoutMviState = when (intent) {
+    is CheckoutIntent.CouponTyped -> state.copy(couponCode = intent.text, bannerError = null)
+    CheckoutIntent.ApplyCouponClicked -> state.copy(isApplyingCoupon = true, bannerError = null)
+    is CheckoutIntent.CouponSucceeded -> state.copy(
+        isApplyingCoupon = false,
+        discountPaise = intent.discountPaise,
+        payablePaise = intent.newPayable
+    )
+    is CheckoutIntent.CouponFailed -> state.copy(isApplyingCoupon = false, bannerError = intent.reason)
+    is CheckoutIntent.OrderConfirmed -> state.copy(pendingNavigationOrderId = intent.orderId)
+    CheckoutIntent.NavigationHandled -> state.copy(pendingNavigationOrderId = null)
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Q33">
+"MVC couples controller logic to Android views; MVP fixes testability through a Presenter and View interface but adds verbose contracts and manual lifecycle attach/detach. MVVM is my practical default because `ViewModel` survives config changes and exposes observable `StateFlow` with zero View reference. For complex, state-heavy screens like checkout or multi-filter catalogs, I upgrade to MVI with explicit `Intent`s and a pure reducer over a single immutable `State` so every transition is atomic and trivially unit-testable."
+</Callout>
+
+## Quick revision
+- **MVC**: Controller coupled to Android lifecycle; **MVP**: Presenter + View interface; **MVVM**: ViewModel exposes reactive state with no View ref; **MVI/Redux**: strict `Intent -> Pure Reducer -> Immutable State` UDF loop.
+- Choose **MVVM + UDF** as your pragmatic default; step up to **MVI** when concurrent actions and complex screen transitions justify pure reducers.
+- Keep MVI reducers pure (no I/O, no `System.currentTimeMillis()`) because `StateFlow.update { }` retries on contention.
+
+<QuickCheck
+  question={'Why should an MVI reducer function be pure (no network calls, no random IDs, no side effects)?'}
+  options={[
+    "So state transitions are deterministic, thread-safe inside StateFlow.update { }, and trivially unit-testable",
+    "Because Kotlin forbids suspend functions inside ViewModel",
+    "Because Compose runs reducers during the Draw phase",
+    "So SharedFlow automatically converts to Room"
+  ]}
+  correctIndex={0}
+  explanation="StateFlow.update { ... } may retry its transform lambda under concurrent updates, so the reducer must be pure, side-effect-free, and deterministic."
+/>
+
+## References
+- [UI layer & UDF (Android Developers)](https://developer.android.com/topic/architecture/ui-layer)
+- [State holders and UI state](https://developer.android.com/topic/architecture/ui-layer/stateholders)
+- [StateFlow and SharedFlow](https://developer.android.com/kotlin/flow/stateflow-and-sharedflow)

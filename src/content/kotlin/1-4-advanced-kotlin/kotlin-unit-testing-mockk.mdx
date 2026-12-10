@@ -1,0 +1,128 @@
+export const meta = {
+  slug: 'kotlin-unit-testing-mockk',
+  title: 'Unit Testing Idiomatic Kotlin: MockK, Turbine & runTest',
+  module: '1-4-advanced-kotlin',
+  difficulty: 'intermediate',
+  estimatedMinutes: 9,
+  tags: ['testing', 'mockk', 'turbine', 'runtest', 'coroutines-test', 'testdispatcher'],
+  prerequisites: ['coroutines-exceptions-channels-flow'],
+  related: ['kotlin-multiplatform-fundamentals', 'kotlin-memory-hooks-cheatsheet'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.4',
+  order: 14,
+}
+
+# Unit Testing Idiomatic Kotlin: MockK, Turbine & `runTest`
+
+## Concept
+Testing Kotlin code cleanly requires tooling built for `final`-by-default classes, `suspend` functions, `object` singletons, and `StateFlow` streams. **`kotlinx-coroutines-test` (`runTest`)** advances virtual time so `delay()` finishes instantly, **MockK** stubs `final` classes and `suspend` calls (`coEvery`/`coVerify`), and **Turbine** asserts infinite `Flow` emissions deterministically.
+
+<Callout type="memory" title="Memory Hook: MockK + Turbine + StandardTestDispatcher">
+- **MockK**: Built for Kotlin (`every` for regular calls, `coEvery` for `suspend`, `mockkObject` for singletons).
+- **`runTest`**: Uses a virtual clock so `delay(5_000)` completes in **0ms**.
+- **Turbine (`.test { }`)**: Awaits exact `StateFlow` transitions cleanly (`awaitItem()`, `cancelAndIgnoreRemainingEvents()`).
+</Callout>
+
+## Why
+Hardcoding `Dispatchers.IO` or relying on `Thread.sleep()` produces slow, flaky tests. Meanwhile, classic Mockito struggles with Kotlin's `final` classes, `suspend` continuations, and non-null parameters. Kotlin-first test tools make JVM unit tests fast (milliseconds) and deterministic.
+
+## How it works
+
+### 1. Injecting Dispatchers + `MainDispatcherRule`
+JVM unit tests have no Android `Looper.getMainLooper()`. Swap `Dispatchers.Main` via `Dispatchers.setMain(testDispatcher)` in a JUnit `TestWatcher` rule and reset it via `Dispatchers.resetMain()` afterward.
+
+### 2. `StandardTestDispatcher` vs `UnconfinedTestDispatcher`
+- **`StandardTestDispatcher`**: Queues launched coroutines until you advance time (`advanceUntilIdle()`, `runCurrent()`, `advanceTimeBy()`)—essential when asserting intermediate states like `UiState.Loading` before `UiState.Success` or verifying `debounce` windows.
+- **`UnconfinedTestDispatcher`**: Executes eagerly up to the first suspension point—concise for simple tests, though it can conflate rapid `Loading` → `Success` updates.
+
+### 3. MockK vs Fakes
+Use `every`/`verify` for regular functions and `coEvery`/`coVerify` for `suspend` functions (`mockkObject` + `unmockkAll()` for `object` singletons). Even better, prefer lightweight **Fake repositories** (`FakeProductRepo`) for domain layers—they compile faster and avoid brittle mock verification.
+
+### 4. Testing Infinite Flows with Turbine
+`StateFlow` and `SharedFlow` never complete, so `.toList()` hangs forever. `flow.test { ... }` subscribes inside `runTest`, lets you assert emissions sequentially with `awaitItem()`, and enforces cancellation hygiene.
+
+## Code example
+```kotlin
+import app.cash.turbine.test
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.*
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
+
+class MainDispatcherRule(
+    val testDispatcher: TestDispatcher = StandardTestDispatcher()
+) : TestWatcher() {
+    override fun starting(description: Description) { Dispatchers.setMain(testDispatcher) }
+    override fun finished(description: Description) { Dispatchers.resetMain() }
+}
+
+class CatalogViewModelTest {
+    @get:Rule
+    val mainDispatcherRule = MainDispatcherRule()
+
+    private val api: ProductApi = mockk()
+
+    @Test
+    fun `loadProducts emits Loading then Success`() = runTest {
+        coEvery { api.fetchFrames() } returns listOf("Aviator", "Wayfarer")
+        val vm = CatalogViewModel(api, mainDispatcherRule.testDispatcher)
+
+        vm.uiState.test {
+            assertEquals(UiState.Loading, awaitItem())
+            vm.loadFrames()
+            assertEquals(UiState.Success(listOf("Aviator", "Wayfarer")), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        coVerify(exactly = 1) { api.fetchFrames() }
+    }
+}
+```
+
+## Real-world debounce testing
+When testing a `SearchViewModel` with `debounce(300)`, `runTest` lets you call `vm.onQueryChange("Ray")`, run `advanceTimeBy(299); runCurrent()` to confirm 0 API calls fired early, then `advanceTimeBy(1); runCurrent()` to verify the call fired at exact millisecond `300`—in under 2 milliseconds of real execution time.
+
+<Callout type="takeaway" title="Key Summary: StandardTestDispatcher vs UnconfinedTestDispatcher">
+`runTest` replaces real delays with virtual scheduler time. Inside `runTest`, `StandardTestDispatcher` queues coroutines so you control execution deterministically via `advanceUntilIdle()` or `advanceTimeBy()`—allowing assertions on intermediate `Loading` states and debounce timing. `UnconfinedTestDispatcher` runs eagerly up to the first suspension point, which is concise when intermediate emissions aren't asserted.
+</Callout>
+
+## Common mistakes & Best practices
+- **Forgetting `Dispatchers.setMain(...)` in ViewModel tests**: Throws `Module with the Main dispatcher had failed to initialize`.
+- **Creating separate `TestDispatcher` instances with different `TestCoroutineScheduler`s**: Pass the shared `testScheduler` (or reuse `MainDispatcherRule.testDispatcher`) into injected repository dispatchers so `advanceTimeBy()` controls everything on one virtual clock.
+- **Forgetting `unmockkAll()` after `mockkObject()`**: Leaks stubbed singleton behavior into later tests in the suite.
+
+## Internals & performance
+- MockK relies on runtime bytecode instrumentation (`ByteBuddy`), which slows cold test startup compared to pure Kotlin **Fakes**. Senior teams reserve MockK for edge framework verification and use fast in-memory Fakes for core business logic.
+
+## Quick revision
+- `MainDispatcherRule` swaps `Dispatchers.Main` safely in JVM tests.
+- `runTest` executes `delay()` instantaneously via virtual time.
+- `StandardTestDispatcher` = queued/deterministic (`Loading` assertions); `UnconfinedTestDispatcher` = eager.
+- MockK: `coEvery`/`coVerify` for `suspend`, `unmockkAll()` after `mockkObject`.
+- Turbine: `flow.test { awaitItem() }` for non-completing `StateFlow` / `SharedFlow`.
+
+<QuickCheck
+  question={'Why does `assertEquals(listOf(Loading, Success), viewModel.uiState.take(2).toList())` often miss `Loading` when using `UnconfinedTestDispatcher`?'}
+  options={[
+    "StateFlow cannot emit sealed classes",
+    "UnconfinedTestDispatcher executes eagerly up to the first suspension point, conflating Loading into Success before collection reads it",
+    "take(2) is unsupported on StateFlow",
+    "runTest automatically skips the first item of StateFlow"
+  ]}
+  correctIndex={1}
+  explanation="Because `UnconfinedTestDispatcher` runs synchronously until the first suspension, if a fake or mock returns immediately without suspending, `_uiState` jumps from `Loading` to `Success` synchronously and `StateFlow` conflates away `Loading`."
+/>
+
+## References
+- [Testing Kotlin coroutines on Android](https://developer.android.com/kotlin/coroutines/test)
+- [Turbine by Cash App](https://github.com/cashapp/turbine)
+- [MockK documentation](https://mockk.io/)

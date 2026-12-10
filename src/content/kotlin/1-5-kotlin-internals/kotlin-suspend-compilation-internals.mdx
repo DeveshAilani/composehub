@@ -1,0 +1,123 @@
+export const meta = {
+  slug: 'kotlin-suspend-compilation-internals',
+  title: 'Kotlin Compiler Internals, @Metadata & suspend CPS Compilation',
+  module: '1-5-kotlin-internals',
+  difficulty: 'advanced',
+  estimatedMinutes: 12,
+  tags: ['compiler', 'k2', 'fir', 'metadata', 'suspend', 'cps', 'continuation', 'state-machine'],
+  prerequisites: ['jvm-bytecode-decompilation', 'coroutines-structured-concurrency'],
+  related: ['jvm-art-memory-allocation', 'reflection-annotations-ksp'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.5',
+  order: 5,
+}
+
+# Kotlin Compiler Internals, `@Metadata` & `suspend` CPS Compilation
+
+## Concept
+How does Kotlin compile **`suspend fun fetch()`** into ordinary JVM bytecode that pauses and resumes without blocking OS threads? And how does Module B know Module A's `.class` file was a `data class` with a nullable `String?` field? The answers lie in **Continuation-Passing Style (CPS) state machines**, the **`@Metadata` Protobuf annotation**, and **K2 FIR → IR compilation**.
+
+<Callout type="memory" title="Memory Hook: CPS = Hidden Continuation + Switch Label + Spill Fields">
+Every `suspend fun foo(x: Int): String` compiles into:
+1. **Signature rewrite**: `Object foo(int x, Continuation<? super String> $completion)`.
+2. **State machine (`ContinuationImpl`)**: Stores `int label`, spilled locals (`L$0`, `I$0`), and a `switch (label)` jump table inside `invokeSuspend`.
+3. **Suspension signal**: Returns `COROUTINE_SUSPENDED` to unwind the stack immediately without blocking any thread.
+</Callout>
+
+## Why
+Knowing how `suspend` functions transform into state machines explains why `suspend` cannot be called directly from ordinary functions, how local variables survive across thread hops (`Main` → `IO` → `Main`), when a `suspend` call allocates **zero** `ContinuationImpl` objects (tail-call optimization), and why `@Metadata` must be preserved for cross-module compilation and KSP.
+
+## How it works
+
+### 1. Compiler Pipeline (K2 FIR → Unified IR)
+- **K2 FIR**: Parses syntax and resolves symbols, overloads, smart casts, and inline checks in parallel using a typed **FIR tree**.
+- **Unified IR**: Applies language lowerings (default args, `data class` generation, `suspend` CPS rewriting, Compose compiler plugin transformations) before emitting `.class` / native / JS / Wasm artifacts.
+
+### 2. `@Metadata` Annotation on Compiled `.class` Files
+JVM bytecode erases Kotlin-only details (`String?` vs `String`, `internal`, `data`/`sealed`, default arguments, `suspend`). `kotlinc` encodes a compact **Protobuf blob** inside `@kotlin.Metadata(...)` on each generated class so downstream Gradle modules, KSP, and `kotlin-reflect` recover exact Kotlin types.
+
+### 3. Exact `suspend` CPS Lowering & State Machine
+- **Step A**: `kotlinc` appends a trailing `Continuation<? super T>` parameter and changes the return type to `java.lang.Object` so it can return **either** the completed `T` value OR `IntrinsicsKt.getCOROUTINE_SUSPENDED()`.
+- **Step B**: For multi-step functions, it emits a `ContinuationImpl` subclass holding `int label` and spill fields (`L$0`, `L$1`, `I$0`) for locals needed across suspension points.
+- **Step C**: At `label = 0`, code runs until the first `suspend` call, sets `label = 1`, saves live locals (`$cont.L$0 = sku`), and passes `$cont` downward. If the child returns `COROUTINE_SUSPENDED`, the function returns `COROUTINE_SUSPENDED`, freeing the thread immediately. When resumed later, `invokeSuspend` enters `switch (label)`, jumps to `case 1`, restores `L$0`, checks `ResultKt.throwOnFailure`, and continues!
+
+### 4. Tail-Call Optimization (Zero-Allocation `suspend`)
+If a `suspend` call is the very last operation (`suspend fun getUser(id: String) = api.fetchUser(id)`), the compiler skips generating a `ContinuationImpl` state machine altogether and passes the caller's `$completion` straight through.
+
+<KotlinDiagram
+  type="kotlin-compiler-pipeline"
+  caption="Step through K2 FIR, Unified IR, suspend CPS State Machine, and Tail-Call Fast Path."
+/>
+
+## Code example
+```kotlin
+interface FrameApi { suspend fun fetchFrame(sku: String): Int }
+interface DiscountRepo { suspend fun fetchDiscount(price: Int): Int }
+
+// 1. Kotlin source with two suspension points and spilled locals
+suspend fun loadDiscountedFrame(api: FrameApi, repo: DiscountRepo, sku: String): String {
+    val basePrice = api.fetchFrame(sku)            // Suspension point 0
+    val discount = repo.fetchDiscount(basePrice)   // Suspension point 1
+    return "$sku: ${basePrice - discount}"
+}
+
+/* 2. Conceptual Decompiled Java State Machine:
+public final Object loadDiscountedFrame(
+    FrameApi api, DiscountRepo repo, String sku, Continuation<? super String> $completion
+) {
+    // LoadSM extends ContinuationImpl { Object L$0; int I$0; Object result; int label; }
+    // switch ($cont.label) {
+    //   case 0: save api, repo, sku -> label = 1 -> call api.fetchFrame(...)
+    //           if ($result == COROUTINE_SUSPENDED) return COROUTINE_SUSPENDED;
+    //   case 1: restore locals -> save basePrice -> label = 2 -> call repo.fetchDiscount(...)
+    //           if ($result == COROUTINE_SUSPENDED) return COROUTINE_SUSPENDED;
+    //   case 2: restore sku & basePrice -> return formatted String
+    // }
+}
+*/
+
+// 3. Tail-Call Optimization: skips ContinuationImpl allocation completely!
+suspend fun fetchFrameDirect(api: FrameApi, sku: String): Int = api.fetchFrame(sku)
+```
+
+## Real-world cache fast-path efficiency
+When an offline-first repository hits an in-memory cache (`suspend fun getCached(sku: String): Frame?`) 95% of the time, CPS returns the cached `Frame` synchronously without returning `COROUTINE_SUSPENDED`, avoiding dispatcher hops and thread pauses completely while keeping async fallback clean.
+
+<Callout type="takeaway" title="Key Summary: How suspend Works Under the Hood">
+Kotlin compiles every `suspend` function via **Continuation-Passing Style (CPS)** by adding a hidden `Continuation<T>` parameter and widening the return type to `Object`. Multi-step functions compile into a `ContinuationImpl` state machine with `int label` and spill fields (`L$0`, `I$0`), returning `COROUTINE_SUSPENDED` to free the thread on suspension—while tail-positioned `suspend` calls skip state-machine allocation entirely.
+</Callout>
+
+## Common mistakes & Best practices
+- **Assuming `suspend` automatically moves execution off the Main thread**: `suspend` only builds a resumable state machine; blocking I/O still blocks the caller's thread without `withContext(Dispatchers.IO)`.
+- **Stripping `@Metadata` in overly aggressive R8 rules on reflected classes**: Preserving `@Metadata` ensures reflection and mixed-module tooling inspect Kotlin signatures accurately.
+- **Retaining large objects across suspensions**: Keep only necessary values alive across `suspend` calls (the compiler nulls cleared spill slots as `label` advances, yet large local buffers live until consumed).
+
+## Internals & performance
+- An OS thread reserves ~1 MB of native stack, whereas a suspended coroutine allocates only a tiny `ContinuationImpl` object (~tens of bytes) holding locals live across that pause.
+- `BaseContinuationImpl` uses a resumption loop (`trampoline`) on `resumeWith`, preventing JVM `StackOverflowError` across long async chains.
+
+## Quick revision
+- K2 Pipeline: Source → **FIR** → **Unified IR** → `.class` + `@Metadata`.
+- CPS rewrite: `suspend fun f(): T` → `Object f(Continuation<T>)`.
+- State machine (`ContinuationImpl`): `int label` + `L$0`/`I$0` spill fields + `COROUTINE_SUSPENDED` unwind.
+- Tail-call optimization: final-line `suspend` call allocates zero state machines.
+
+<QuickCheck
+  question={'When a `suspend` function calls another `suspend` function as its VERY LAST operation (`suspend fun load() = api.fetch()`), what does the Kotlin compiler optimize away?'}
+  options={[
+    "It removes the Continuation parameter completely from JVM bytecode",
+    "It skips generating a ContinuationImpl state-machine wrapper class and forwards the caller's Continuation directly (tail-call optimization)",
+    "It converts the call into a blocking Thread.sleep on Dispatchers.IO",
+    "It forces execution onto Dispatchers.Unconfined"
+  ]}
+  correctIndex={1}
+  explanation="When no code runs after a tail-positioned `suspend` call, the compiler omits the extra `ContinuationImpl` wrapper and passes the caller's `$completion` directly."
+/>
+
+## References
+- [Coroutines KEEP Design Spec (CPS State Machine)](https://github.com/Kotlin/KEEP/blob/master/proposals/coroutines.md)
+- [Kotlin Compiler & K2 Architecture](https://kotlinlang.org/docs/whatsnew20.html)
+- [Kotlin Metadata JVM Library](https://kotlinlang.org/api/kotlinx-metadata-jvm/)

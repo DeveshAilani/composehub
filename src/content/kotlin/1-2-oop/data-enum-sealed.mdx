@@ -1,0 +1,207 @@
+export const meta = {
+  slug: 'data-enum-sealed',
+  title: 'Data, Enum, Value, Sealed Classes & Sealed Interfaces',
+  module: '1-2-oop',
+  difficulty: 'intermediate',
+  estimatedMinutes: 12,
+  tags: ['data-class', 'sealed-class', 'sealed-interface', 'enum', 'value-class', 'jvm-inline', 'Q4'],
+  prerequisites: ['classes-constructors-properties'],
+  related: ['kotlin-control-flow', 'jvm-bytecode-decompilation', 'data-class-equals-hashcode-internals'],
+  isImportant: true,
+  interviewQuestions: ['Q4'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.2',
+  order: 3,
+}
+
+# `data`, `enum`, `@JvmInline value`, `sealed class` & `sealed interface`
+
+## Concept
+Kotlin replaces verbose Java POJOs, fragile `int` constants, and unbounded hierarchies with four specialized modeling tools: **`data class`** (value models), **`enum class`** (fixed singleton constants), **`sealed class` / `sealed interface`** (closed state hierarchies), and **`@JvmInline value class`** (stable since Kotlin 1.5 for zero-allocation type-safe wrappers).
+
+<Callout type="memory" title="Memory Hook: Pick the Right Model in 3 Seconds">
+- **Uniform value objects**: `data class` (`Product(id, price)`).
+- **Fixed singleton constants**: `enum class` (`FilterType.BLUE_LIGHT, FilterType.AVIATOR`).
+- **Closed set of states with DIFFERENT payloads**: `sealed interface` (`Loading`, `Success(items)`, `Error(msg)`).
+- **Zero-cost wrapper around ONE primitive/String**: `@JvmInline value class UserId(val raw: Long)`.
+</Callout>
+
+## Why
+Using raw `Long` for both `userId` and `productId` causes silent argument-swap bugs (`addToCart(productId, userId)`). Using unbounded interfaces for UI state forces catch-all `else ->` branches that hide missing states. Using plain classes for DTOs requires dozens of lines of `equals`/`hashCode`/`toString`. Kotlin solves each cleanly at compile time.
+
+## How it works
+
+### 1. `data class`
+- Synthesizes `equals()`, `hashCode()`, `toString()`, `copy()`, and `componentN()` destructuring **strictly from primary constructor `val`/`var` properties**.
+- Properties declared inside the `{ }` body are excluded from all five generated methods, and `copy()` performs a shallow copy (nested mutable collections are shared).
+
+### 2. `enum class`
+- Defines a fixed finite set of singleton constants, all sharing the same shape and fields.
+- Since Kotlin 1.9+, always prefer **`Enum.entries`** (returns a pre-allocated immutable `EnumEntries` list) over `Enum.values()` (allocates a fresh array copy on every call).
+
+### 3. `sealed class` & `sealed interface` (+ Kotlin 2.3 Data-Flow Exhaustiveness)
+- Direct subclasses/implementations must live in the **same package and same Gradle module**, enabling the compiler to verify exhaustive `when` handling without `else`.
+- **`sealed interface`** beats `sealed class` when subtypes need no shared constructor state or when a subtype belongs to multiple sealed hierarchies (`data object Unauthorized : AuthError, CheckoutError`). Use `data object` (Kotlin 1.9+) for stateless singletons so `toString()` prints cleanly.
+- **Kotlin 2.3 Data-Flow-Based Exhaustiveness**: The compiler tracks earlier `if`/`return` or type checks on a sealed variable so subsequent `when` blocks remain exhaustive without redundant branches.
+
+### 4. `@JvmInline value class` (Stable Since Kotlin 1.5)
+- Wraps a single `val` property for compile-time domain separation while unboxing down to the underlying primitive/`String` in bytecode—**except** when boxed (used as nullable `UserId?`, inside generics `List<UserId>`, or behind an interface).
+
+<KotlinDiagram
+  type="value-class-boxing"
+  caption="Toggle between unboxed primitive bytecode and the 3 situations where a value class boxes."
+/>
+
+## Code example
+```kotlin
+// 1. @JvmInline value class (stable since Kotlin 1.5) prevents argument mix-ups
+@JvmInline
+value class UserId(val value: Long)
+
+@JvmInline
+value class ProductId(val value: Long)
+
+enum class LensFilter { ALL, BLUE_LIGHT, SUNGLASSES }
+
+// 2. sealed interface + data object + data class (MVI/MVVM standard)
+sealed interface CatalogState {
+    data object Loading : CatalogState
+    data class Content(val products: List<Product>, val selectedFilter: LensFilter) : CatalogState
+    data class Error(val reason: String) : CatalogState
+}
+
+// 3. data class trap: body property excluded from equals/hashCode/copy
+data class Product(val id: ProductId, val name: String) {
+    var cachedImpressionCount: Int = 0 // Ignored by equals(), hashCode(), copy()!
+}
+
+fun demo() {
+    val p1 = Product(ProductId(101), "Aviator").apply { cachedImpressionCount = 5 }
+    val p2 = Product(ProductId(101), "Aviator").apply { cachedImpressionCount = 99 }
+    println(p1 == p2) // true!
+
+    // Prefer .entries over .values() (zero array allocation)
+    println(LensFilter.entries)
+}
+```
+
+## Common mistakes & Best practices
+- **Adding a catch-all `else` branch in a sealed `when`**: Disables compiler protection when new subtypes are added later.
+- **Using plain `object` instead of `data object` inside `sealed`**: Plain `object Loading` prints `CatalogState$Loading@4f8e1a2`; `data object Loading` prints `Loading` and generates consistent `equals`/`hashCode`.
+- **Storing arrays (`IntArray`, `ByteArray`) without overriding equality**: Arrays in `data class` use reference equality unless overridden with `contentEquals()` (see `1.5` Data Class Internals).
+- **Mutating `var` keys in `HashMap`/`HashSet`**: Breaks hash bucket lookup permanently.
+
+## Internals & performance
+- `Enum.entries` eliminates the `VALUES.clone()` array allocation caused by `Enum.values()` inside tight Compose or RecyclerView loops.
+- Because `sealed` constructors are `private` (for `sealed class`) and subtypes are constrained at compile time, R8/ProGuard can reason cleanly across the closed hierarchy—and Kotlin emits compact metadata so even Java 17+ consumers respect sealed restrictions when compiled appropriately.
+
+## Interview Q&A
+
+### Q4. What is the difference between `sealed class`, `enum class`, and a regular interface?
+An `enum class` models a fixed set of **singleton constants** where every constant exists once in memory and shares the same schema (e.g., `OrderStatus.PENDING`, `OrderStatus.SHIPPED`). A `sealed class` or `sealed interface` models a **closed hierarchy** whose subtypes are fixed at compile time (same module and package), yet each subtype can carry different fields, hold multiple instances, or be an `object` (`Loading`, `Success(items)`, `Error(code)`). A **regular `interface`** defines an open contract that unrelated classes across any module can implement freely.
+
+Choosing between them comes down to **extensibility vs exhaustiveness** and **shared state**:
+- Use **`enum class`** when every variant is a single constant value with identical properties (always iterate via `Enum.entries`, not `.values()`).
+- Use **`sealed interface` / `sealed class`** for closed domain results, navigation routes, and MVI `UiState` so `when` expressions are **compiler-exhaustive**—catching unhandled states at build time (enhanced further in **Kotlin 2.3** with data-flow-based exhaustiveness checks after early `if` guards). Prefer **`sealed interface`** unless subclasses need shared constructor parameters or `protected` state, because `sealed interface` lets a subtype implement multiple sealed hierarchies at once.
+- Use a **regular `interface`** for dependency inversion (`ProductRepository`, `AnalyticsTracker`) where external modules, implementations, and test fakes must implement the contract without modifying the defining module.
+
+#### Simple Example
+```kotlin
+enum class Priority { LOW, MEDIUM, HIGH }
+
+sealed interface DownloadState {
+    data object Idle : DownloadState
+    data class Progress(val percent: Int) : DownloadState
+    data class Failed(val error: Throwable) : DownloadState
+}
+
+interface Logger { // Regular interface: anyone in any module can implement it
+    fun log(message: String)
+}
+
+fun render(state: DownloadState): String = when (state) {
+    DownloadState.Idle -> "Ready"
+    is DownloadState.Progress -> "${state.percent}%"
+    is DownloadState.Failed -> state.error.message ?: "Failed"
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// ViewModel UI state & repository contract combining all three cleanly
+interface AuthRepository { // Regular interface for DI & FakeAuthRepository in tests
+    suspend fun signIn(otp: String): AuthOutcome
+}
+
+enum class AuthMethod { OTP, BIOMETRIC, PASSWORD }
+
+sealed interface AuthOutcome {
+    data class Authenticated(val userId: String, val method: AuthMethod) : AuthOutcome
+    data class RateLimited(val retryAfterSec: Int) : AuthOutcome
+    data object InvalidOtp : AuthOutcome
+}
+
+fun AuthOutcome.toBannerText(): String = when (this) {
+    is AuthOutcome.Authenticated -> "Signed in with $method"
+    is AuthOutcome.RateLimited -> "Try again in ${retryAfterSec}s"
+    AuthOutcome.InvalidOtp -> "Incorrect OTP"
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Multi-hierarchy error modeling + Kotlin 2.3 data-flow exhaustiveness check
+sealed interface CheckoutError
+sealed interface NetworkError
+
+// Possible ONLY with sealed interface (impossible with sealed class single inheritance!)
+data object SessionExpired : CheckoutError, NetworkError
+data class InsufficientBalance(val missingPaise: Long) : CheckoutError
+data class HttpFailure(val code: Int) : NetworkError
+
+fun handleCheckoutError(error: CheckoutError): String {
+    // Kotlin 2.3 data-flow-based exhaustiveness: after handling SessionExpired early,
+    // `when (error)` knows SessionExpired cannot occur below and remains exhaustive!
+    if (error is SessionExpired) {
+        return "Redirecting to login..."
+    }
+    return when (error) {
+        is InsufficientBalance -> "Add ₹${error.missingPaise / 100} more"
+    }
+}
+
+fun handleNetworkError(error: NetworkError): String = when (error) {
+    SessionExpired -> "Refresh token expired"
+    is HttpFailure -> "HTTP ${error.code}"
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Q4">
+"`enum class` is for a fixed list of singleton constants sharing the same structure, like `LOW`, `MEDIUM`, `HIGH`. `sealed class` and `sealed interface` also restrict the hierarchy to a known set of subtypes in the same module—giving exhaustive `when` checks without `else`—but each subtype can hold completely different fields and create multiple instances, like `Loading` and `Success(items)`. A regular `interface` is open for any class in any module or test fake to implement, so `when` cannot be exhaustive on it."
+</Callout>
+
+## Quick revision
+- `data class`: 5 synthesized methods from primary constructor ONLY (`copy()` is shallow).
+- `enum`: fixed singletons; prefer `Enum.entries` over `Enum.values()`.
+- `sealed interface` > `sealed class` when no shared constructor state is needed (allows multi-hierarchy subtypes and `data object`).
+- Regular `interface`: open contract across modules (ideal for DI & test fakes).
+- `@JvmInline value class` (stable since 1.5): unboxed type wrapper unless nullable, generic, or interface-typed.
+
+<QuickCheck
+  question={'Given `data class User(val id: Int) { var age: Int = 20 }`, what does `User(1).apply { age = 25 } == User(1).apply { age = 30 }` evaluate to?'}
+  options={[
+    "false, because age differs",
+    "true, because body properties are excluded from generated equals() and hashCode()",
+    "Compile error: data classes cannot have body properties",
+    "Throws IllegalStateException"
+  ]}
+  correctIndex={1}
+  explanation="Kotlin generates `equals()`, `hashCode()`, `toString()`, `copy()`, and `componentN()` solely from properties declared in the primary constructor."
+/>
+
+## References
+- [Data classes](https://kotlinlang.org/docs/data-classes.html)
+- [Sealed classes and interfaces](https://kotlinlang.org/docs/sealed-classes.html)
+- [Inline value classes](https://kotlinlang.org/docs/inline-classes.html)
+- [Data-flow exhaustiveness in Kotlin 2.3](https://kotlinlang.org/docs/whatsnew23.html)

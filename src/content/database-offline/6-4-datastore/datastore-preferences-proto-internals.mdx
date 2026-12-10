@@ -1,0 +1,170 @@
+export const meta = {
+  slug: 'datastore-preferences-proto-internals',
+  title: 'Jetpack DataStore: Preferences, Proto, Flow Recovery & Internals',
+  module: '6-4-datastore',
+  difficulty: 'intermediate',
+  estimatedMinutes: 13,
+  tags: ['datastore', 'preferences-datastore', 'proto-datastore', 'sharedpreferences', 'tink', 'kmp', 'multiprocess'],
+  prerequisites: ['coroutines-flow-integration'],
+  related: ['room-datastore-persistence', 'process-death-restoration', 'offline-first-ssot-sync-caching'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 06',
+  guideTopic: '6.4',
+  order: 1,
+}
+
+# Jetpack DataStore: Preferences, Proto, Flow Recovery & Internals
+
+## Concept
+**Jetpack DataStore** is a modern, coroutine-powered persistence library for small settings, user preferences, and typed configuration objects—replacing legacy `SharedPreferences`. Think of `SharedPreferences` as writing notes directly onto your desk mid-conversation (blocking the speaker until the ink dries), whereas **DataStore** hands updates to an off-thread assistant who writes to a draft sheet, validates it, and swaps it onto disk atomically while streaming clean updates through `Flow`.
+
+<Callout type="memory" title="Memory Hook: Async Flows + Atomic Temp-Rename + Tink Replaces EncryptedSharedPreferences">
+- **Two Flavors**: **Preferences DataStore** (typed keys, no schema) vs **Proto DataStore** (compile-time type-safe `.proto` / custom `Serializer<T>`).
+- **Zero UI-Thread ANRs**: Eliminates `SharedPreferences.apply()` `QueuedWork.waitToFinish()` hangs during `onPause()`/`onStop()`.
+- **Flow Error Safety**: Always catch `IOException` on `.data` and emit `emptyPreferences()` (never swallow `CancellationException` or corrupt code bugs).
+- **Security**: `EncryptedSharedPreferences` is deprecated—use **DataStore + Google Tink (`datastore-tink`)** backed by Android Keystore.
+</Callout>
+
+## Why
+In Android vitals, one of the hardest-to-spot ANR triggers happens inside `QueuedWork.waitToFinish()` during `ActivityThread.handleStopActivity`: even `SharedPreferences.apply()` queues disk `fsync` work that blocks the Main Thread whenever an Activity stops. On top of ANRs, `SharedPreferences` lacks type safety, corrupts XML on mid-write crashes, has no transactional cross-key guarantees, and cannot emit safe reactive streams. Jetpack DataStore solves every one of those failure modes.
+
+## How it works
+
+### 1. Preferences DataStore
+Stores simple key-value pairs using typed key wrappers (`booleanPreferencesKey`, `stringPreferencesKey`, `intPreferencesKey`, `longPreferencesKey`). It requires zero schema files, making it ideal for theme flags, onboarding completion, and selected city filters. Always create **one singleton instance** per file via `preferencesDataStore(name = ...)` or Hilt `@Singleton`.
+
+### 2. Proto DataStore
+Stores strongly typed objects serialized with **Protocol Buffers** (`.proto` schemas) or custom `Serializer<T>` implementations (e.g., Kotlinx Serialization).
+- **Why choose Proto**: Compile-time type safety (impossible to read an `Int` key as a `String`), zero field-name typos, smaller binary footprint, and explicit schema evolution rules (never reuse deleted protobuf field tag numbers!).
+- **Corruption handling**: Pass `ReplaceFileCorruptionHandler` so corrupted bytes reset cleanly to `defaultValue` instead of crashing on every launch.
+
+### 3. DataStore vs `SharedPreferences`
+| Dimension | `SharedPreferences` | Jetpack DataStore (`Preferences` / `Proto`) |
+|---|---|---|
+| **Thread safety & UI blocking** | Synchronous disk read on first access; `apply()` blocks main thread at `onStop()` via `QueuedWork` | Fully asynchronous via Kotlin Coroutines and `Flow` (never blocks UI thread) |
+| **Error signaling** | Throws unchecked `ClassCastException` / swallows XML parse failure | Exposes `IOException` cleanly inside `Flow.catch` + `CorruptionHandler` |
+| **Transactional updates** | `commit()`/`apply()` lack coroutine suspension and crash safety | `edit {}` / `updateData {}` execute atomically through a single-writer `Mutex` |
+| **Type safety** | Runtime key/type mismatches possible | Typed keys (`Preferences`) or full compile-time schemas (`Proto`) |
+| **Migration path** | N/A | Built-in `SharedPreferencesMigration` transfers legacy keys on first read |
+
+### 4. DataStore with `Flow` & Error Recovery
+Reads come through `dataStore.data`, a cold/hot-backed `Flow<T>` reflecting the in-memory `State` once loaded:
+- Always attach `.catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }` before `.map { ... }`.
+- Why rethrow non-`IOException`? If a developer casts a key wrongly or throws a bug inside `.map`, swallowing all `Exception`s hides crashes silently.
+- Never block `Application.onCreate()` or `Activity.onCreate()` with `runBlocking { dataStore.data.first() }`—doing synchronous disk I/O defeats DataStore's async model and can trigger startup ANRs.
+
+### 5. DataStore Internals
+1. **Atomic Write-Temp-and-Rename**: During `edit {}` / `updateData {}`, `DataStoreImpl` transforms the current snapshot, writes the full output to a temporary `.tmp` file, calls `fsync`, and atomically renames it over the target `.preferences_pb` file. A crash mid-write leaves the original file completely intact.
+2. **`SingleProcessDataStore` (`Mutex` + In-Memory Cache)**: All writes serialize through a coroutine `Mutex` (actor/lock pattern). Once the first disk read completes, `DataStore` caches the decoded snapshot in an internal `StateFlow`, so subsequent readers get instant memory emissions unless a write updates it.
+3. **`MultiProcessDataStore` (`MultiProcessDataStoreFactory`)**: When an app runs separate OS processes accessing the same preferences file (e.g., `:app` UI + `:sync` background service), `SingleProcessDataStore` will throw `IllegalStateException` or lose updates. `MultiProcessDataStoreFactory` uses POSIX file locks (`flock`) and `FileObserver` notifications to synchronize cross-process reads/writes—never mix single-process and multi-process instances on the same file.
+4. **Kotlin Multiplatform (`KMP`)**: DataStore supports Android, iOS, Desktop, and JVM in `commonMain` via `DataStoreFactory.create(storage = OkioStorage(FileSystem.SYSTEM, ...))`, decoupling persistence from `android.content.Context`.
+5. **Encryption — DataStore + Google Tink + Keystore vs Deprecated `EncryptedSharedPreferences`**:
+   Google officially **deprecated `androidx.security:security-crypto` (`EncryptedSharedPreferences`)** due to main-thread encryption bottlenecks and frequent Android Keystore OEM keyset corruption crashes. Today, pair DataStore with **Google Tink (`androidx.datastore:datastore-tink`)**, encrypting the entire protobuf stream off the main thread using `Aead` / `StreamingAead` keys backed by Android Keystore.
+
+## Code example
+```kotlin
+// 1. Preferences DataStore with SharedPreferencesMigration & IOException recovery
+val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "app_settings",
+    produceMigrations = { context ->
+        listOf(SharedPreferencesMigration(context, "legacy_app_prefs"))
+    }
+)
+
+class SettingsRepository(
+    private val dataStore: DataStore<Preferences>
+) {
+    private object Keys {
+        val DARK_MODE = booleanPreferencesKey("dark_mode")
+        val SELECTED_CITY = stringPreferencesKey("selected_city")
+    }
+
+    val darkMode: Flow<Boolean> = dataStore.data
+        .catch { exception ->
+            if (exception is IOException) emit(emptyPreferences()) else throw exception
+        }
+        .map { prefs -> prefs[Keys.DARK_MODE] ?: false }
+        .distinctUntilChanged()
+
+    suspend fun setDarkMode(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.DARK_MODE] = enabled
+        }
+    }
+}
+
+// 2. Proto / Typed DataStore with CorruptionHandler & Google Tink Stream Encryption
+data class SessionPrefs(
+    val userId: String = "",
+    val onboardingDone: Boolean = false
+)
+
+class SessionSerializer(
+    private val aead: Aead // Google Tink AEAD backed by Android Keystore
+) : Serializer<SessionPrefs> {
+
+    override val defaultValue: SessionPrefs = SessionPrefs()
+
+    override suspend fun readFrom(input: InputStream): SessionPrefs {
+        val encrypted = input.readBytes()
+        if (encrypted.isEmpty()) return defaultValue
+        return try {
+            val plaintext = aead.decrypt(encrypted, /* associatedData = */ null)
+            decodeSession(plaintext)
+        } catch (e: GeneralSecurityException) {
+            throw CorruptionException("Cannot decrypt SessionPrefs", e)
+        }
+    }
+
+    override suspend fun writeTo(t: SessionPrefs, output: OutputStream) {
+        val plaintext = encodeSession(t)
+        val encrypted = aead.encrypt(plaintext, /* associatedData = */ null)
+        output.write(encrypted)
+    }
+
+    private fun decodeSession(bytes: ByteArray): SessionPrefs = TODO("Deserialize Proto/JSON")
+    private fun encodeSession(value: SessionPrefs): ByteArray = TODO("Serialize Proto/JSON")
+}
+
+fun createEncryptedSessionStore(context: Context, aead: Aead): DataStore<SessionPrefs> =
+    DataStoreFactory.create(
+        serializer = SessionSerializer(aead),
+        corruptionHandler = ReplaceFileCorruptionHandler { SessionPrefs() },
+        produceFile = { context.dataStoreFile("session_prefs.pb") }
+    )
+```
+
+## Common mistakes & Best practices
+- **Creating two `DataStore` instances pointing to the same file**: Throws `IllegalStateException: There are multiple DataStores active for the same file`. Expose one singleton per file via top-level property delegate or Hilt `@Singleton`.
+- **Storing large collections or relational data inside DataStore**: DataStore rewrites the **entire file** on every edit (`O(file size)`). Store small settings (`< 50 KB`) in DataStore and relational/growing lists in Room.
+- **Calling `runBlocking { dataStore.data.first() }` on the Main Thread**: Blocks UI startup until disk read finishes; collect `Flow` inside `ViewModel` or splash state streams instead.
+- **Keeping `EncryptedSharedPreferences` in new modules**: Deprecated and prone to OEM Keystore crashes; migrate tokens/session metadata to encrypted Proto DataStore with `datastore-tink` + `CorruptionHandler`.
+
+## Internals & performance
+- **Why reads feel instantaneous after startup**: `DataStoreImpl` loads the file once into an internal `StateFlow` (`Data<T>`); subsequent collectors receive the cached object directly from RAM with zero disk I/O unless `updateData` mutates the store.
+- **Write amplification check**: Because every `edit {}` rewrites and fsyncs the full serialized file via temp-and-rename, batch related changes inside a single `edit { prefs -> prefs[A] = 1; prefs[B] = 2 }` block rather than calling `edit` twice in a row.
+
+## Quick revision
+- **Preferences DataStore** = quick schema-less key-value pairs; **Proto DataStore** = compile-time type-safe schemas + `ReplaceFileCorruptionHandler`.
+- **Replaces `SharedPreferences`**: Eliminates `QueuedWork.waitToFinish()` ANRs, exposes reactive `Flow`, and handles `IOException` safely.
+- **Internals**: Uses atomic write-temp-and-rename (`fsync` + swap), `Mutex` serialized writes, `MultiProcessDataStoreFactory` for multi-process file locking, and `OkioStorage` for KMP.
+- **Encryption**: Pair DataStore with **Google Tink (`datastore-tink`)** instead of deprecated `EncryptedSharedPreferences`.
+
+<QuickCheck
+  question={'Why does creating two separate Preferences DataStore instances for the same file name inside one process fail at runtime?'}
+  options={[
+    "Android forbids more than one file per app directory",
+    "Each SingleProcessDataStore manages an in-memory cache and single-writer Mutex lock; two instances would cause lost updates and stale reads, so DataStore rejects duplicate file handles",
+    "DataStore stores everything inside SharedPreferences under the hood",
+    "Coroutine Flow only supports one collector per application"
+  ]}
+  correctIndex={1}
+  explanation="SingleProcessDataStore holds an in-memory StateFlow snapshot and serializes edits through its own Mutex. Two separate instances targeting the same file would desynchronize caches and corrupt writes, so DataStore enforces one active instance per file."
+/>
+
+## References
+- [Jetpack DataStore Overview (Android Developers)](https://developer.android.com/topic/libraries/architecture/datastore)
+- [Multi-process DataStore Guide](https://developer.android.com/topic/libraries/architecture/datastore#multiprocess)
+- [Migrate from SharedPreferences to DataStore](https://developer.android.com/topic/libraries/architecture/datastore#migrate-sharedpreferences)

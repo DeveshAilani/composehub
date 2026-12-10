@@ -1,0 +1,150 @@
+export const meta = {
+  slug: 'android-system-services-binder-aidl',
+  title: 'Activity Launch Internals, System Services (AMS/WMS/PMS), Binder IPC & AIDL',
+  module: '4-3-os-internals',
+  difficulty: 'advanced',
+  estimatedMinutes: 12,
+  tags: ['ams', 'wms', 'pms', 'binder', 'aidl', 'ipc', 'activity-launch', 'transaction-too-large'],
+  prerequisites: ['android-os-art-zygote', 'android-services-broadcast-provider-intents'],
+  related: ['android-looper-handler-anr', 'android-config-changes-process-death'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 04',
+  guideTopic: '4.3',
+  order: 1,
+}
+
+# Activity Launch Internals, System Services (`AMS`/`WMS`/`PMS`), Binder IPC & AIDL
+
+## Concept
+Because every Android app lives in an isolated Linux sandbox process, your app cannot directly manipulate screens, read installed apps, or open another app's Activity. Instead, apps talk over **Binder IPC** (Inter-Process Communication) to privileged system services inside `system_server`—chiefly **`ActivityManagerService` (`AMS` / `ATMS`)**, **`WindowManagerService` (`WMS`)**, and **`PackageManagerService` (`PMS`)**—using **AIDL** proxy/stub contracts.
+
+<Callout type="memory" title="Memory Hook: System Services & Binder Limits">
+- **`AMS` / `ATMS`**: Process lifecycle, tasks, back stack, Broadcasts, OOM scores (`oom_adj`).
+- **`WMS`**: Window tokens, Z-order layering, display insets, SurfaceFlinger handoff, input routing.
+- **`PMS`**: APK parsing, permissions, `<intent-filter>` resolution (`resolveActivity()`).
+- **Binder IPC**: **1 kernel copy** via `mmap`, max **1 MB shared buffer** per process (`TransactionTooLargeException`), ~15–16 Binder worker threads.
+</Callout>
+
+## Why
+Senior engineers encounter system-service and Binder bottlenecks directly in production: `TransactionTooLargeException` crashes when saving oversized `Bundle`s across IPC, ANRs caused by synchronous Binder calls waiting on a locked `system_server` service on the main thread, and `DeadObjectException` when communicating with remote services or crashed processes.
+
+## How it works
+
+### 1. How Android Launches an Activity (End-to-End IPC Flow)
+When `ActivityA` calls `startActivity(intent)`:
+1. **Caller App (`Instrumentation`)**: Sends `startActivity()` over Binder (`IActivityTaskManager` proxy) to `system_server`.
+2. **`ActivityTaskManagerService` (`ATMS` / `AMS`)**: Checks permissions and asks **`PackageManagerService` (`PMS`)** to resolve the `Intent` target component (`ResolveInfo`).
+3. **Pause Previous Screen**: `ATMS` schedules `PauseActivityItem` via Binder to `ActivityA`'s `ApplicationThread` -> `ActivityThread` main `Handler`.
+4. **Target Process Check**: If target process is not running, `AMS` asks **Zygote** to `fork()` it and binds `Application` (calling `ContentProvider`s and `Application.onCreate()`).
+5. **Launch Target Screen**: `ATMS` schedules `LaunchActivityItem` -> `ActivityB.onCreate()` -> `onStart()` -> `onResume()`.
+6. **Window Creation (`WMS`)**: `ViewRootImpl.setView()` registers an `IWindow` session with **`WindowManagerService` (`WMS`)**, which allocates a `Surface` in `SurfaceFlinger` and wires the `InputChannel` so touch events flow into the app's main `Looper`.
+
+### 2. Core System Services (`system_server`)
+- **`ActivityManagerService` (`AMS`) & `ActivityTaskManagerService` (`ATMS`)**: Split in Android 10 so `ATMS` manages Activity tasks, back stacks, and multi-window transitions while `AMS` manages processes, Services, Broadcasts, ContentProviders, and `oom_adj` scores fed to `lmkd`.
+- **`WindowManagerService` (`WMS`)**: Owns every window (`Activity`, `Dialog`, `Toast`, `PopupWindow`, status/navigation bars), manages orientation/insets/window animations, and passes graphic buffers to **SurfaceFlinger**.
+- **`PackageManagerService` (`PMS`)**: Scans `/system/app` and `/data/app`, verifies APK signatures, grants runtime/install permissions, and resolves explicit/implicit Intents.
+
+### 3. Binder IPC Architecture
+Traditional Linux IPC (pipes, sockets, queues) copies payloads **twice**: Sender User Space → Kernel Space → Receiver User Space. Android's `/dev/binder` kernel driver maps a shared read-only ring buffer (`mmap`) into the receiver's address space, achieving **1-copy IPC**: Sender User Space → Kernel/Receiver shared `mmap` region.
+
+Key Binder rules every Android engineer must know:
+- **1 MB Shared Transaction Buffer**: Every process shares a **1 MB** (`1024 KB`, practically ~500 KB safe cap across concurrent calls) Binder transaction buffer—shared across all active `onSaveInstanceState` Bundles, Fragments, and remote IPC calls! Exceeding it throws **`TransactionTooLargeException`**.
+- **Synchronous vs `oneway`**: Standard Binder calls block the calling thread until the remote process replies. Declaring `oneway` in AIDL makes the call asynchronous (returns immediately; disallowed for return values/`out` params).
+- **Thread Pool (`MAX_BINDER_THREADS = 15`)**: Incoming Binder calls execute on a dedicated pool of ~15–16 Binder threads, **never** on the target's main thread automatically.
+
+### 4. AIDL (Android Interface Definition Language)
+**AIDL** generates typed Java/Kotlin **`Stub`** (server-side `Binder` receiver) and **`Proxy`** (client-side `IBinder` marshaler) classes for cross-process communication:
+- Supports primitives, `String`, `List`/`Map`, and **`Parcelable`** types.
+- Parameter direction tags: **`in`** (client → server only, cheapest), **`out`** (server → client output), **`inout`** (copied both ways—avoid for performance).
+- Always handle **`DeadObjectException`** / **`RemoteException`** and register `IBinder.linkToDeath(DeathRecipient, 0)` so clients detect when a remote service process crashes.
+
+## Code example
+Defining an AIDL contract, implementing its `Stub` off the main thread, and monitoring remote process death cleanly:
+
+```kotlin
+// File: src/main/aidl/com/example/ipc/ITelemetryService.aidl
+// package com.example.ipc;
+// interface ITelemetryService {
+//     oneway void trackEvent(in String eventName, in long timestampMs);
+//     int getPendingCount();
+// }
+
+import android.app.Service
+import android.content.Intent
+import android.os.IBinder
+import java.util.concurrent.atomic.AtomicInteger
+
+// Server-side Binder implementation (runs on Binder worker threads!)
+class RemoteTelemetryService : Service() {
+    private val pendingEvents = AtomicInteger(0)
+
+    private val binder = object : FakeTelemetryStub() {
+        override fun trackEvent(eventName: String, timestampMs: Long) {
+            // Thread-safe atomic update because multiple Binder threads can invoke concurrently
+            pendingEvents.incrementAndGet()
+        }
+
+        override fun getPendingCount(): Int = pendingEvents.get()
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+}
+
+// Client-side DeathRecipient pattern to recover if remote process is killed
+class TelemetryClient {
+    private var remoteBinder: IBinder? = null
+
+    private val deathRecipient = IBinder.DeathRecipient {
+        // Remote process died -> clean up reference and schedule rebind
+        remoteBinder = null
+    }
+
+    fun attach(serviceBinder: IBinder) {
+        remoteBinder = serviceBinder
+        serviceBinder.linkToDeath(deathRecipient, 0)
+    }
+
+    fun detach() {
+        remoteBinder?.unlinkToDeath(deathRecipient, 0)
+        remoteBinder = null
+    }
+}
+
+abstract class FakeTelemetryStub : android.os.Binder() {
+    abstract fun trackEvent(eventName: String, timestampMs: Long)
+    abstract fun getPendingCount(): Int
+}
+```
+
+## Common mistakes & best practices
+- **Passing large lists, `Bitmap`s, or JSON payloads inside `Intent` extras / `Bundle`s**: Quickly exhausts the 1 MB shared Binder buffer and throws `TransactionTooLargeException`. Pass lightweight IDs (`productId`, `content://` URI, or Room row keys) across `Intent`/`Bundle` and read heavy payloads from disk/Room/ContentProvider.
+- **Calling synchronous Binder system APIs (`PackageManager`, `ConnectivityManager`, `SharedPreferences`) repeatedly on the main thread**: Every cross-process call pauses the main thread waiting on `system_server` locks, causing frame drops and ANRs. Cache immutable system metadata or call them off-main.
+- **Mutating non-thread-safe collections inside an AIDL `Stub`**: Because Binder dispatches incoming IPC calls on a ~15-thread pool, unsynchronized mutations cause data races. Use concurrent data structures or dispatch onto a `Handler`/`CoroutineScope`.
+
+## Internals & performance
+Why does `TransactionTooLargeException` sometimes happen even when *one* Activity saves a 350 KB `Bundle`? Because the **1 MB Binder mmap buffer is process-wide**, not per-`Intent`! Multiple Fragments in the back stack, `SavedStateRegistry` entries, and concurrent Binder responses share that single 1 MB ceiling simultaneously. Keep `SavedStateHandle` and `Intent` payloads small (a few KB at most).
+
+## Quick revision
+- Activity launch flows from App → Binder → `ATMS` (`system_server`) → `PMS` → Zygote (if cold) → `ApplicationThread` → `ActivityThread.H` → `WMS`.
+- `AMS`/`ATMS` manage tasks/processes, `WMS` manages windows/surfaces, and `PMS` resolves packages/permissions.
+- Binder uses single-copy `mmap`, enforces a shared **1 MB** buffer limit, and executes server stubs on a Binder thread pool.
+- Use `in` + `oneway` in AIDL where possible, and register `IBinder.linkToDeath` for remote service resilience.
+
+<QuickCheck
+  question={'Why can passing a 450 KB Parcelable list in Fragment arguments or Intent extras still trigger TransactionTooLargeException even though the Binder buffer limit is ~1 MB?'}
+  options={[
+    'Android compresses Bundles below 256 KB only on debug builds',
+    'The 1 MB Binder transaction buffer is shared across ALL concurrent IPC transactions and saved states in the process',
+    'Parcelable automatically duplicates objects 4x across Dalvik and ART',
+    'FragmentManager caps every individual Bundle at 64 KB'
+  ]}
+  correctIndex={1}
+  explanation="The 1 MB Binder mmap buffer is process-wide. Back-stack Fragment states, Activity savedInstanceState, and concurrent system Binder calls all share that same pool."
+/>
+
+## References
+- [Binder IPC overview (AOSP)](https://source.android.com/docs/core/architecture/hidl/binder-ipc)
+- [Android Interface Definition Language (AIDL)](https://developer.android.com/develop/background-work/services/aidl)
+- [Parcelables and Bundles](https://developer.android.com/guide/components/activities/parcelables-and-bundles)

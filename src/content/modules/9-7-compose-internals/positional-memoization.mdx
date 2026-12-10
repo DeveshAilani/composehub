@@ -1,0 +1,121 @@
+export const meta = {
+  slug: 'positional-memoization',
+  title: 'Positional Memoization: Callsite Identity, key() & RememberObserver',
+  module: '9-7-compose-internals',
+  difficulty: 'advanced',
+  estimatedMinutes: 9,
+  tags: ['positional-memoization', 'slot-table', 'callsite', 'key', 'remember', 'rememberobserver'],
+  prerequisites: ['recomposition-skipping'],
+  related: ['snapshot-applier-composer', 'compiler-stability-skipping'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.7',
+  order: 3,
+}
+
+# Positional Memoization: Callsite Identity, `key()` & `RememberObserver`
+
+## Concept
+**Positional memoization** is Compose's strategy for matching composable calls across recompositions using their **source-code callsite position** (compiler-assigned `groupKey`) combined with execution order in the **Slot Table**. When dynamic lists reorder or insert items, explicit keys (`key(item.id) { }` or `items(key = { it.id })`) override pure callsite order.
+
+## Why
+Without callsite identity, every `remember { ... }` would require developers to invent globally unique string IDs. Positional memoization makes local caching effortless while giving explicit `key()` overrides whenever dynamic collections shift order.
+
+## How it works
+1. **Compiler callsite `groupKey`:** The Compose compiler wraps each composable invocation in a slot-table group stamped with a compile-time integer key derived from file, line, and call position.
+2. **Loop execution order:** Repeated calls at the *same* callsite inside a `for` loop receive sequential execution indices (`0, 1, 2...`).
+3. **Explicit `key(...) { }`:** Wrapping loop bodies in `key(product.id) { ... }` (or passing `key = { it.id }` to `LazyColumn`) generates a movable group anchored to `product.id` instead of loop index.
+4. **`RememberObserver` slot lifecycle:** Objects stored in `remember` slots can implement `RememberObserver` (`onRemembered`, `onForgotten`, `onAbandoned`) so Compose notifies them when their group enters, commits, or leaves the slot table.
+
+<ComposeDiagram
+  type="slot-table"
+  caption="How Compose stores groups and remembered slots inside the Slot Table gap buffer."
+/>
+
+## Code example
+```kotlin
+// ❌ Pitfall: loop without key() binds state to positional index (0, 1, 2...)
+@Composable
+fun UnsafeChecklist(items: List<ChecklistItem>) {
+    Column {
+        items.forEach { item ->
+            // Prepending a new item at index 0 shifts EVERY child's remembered `checked` state!
+            var checked by remember { mutableStateOf(item.initialChecked) }
+            CheckboxRow(label = item.title, checked = checked, onCheckedChange = { checked = it })
+        }
+    }
+}
+
+// ✅ Fix: explicit key(item.id) anchors the slot-table group to item.id
+@Composable
+fun SafeChecklist(items: List<ChecklistItem>) {
+    Column {
+        items.forEach { item ->
+            key(item.id) {
+                var checked by remember { mutableStateOf(item.initialChecked) }
+                CheckboxRow(label = item.title, checked = checked, onCheckedChange = { checked = it })
+            }
+        }
+    }
+}
+
+// ✅ Keeping callsite stable when conditionally showing/hiding UI
+@Composable
+fun CatalogWithOptionalBanner(showBanner: Boolean, products: List<Product>) {
+    Column {
+        // AnimatedVisibility keeps a steady group structure; or wrap dynamic branches cleanly
+        AnimatedVisibility(visible = showBanner) {
+            PromoBanner()
+        }
+        LazyColumn {
+            items(products, key = { it.id }) { ProductCard(it) }
+        }
+    }
+}
+```
+
+## Lenskart-inspired scenario
+A product listing has an expandable `"Recommended for You"` header above 50 frames:
+- Using `key("promo_banner") { PromoBanner() }` or `AnimatedVisibility` preserves downstream slot groups so toggling the banner never resets child animations or remembered scroll/card states.
+- Inside a filter chip row rendered with `forEach`, `key(chip.id)` preserves chip animation state even when selected chips reorder to the front.
+
+## Common mistakes
+- **Unkeyed `forEach` over dynamic lists:** Any insertion, removal, or sorting scrambles local `remember` and `Animatable` states across rows.
+- **Duplicate keys inside `key()` or `LazyColumn`:** Compose throws `IllegalArgumentException` in `LazyColumn` if two visible items share the same `key`. Ensure keys are truly unique (`"${item.type}_${item.id}"`).
+- **Passing unstable or non-`equals` objects as `remember(key)`:** Passing a freshly instantiated lambda or wrapper without stable `equals()` invalidates `remember` on every frame.
+
+## Internals & performance
+```text
+Recomposition lookup:
+  1. Composer arrives at callsite groupKey X
+  2. Checks Slot Table at current index:
+     - Same key -> reuses group, skips if params unchanged, preserves remember slots
+     - Movable/keyed group moved -> shifts slot table gap buffer in O(1) amortized time
+     - Missing key -> inserts new group and calls RememberObserver.onRemembered()
+     - Removed group -> calls RememberObserver.onForgotten() and clears slots
+```
+
+## Quick revision
+- Positional memoization identifies composables by source-code callsite + execution order.
+- Always wrap dynamic `forEach` loops in `key(item.id) { ... }` and pass `key = { it.id }` to Lazy layouts.
+- Explicit keys (`remember(key)`, `key(id)`) override positional order cleanly when items reorder.
+- Objects stored in `remember` receive slot lifecycle hooks through `RememberObserver`.
+
+<QuickCheck
+  question="What happens if you render a list inside a plain for-loop without key(item.id) { } and prepend an item at index 0?"
+  options={[
+    "Only the new item composes; existing items shift automatically",
+    "Positional memoization matches index 0 with old index 0, shifting and recomposing every single item below it",
+    "Compose throws a runtime exception",
+    "remember inside items is preserved by value automatically"
+  ]}
+  correctIndex={1}
+  explanation="Without explicit key(item.id) { }, a loop shares one source callsite, so Compose identifies iterations by order (0, 1, 2...). Prepending at index 0 shifts every subsequent item's identity."
+/>
+
+## References
+- [Positional memoization in Compose](https://developer.android.com/develop/ui/compose/mental-model#positional-memoization)
+- [Managing keys in Compose](https://developer.android.com/develop/ui/compose/lifecycle#key)
+- [RememberObserver reference](https://developer.android.com/reference/kotlin/androidx/compose/runtime/RememberObserver)

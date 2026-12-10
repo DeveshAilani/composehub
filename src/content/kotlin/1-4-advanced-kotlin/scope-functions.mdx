@@ -1,0 +1,204 @@
+export const meta = {
+  slug: 'scope-functions',
+  title: 'Scope Functions: let, run, with, apply, also Cheat Matrix',
+  module: '1-4-advanced-kotlin',
+  difficulty: 'intermediate',
+  estimatedMinutes: 11,
+  tags: ['scope-functions', 'let', 'run', 'with', 'apply', 'also', 'idioms', 'Q5'],
+  prerequisites: ['functions-lambdas-hof', 'null-safety-operators'],
+  related: ['extension-functions-properties', 'dsl-operators-infix'],
+  isImportant: true,
+  interviewQuestions: ['Q5'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.4',
+  order: 5,
+}
+
+# Scope Functions: `let`, `run`, `with`, `apply`, `also` Cheat Matrix
+
+## Concept
+Kotlin's five scope functions (`let`, `run`, `with`, `apply`, `also`) execute a block in the context of an object. All five differ on only **two axes**:
+1. **Context reference inside the block**: `this` (receiver) vs `it` (argument).
+2. **Return value**: the **context object** itself vs the **lambda result**.
+
+<Callout type="memory" title="Memory Hook: AA = Actual Object, LRW = Lambda Result">
+- **`apply` & `also`** start with **A** → always return the **A**ctual object (`this` / `it`).
+  - `apply` (`this`): configure properties on a new object and return it.
+  - `also` (`it`): perform a side effect (logging, analytics, validation) and return the object.
+- **`let`, `run`, `with`** → return the **Lambda Result** (the last expression).
+  - `let` (`it`): null-check transforms (`x?.let`) or rename `it`.
+  - `run` (`this`): configure + compute a result (or standalone `run { ... }`).
+  - `with(obj)` (`this`): non-extension grouping of calls on a non-null object.
+</Callout>
+
+## Why
+Without scope functions, configuring builders (`Intent`, `OkHttpClient.Builder`), logging intermediate pipeline values, or mapping nullable objects forces repetitive temporary variables. Scope functions keep configuration and transformation fluent without runtime overhead because every one of them is `inline`.
+
+## How it works
+
+| Function | Object Ref | Return Value | Extension? | Primary Idiom |
+|---|---|---|---|---|
+| **`apply`** | `this` | **Context Object** | Yes | Configure properties on a newly created object |
+| **`also`** | `it` | **Context Object** | Yes | Side effects: logging, analytics, assertions |
+| **`let`** | `it` | **Lambda Result** | Yes | Null check (`?.let`), renaming scope value, transforming |
+| **`run`** | `this` | **Lambda Result** | Yes (or standalone) | Initialize object and compute a final result |
+| **`with`** | `this` | **Lambda Result** | **No** (`with(obj)`) | Group multiple calls on a known non-null object |
+
+<KotlinDiagram
+  type="scope-functions"
+  caption="Click each of the 5 scope functions to compare receiver, return value, and real Android usage."
+/>
+
+## Code example
+```kotlin
+data class OrderRequest(var frameId: String = "", var qty: Int = 1, var giftWrap: Boolean = false)
+
+// 1. apply -> configure (`this`), returns OrderRequest
+val order = OrderRequest().apply {
+    frameId = "VC-AIR-901"
+    qty = 2
+    giftWrap = true
+}
+
+// 2. also -> side effects (`it`), returns OrderRequest unchanged
+fun createOrder(): OrderRequest = OrderRequest()
+    .apply { frameId = "JJ-GOLD-12" }
+    .also { created -> println("Order created: ${created.frameId}") }
+
+// 3. let -> transform nullable (`it`), returns lambda result
+fun parseFrameCode(rawCode: String?): Int? =
+    rawCode?.trim()?.let { clean -> clean.removePrefix("LK-").toIntOrNull() }
+
+// 4. run -> compute derived result (`this`)
+val checkoutHeader: String = order.run {
+    val label = if (giftWrap) "Gift Wrapped" else "Standard"
+    "$frameId x$qty ($label)"
+}
+
+// 5. with -> group calls on an existing non-null object
+fun summarize(req: OrderRequest): String = with(req) {
+    "SKU=$frameId, qty=$qty, gift=$giftWrap"
+}
+```
+
+## Common mistakes & Best practices
+- **Nested `it` shadowing**: `a?.let { b?.let { it.doWork() } }` hides the outer `it`. Always assign explicit parameter names (`user?.let { u -> address?.let { addr -> ... } }`).
+- **`this` shadowing inside `Activity` or `ViewModel`**: Inside a class that also has `context` or `name`, `obj.apply { this.name = name }` can mix up `this@Activity` and the receiver! Prefer `also { dto -> ... }` when outer `this` shares property names.
+- **Over-chaining scope functions**: Deeply nested `apply`/`let`/`also` chains hurt readability; plain variables and `if (x != null)` are often clearer.
+
+## Internals & performance
+All five scope functions in `kotlin.Standard.kt` are **`inline`**:
+
+```kotlin
+public inline fun <T, R> T.let(block: (T) -> R): R = block(this)
+public inline fun <T, R> T.run(block: T.() -> R): R = block()
+public inline fun <T, R> with(receiver: T, block: T.() -> R): R = receiver.block()
+public inline fun <T> T.apply(block: T.() -> Unit): T { block(); return this }
+public inline fun <T> T.also(block: (T) -> Unit): T { block(this); return this }
+```
+
+Because they inline directly into call sites, they allocate **zero `Function` objects** and add **zero call overhead**.
+
+## Interview Q&A
+
+### Q5. Explain Kotlin scope functions: `let`, `run`, `with`, `apply`, `also`.
+All five scope functions execute a block on an object and differ on just two properties: how the object is referenced inside the lambda (**`this`** vs **`it`**) and what expression is returned (**the context object itself** vs **the lambda's result**).
+- **`apply`** (`this`, returns **context object**): Ideal for configuring properties on an object right after creation (e.g., `Intent().apply { putExtra(...) }`).
+- **`also`** (`it`, returns **context object**): Ideal for side effects like logging, metrics, or debugging mid-chain without changing the returned value or shadowing outer `this`.
+- **`let`** (`it`, returns **lambda result**): Ideal for null-safe transformations (`nullable?.let { ... }`) or scoping a variable to a smaller block with an explicit parameter name.
+- **`run`** (`this`, returns **lambda result**): Combines object setup with computing a final result (`service.run { port = 8080; connect() }`), or acts as a standalone expression block (`run { ... }`).
+- **`with`** (`this`, returns **lambda result**, **non-extension**): Takes an already non-null object (`with(binding) { ... }`) to avoid repeating the variable name.
+
+**Trade-offs & failure modes**: Scope functions do not automatically make code cleaner—deeply nested chains obscure control flow, and `x?.let { transform(it) } ?: fallback()` silently invokes `fallback()` even when `x != null` if `transform(it)` returns `null`! Also remember all five are `inline`, so bare `return` inside any scope function performs a **non-local return** from the enclosing function unless labeled (`return@let`).
+
+#### Simple Example
+```kotlin
+data class User(var name: String = "", var age: Int = 0)
+
+fun main() {
+    val user = User().apply {
+        name = "Alex"
+        age = 30
+    }.also {
+        println("Created user: ${it.name}")
+    }
+
+    val summary = with(user) { "$name ($age)" }
+    val upperName = user.name.takeIf { it.isNotBlank() }?.let { it.uppercase() }
+    val adultCheck = user.run { age >= 18 }
+
+    println("$summary | $upperName | adult=$adultCheck")
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import android.content.Context
+import android.content.Intent
+
+// Android Intent + Null-safe ViewModel binding without temporary variables
+fun openProductDetails(context: Context, rawId: String?) {
+    val intent = rawId?.trim()?.let { cleanId ->
+        Intent(context, Any::class.java).apply {
+            putExtra("product_id", cleanId)
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }.also { built ->
+            println("Navigating with extras=${built.extras}")
+        }
+    } ?: return
+
+    context.startActivity(intent)
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Senior pitfalls: (1) `?.let {} ?: fallback` null trap + (2) `this` shadowing inside a ViewModel
+class CheckoutViewModel {
+    private val currency = "INR" // Shadows or clashes if `apply` target also has `currency`!
+
+    data class PriceTag(var amount: Int = 0, var currency: String = "USD")
+
+    fun buildTag(rawDiscount: String?): PriceTag {
+        // Trap 1 fix: use `if/else` instead of `?.let { nullableFn(it) } ?: default`
+        val discount = if (rawDiscount != null) parseDiscountOrNull(rawDiscount) else 0
+
+        // Trap 2 fix: use `also { tag -> ... }` instead of `apply { currency = currency }`!
+        // Inside `apply`, `currency = currency` reads PriceTag.currency instead of ViewModel.currency!
+        return PriceTag().also { tag ->
+            tag.amount = 1999 - (discount ?: 0)
+            tag.currency = this.currency // Unambiguously ViewModel.currency!
+        }
+    }
+
+    private fun parseDiscountOrNull(code: String): Int? =
+        if (code == "NONE") null else 200
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Q5">
+"Kotlin's five scope functions differ only on receiver (`this` vs `it`) and return value (object itself vs lambda result). `apply` (`this`) and `also` (`it`) always return the context object—use `apply` to configure builders and `also` for side effects like logging. `let` (`it`), `run` (`this`), and non-extension `with` (`this`) return the lambda's last expression—use `let` for null checks and transforms, `run` to configure and compute a result, and `with` to group calls on a non-null object. All five are `inline` with zero allocation, though nesting them hurts readability and `?.let {} ?: default` can misfire if the lambda returns `null`."
+</Callout>
+
+## Quick revision
+- **Return Context Object**: `apply` (`this`), `also` (`it`).
+- **Return Lambda Result**: `let` (`it`), `run` (`this`), `with(obj)` (`this`).
+- Name parameters when nesting (`user ->`); prefer `also` when outer `this` has colliding property names.
+- Zero runtime allocation (all 5 are `inline`).
+
+<QuickCheck
+  question={'Which two scope functions ALWAYS return the context object itself (not the lambda\'s last line)?'}
+  options={[
+    "let and run",
+    "apply and also",
+    "with and apply",
+    "run and also"
+  ]}
+  correctIndex={1}
+  explanation="Mnemonic `AA = Actual Object`: `apply` and `also` always return the context object, whereas `let`, `run`, and `with` return the lambda result."
+/>
+
+## References
+- [Scope functions official guide](https://kotlinlang.org/docs/scope-functions.html)
+- [Kotlin Standard.kt source](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin/index.html)

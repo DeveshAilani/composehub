@@ -1,0 +1,276 @@
+export const meta = {
+  slug: 'coroutines-builders-launch-async',
+  title: 'Coroutine Builders: suspend, launch, async, withContext & runBlocking',
+  module: '2-2-coroutines-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 12,
+  tags: ['launch', 'async', 'withcontext', 'runblocking', 'suspend', 'deferred', 'Q10', 'Q12'],
+  prerequisites: ['coroutines-threads-vs-coroutines'],
+  related: ['coroutines-structured-scopes', 'coroutines-dispatchers-scheduler', 'coroutines-exception-propagation'],
+  isImportant: true,
+  interviewQuestions: ['Q10', 'Q12'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.2',
+  order: 2,
+}
+
+# Coroutine Builders: `suspend`, `launch`, `async`, `withContext` & `runBlocking`
+
+## Concept
+Coroutine builders bridge regular code or scopes into suspendable execution. Picking the right primitive comes down to four tools: **`suspend`** marks a pauseable function, **`launch`** starts fire-and-forget work (`Job`), **`async`** computes a concurrent result (`Deferred<T>`), **`withContext`** switches context sequentially and returns `T`, and **`runBlocking`** blocks the caller thread until completion (strictly for `main()` or legacy bridges).
+
+<Callout type="memory" title="Memory Hook: Pick Your Tool in 3 Seconds">
+- **Need no return value (side effect / update state)?** -> `launch` (returns `Job`)
+- **Need 2+ independent tasks in parallel?** -> `async` + `.await()` / `awaitAll()` (returns `Deferred<T>`)
+- **Need one sequential step on another thread?** -> `withContext(Dispatchers.IO)` (returns `T`)
+- **Inside `main()` or non-suspend test adapter?** -> `runBlocking` (never in Android UI!)
+</Callout>
+
+## Why
+Using `async { ... }.await()` for a single sequential step wastes a `Deferred` allocation and complicates exception handling when `withContext` is faster and cleaner. Conversely, putting two `withContext` calls back-to-back runs them sequentially instead of in parallel (`async` halves latency). Calling `runBlocking` on Android's Main thread stalls the UI loop and triggers ANRs.
+
+## How it works
+
+### 1. What `suspend` Does (and Does Not Do)
+- `suspend` tells the Kotlin compiler to rewrite the function using Continuation-Passing Style (adding a hidden `Continuation<T>` parameter so the function can pause and resume).
+- **Important**: Adding `suspend` does **not** switch threads by itself—a `suspend fun` runs on the caller's thread until an internal call like `withContext(...)` changes dispatcher.
+
+### 2. Comparing Builders & `withContext`
+
+| API | Receiver / Scope | Return Type | Blocking vs Suspending | Failure Behavior |
+|---|---|---|---|---|
+| **`suspend`** | Modifier on `fun` | Declared `T` | Can pause without blocking | Rethrows normally to caller |
+| **`launch`** | `CoroutineScope` | `Job` | Non-blocking child coroutine | Propagates upward immediately to parent/`CoroutineExceptionHandler` |
+| **`async`** | `CoroutineScope` | `Deferred<T>` | Non-blocking concurrent value | Exposed on `.await()` and cancels non-supervisor parent immediately |
+| **`withContext`** | `suspend fun` | `T` directly | Suspends caller sequentially | Rethrows directly at call site (`try/catch` works) |
+| **`runBlocking`** | Top-level | `T` directly | **Blocks calling OS thread** | Rethrows directly to caller |
+
+### 3. `Job` and `Deferred<T>`
+- `launch` returns a **`Job`** representing the lifecycle of that coroutine (`join()`, `cancel()`, `isActive`).
+- `async` returns a **`Deferred<T>`**, which **is a `Job`** (`interface Deferred<out T> : Job`) plus a future result accessed via `suspend fun await(): T`.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+// Bad: sequential `withContext` takes 500 + 500 = 1000ms; single `async {}.await()` wastes Deferred
+suspend fun loadSlowly(): String {
+    val a = coroutineScope { async(Dispatchers.IO) { delay(500); "A" }.await() }
+    val b = withContext(Dispatchers.IO) { delay(500); "B" }
+    return "$a $b"
+}
+
+// Good: parallel `async` inside `coroutineScope` (~500ms total), `withContext` for sequential steps
+suspend fun loadDashboard(api: DashboardApi): Pair<User, List<Offer>> = coroutineScope {
+    val userDeferred = async { api.getUser() }
+    val offersDeferred = async { api.getOffers() }
+    userDeferred.await() to offersDeferred.await()
+}
+
+suspend fun readCachedBanner(): String = withContext(Dispatchers.IO) {
+    "cached_banner"
+}
+
+interface DashboardApi {
+    suspend fun getUser(): User
+    suspend fun getOffers(): List<Offer>
+}
+class User
+class Offer
+```
+
+## Real-world Android scenario
+On a shopping Home Screen, `HomeViewModel` starts work with `viewModelScope.launch` (returns `Job`), calls `HomeRepository.loadHome()`, which uses `coroutineScope` + two `async` builders to fetch hero banners and personalized offers in half the network latency, and reads preferences sequentially with `withContext(Dispatchers.IO)`.
+
+## Common mistakes & best practices
+- **Calling `async { ... }.await()` inside `.map {}`**: Writing `ids.map { async { fetch(it) }.await() }` executes sequentially! Call `ids.map { async { fetch(it) } }.awaitAll()` so all start concurrently first.
+- **Calling `runBlocking` on Main thread or inside another coroutine**: Freezes Android's `MainLooper` (ANR) or deadlocks single-threaded dispatchers.
+- **Thinking `try { d.await() } catch` catches `async` failure safely inside `coroutineScope`**: Even without calling `d.await()`, an unhandled failure inside child `async` immediately cancels a regular `coroutineScope` parent—use `supervisorScope` when partial failure should degrade gracefully.
+
+## Internals & performance
+- `withContext` uses an **`UndispatchedCoroutine` fast path** when the `ContinuationInterceptor` does not change (for example, adding only `CoroutineName` or already running on `Dispatchers.IO`), avoiding a thread-queue dispatch completely.
+- `awaitAll()` on a `List<Deferred<T>>` registers completion listeners across all deferreds at once so it fails immediately on the first exception rather than waiting behind a slower earlier item (`d1.await()` before `d2.await()`).
+
+## Interview Q&A
+
+### Q10. What is the difference between `launch` and `async`?
+`launch` starts a coroutine for side effects or state updates and returns a **`Job`** without a direct result value. `async` starts a coroutine that computes a value and returns a **`Deferred<T>`** (a subtype of `Job`), whose result is read by calling the suspending **`await()`** method.
+
+Under the hood, their exception behavior also differs critically:
+- An uncaught exception in **`launch`** propagates immediately up the `Job` hierarchy to its parent (or `CoroutineExceptionHandler` at the root).
+- An exception in **`async`** is captured inside the `Deferred` and rethrown at **`await()`**—*however*, if the `async` coroutine has a non-supervisor parent (such as `coroutineScope` or a normal `Job`), that failure **still cancels the parent and siblings immediately** even if nobody ever calls `await()`.
+
+Use `launch` for fire-and-forget state mutations, and use `async` only when running multiple operations concurrently and combining their results. For a single sequential step on another dispatcher, prefer `withContext` over `async { ... }.await()`.
+
+#### Simple Example
+```kotlin
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+suspend fun launchVsAsyncDemo() = coroutineScope {
+    val logJob = launch {
+        delay(50)
+        println("Side effect logged")
+    }
+    val priceDeferred = async {
+        delay(100)
+        1999
+    }
+    logJob.join()
+    println("Price: ${priceDeferred.await()}")
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+
+data class ProductSummary(val details: String, val stockCount: Int)
+
+suspend fun loadProductSummary(api: ProductApi, sku: String): ProductSummary = coroutineScope {
+    val details = async { api.getDetails(sku) }
+    val stock = async { api.getStock(sku) }
+    ProductSummary(details.await(), stock.await())
+}
+
+interface ProductApi {
+    suspend fun getDetails(sku: String): String
+    suspend fun getStock(sku: String): Int
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.supervisorScope
+
+// Senior insight:
+// 1. awaitAll() fails fast on d2 instead of waiting 5s for d1.await() first.
+// 2. supervisorScope prevents a child async failure from killing sibling asyncs before catch.
+suspend fun fetchCatalogFailFast(ids: List<String>, fetch: suspend (String) -> String): List<String> =
+    supervisorScope {
+        val jobs: List<Deferred<String>> = ids.mapIndexed { idx, id ->
+            async {
+                if (idx == 1) throw IllegalStateException("SKU $id failed at 50ms")
+                delay(5_000)
+                fetch(id)
+            }
+        }
+        // Fails at 50ms instead of blocking 5s on jobs[0].await()
+        jobs.awaitAll()
+    }
+```
+
+---
+
+### Q12. Explain `suspend`, `withContext`, `launch`, and `runBlocking`.
+- **`suspend`**: A Kotlin function modifier allowing a function to pause and resume without blocking its thread via Continuation-Passing Style (`Continuation<T>`). On its own, `suspend` **never switches threads**—a `suspend` function runs on whatever dispatcher called it unless it delegates to `withContext` or another suspending dispatcher call.
+- **`withContext(context)`**: A suspending function that shifts execution to a modified `CoroutineContext` (typically `Dispatchers.IO` or `Dispatchers.Default`), suspends sequentially until the block finishes, and returns the result directly. If the dispatcher stays identical, `withContext` takes an `UndispatchedCoroutine` fast path with no re-queue overhead.
+- **`launch`**: A `CoroutineScope` builder that starts a concurrent child coroutine and returns a **`Job`** immediately without waiting for completion or returning a typed value.
+- **`runBlocking`**: A top-level coroutine builder that **blocks the calling OS thread** (`BlockingEventLoop`) until its body and all child coroutines finish. Use it only in `main()`, CLI entry points, or legacy blocking Java bridges—never in Android UI code (causes ANRs) or inside suspending functions (can deadlock single-threaded dispatchers).
+
+#### Simple Example
+```kotlin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+
+fun main() = runBlocking { // Blocks main() thread only at top entry point
+    val job = launch {
+        val text = fetchOnIo()
+        println(text)
+    }
+    job.join()
+}
+
+suspend fun fetchOnIo(): String = withContext(Dispatchers.IO) {
+    delay(50)
+    "Loaded on ${Thread.currentThread().name}"
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
+
+class PreferencesRepository(
+    private val prefs: KeyValueStore,
+    private val ioDispatcher: CoroutineDispatcher
+) {
+    // Main-safe suspend function: callers on Dispatchers.Main never drop frames
+    suspend fun saveToken(token: String) = withContext(ioDispatcher) {
+        prefs.writeSync("auth_token", token)
+    }
+}
+
+interface KeyValueStore { fun writeSync(k: String, v: String) }
+```
+
+#### Complex / Production Example
+```kotlin
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.newSingleThreadContext
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+
+// Production deadlock trap with runBlocking:
+// Blocking a single-threaded dispatcher while waiting on work dispatched back onto that same thread deadlocks forever.
+@OptIn(DelicateCoroutinesApi::class, ExperimentalCoroutinesApi::class)
+fun demonstrateDeadlockVsSafe() {
+    val singleThread = newSingleThreadContext("Worker-1")
+    try {
+        runBlocking(singleThread) {
+            // Safe: stays in current thread if already singleThread? Wait:
+            // If an external callback blocks `singleThread` via runBlocking while calling withContext(singleThread), it deadlocks!
+            val result = withContext(Dispatchers.IO) { "Offloaded cleanly" }
+            println(result)
+        }
+    } finally {
+        singleThread.close()
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Answers (Q10 & Q12)">
+- **Q10**: "`launch` starts a coroutine for side effects and returns a `Job`; `async` returns a `Deferred<T>` whose result is read via `await()`. Importantly, `async` is not fire-and-forget—an uncaught child `async` error still cancels a regular parent `Job` even without calling `await()`."
+- **Q12**: "`suspend` lets a function pause without blocking, though it doesn't switch threads by itself. `withContext` switches coroutine context sequentially and returns a value cleanly. `launch` spawns a concurrent child coroutine returning `Job`, while `runBlocking` blocks the current OS thread until completion and must never run on Android's Main thread."
+</Callout>
+
+## Quick revision
+- `launch` -> `Job` (side effects); `async` -> `Deferred<T>` (parallel values via `await()` / `awaitAll()`).
+- `withContext` -> sequential context switch (`UndispatchedCoroutine` fast path when dispatcher matches).
+- `suspend` does not change threads on its own.
+- `runBlocking` blocks the OS thread—never call it on Android's Main thread or inside suspend functions.
+
+<QuickCheck
+  question={'You need to fetch `profile` and `cart` sequentially (cart needs `profile.id`), while `banners` runs in parallel with `profile`. Which builder combination is cleanest?'}
+  options={[
+    'Use `runBlocking` for profile, then `launch` for cart',
+    'Use `async` for `profile` and `banners` inside `coroutineScope`, await `profile`, then call suspend `getCart(profile.id)` sequentially',
+    'Use `async(IO) { getProfile() }.await()` followed by `async(IO) { getCart() }.await()`',
+    'Use `Dispatchers.Unconfined` for all three'
+  ]}
+  correctIndex={1}
+  explanation="Run independent calls (profile and banners) concurrently with async, and run the dependent sequential call (getCart) directly as a suspend function without extra Deferred allocation."
+/>
+
+## References
+- [Composing Suspending Functions](https://kotlinlang.org/docs/composing-suspending-functions.html)
+- [withContext Documentation](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/with-context.html)

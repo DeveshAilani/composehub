@@ -1,0 +1,175 @@
+export const meta = {
+  slug: 'testing-accessibility',
+  title: 'Testing & Accessibility: ComposeTestRule & Semantics Tree',
+  module: '9-9-compose-testing',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['testing', 'accessibility', 'a11y', 'semantics', 'composetestrule', 'talkback'],
+  prerequisites: ['core-ui-components', 'user-input-forms'],
+  related: ['screenshot-testing', 'lenskart-capstone-project'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.9',
+  order: 1,
+}
+
+# Testing & Accessibility: `ComposeTestRule`, Semantics & A11y
+
+## Concept
+Jetpack Compose testing and accessibility share the exact same foundation: the **Semantics Tree**, a parallel tree maintained alongside the UI `LayoutNode` tree describing roles, labels, states, and interactive actions for both **TalkBack / Switch Access** and **`ComposeTestRule`** UI tests.
+
+## Why
+Unlike brittle XML Espresso `View` matchers coupled to view IDs (`R.id.tv_price`), Compose semantic matchers (`onNodeWithText`, `onNodeWithContentDescription`, `hasClickAction`) test real user-visible contracts—catching missing TalkBack labels and accessibility bugs at the same time.
+
+<ComposeDiagram
+  type="testing-semantics"
+  caption="Both ComposeTestRule assertions and TalkBack screen readers query the parallel Semantics Tree."
+/>
+
+## How it works
+
+### 1. Compose Test Rules, Finders, Actions & Assertions
+- **`createComposeRule()`:** Launches an empty host without an Activity—ideal for isolated stateless composable tests (`ProductCard`, `CheckoutForm`).
+- **`createAndroidComposeRule<MainActivity>()`:** Launches a real Activity when testing Navigation, Hilt injection, or system back presses.
+- **Finders:** `onNodeWithText()`, `onNodeWithContentDescription()`, `onNodeWithTag()`, `onNode(matcher)`.
+- **Actions:** `performClick()`, `performScrollToIndex()`, `performTextInput()`, `performTouchInput { swipeLeft() }`.
+- **Assertions:** `assertIsDisplayed()`, `assertExists()`, `assertTextEquals()`, `assertIsEnabled()`, `assertIsSelected()`.
+- **Synchronization:** `ComposeTestRule` automatically advances frames (`waitForIdle()`). Set `composeRule.mainClock.autoAdvance = false` and call `composeRule.mainClock.advanceTimeBy(300)` to step through animations deterministically!
+
+### 2. Semantics Tree & Accessibility (`Modifier.semantics`)
+- **`mergeDescendants = true`:** Combines child texts and icons inside a card or button into one screen-reader focus stop (already built into `Button` and `clickable`!).
+- **Key properties:** `role = Role.Button`, `contentDescription`, `stateDescription`, `heading()`, `liveRegion = LiveRegionMode.Polite`, `onClick(label = ...) { ... }`, `customActions`.
+- **`testTag` vs Semantics:** Use `Modifier.testTag("...")` sparingly as a last resort when no unique accessible text/role exists; prefer user-facing semantics first.
+
+## Code example
+```kotlin
+// 1. Accessible ProductCard + Custom StarRating
+@Composable
+fun ProductCard(product: Product, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                stateDescription = if (product.inStock) "In stock" else "Out of stock"
+                onClick(label = "Open ${product.name}") {
+                    onClick()
+                    true
+                }
+            }
+            .clickable(onClick = onClick)
+    ) {
+        Row(modifier = Modifier.padding(16.dp)) {
+            AsyncImage(
+                model = product.imageUrl,
+                contentDescription = null, // Merged cleanly via card text
+                modifier = Modifier.size(80.dp).clip(RoundedCornerShape(8.dp))
+            )
+            Column(modifier = Modifier.weight(1f).padding(start = 16.dp)) {
+                Text(product.name, style = MaterialTheme.typography.titleMedium)
+                Text("₹${product.price}", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
+fun StarRating(rating: Float, maxStars: Int = 5, onSetRating: () -> Unit) {
+    Row(
+        modifier = Modifier.semantics(mergeDescendants = true) {
+            role = Role.Image
+            contentDescription = "$rating out of $maxStars stars"
+            customActions = listOf(
+                CustomAccessibilityAction(label = "Rate product") {
+                    onSetRating()
+                    true
+                }
+            )
+        }
+    ) {
+        repeat(maxStars) { index ->
+            Icon(
+                imageVector = if (index < rating) Icons.Filled.Star else Icons.Outlined.Star,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+// 2. Deterministic Compose UI Test + Animation Clock Control
+class ProductCardUiTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun clickingProductCard_triggersCallback_andHasAccessibleState() {
+        var clicked = false
+        composeRule.setContent {
+            LenskartTheme {
+                ProductCard(
+                    product = Product(1L, "Ray-Ban Aviator", 12999, "", inStock = true),
+                    onClick = { clicked = true }
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithText("Ray-Ban Aviator")
+            .assertIsDisplayed()
+            .performClick()
+
+        assertTrue(clicked)
+    }
+
+    @Test
+    fun controlledAnimation_advancesDeterministically() {
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent { AnimatedOfferBadge() }
+
+        composeRule.mainClock.advanceTimeBy(300)
+        composeRule.onNodeWithText("50% OFF").assertIsDisplayed()
+    }
+}
+```
+
+## Lenskart-inspired scenario
+Checkout accessibility checklist:
+- Section titles marked with `Modifier.semantics { heading() }` for fast TalkBack heading jumps.
+- Promo discount live total marked with `Modifier.semantics { liveRegion = LiveRegionMode.Polite }` so TalkBack announces `"New total ₹10,999"` automatically after applying a coupon without stealing focus.
+- Small icon buttons maintain minimum `48.dp` touch target size automatically via Material 3 `minimumInteractiveComponentSize()`.
+
+## Common mistakes
+- **Testing only via `Modifier.testTag()` everywhere:** Leaves missing `contentDescription`s and broken unmerged TalkBack nodes undetected until QA or production.
+- **Querying merged children without `useUnmergedTree = true`:** Inside containers that merge descendants (`Button`, `Card`), query inner nodes with `onNodeWithTag("price", useUnmergedTree = true)` when inspecting an individual sub-element.
+- **Letting infinite animations (`InfiniteTransition`) hang `waitForIdle()`:** Note that infinite animations don't block `waitForIdle()`, or control them explicitly with `composeRule.mainClock.autoAdvance = false`.
+- **Small custom touch targets (`24.dp` clickable box):** Fails Play Store / Accessibility Scanner minimum `48.dp` target checks.
+
+## Internals & performance
+- Compose builds the Semantics configuration lazily and keeps a lightweight merged/unmerged view (`SemanticsNode`), so accessibility metadata adds negligible overhead during normal rendering.
+- Because `ComposeTestRule` runs synchronously on the test main thread with virtual frame clocks, Compose UI tests execute significantly faster and less flakily than traditional `View` `IdlingResource` waits.
+
+## Quick revision
+- `ComposeTestRule` (`createComposeRule()` / `createAndroidComposeRule`) queries the **Semantics Tree**.
+- Prefer semantic matchers (`onNodeWithText`, `onNodeWithContentDescription`, roles) over `testTag` so tests validate accessibility simultaneously.
+- Use `Modifier.semantics(mergeDescendants = true)` to unify composite cards into clean TalkBack stops, and `liveRegion` / `heading()` for dynamic totals and sections.
+- Pause and step `composeRule.mainClock` (`autoAdvance = false` + `advanceTimeBy(...)`) to test animations deterministically.
+
+<QuickCheck
+  question="Why should Compose UI tests prefer semantic matchers (onNodeWithText, onNodeWithContentDescription) over Modifier.testTag() when possible?"
+  options={[
+    "testTag cannot be used in Android instrumented tests",
+    "Semantic matchers verify real accessibility labels and behavior that TalkBack users depend on",
+    "testTag slows down release builds by 50%",
+    "ComposeTestRule ignores testTag nodes"
+  ]}
+  correctIndex={1}
+  explanation="Using user-visible text and contentDescription in tests simultaneously verifies that your screen is accessible to screen-reader users."
+/>
+
+## References
+- [Testing your Compose layout](https://developer.android.com/develop/ui/compose/testing)
+- [Accessibility in Jetpack Compose](https://developer.android.com/develop/ui/compose/accessibility)
+- [Semantics in Compose](https://developer.android.com/develop/ui/compose/semantics)

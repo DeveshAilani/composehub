@@ -1,0 +1,261 @@
+export const meta = {
+  slug: 'database-offline-projects-blueprints',
+  title: 'Database Practical Blueprints: Notes App, Offline News, Outbox Sync, TTL & Conflicts',
+  module: '6-6-database-projects',
+  difficulty: 'intermediate',
+  estimatedMinutes: 16,
+  tags: ['room-project', 'notes-app', 'offline-news', 'remotemediator', 'outbox-sync', 'cache-expiration', 'conflict-resolution'],
+  prerequisites: ['room-datastore-persistence', 'offline-first-ssot-sync-caching'],
+  related: ['database-sql-room-internals-prep', 'datastore-preferences-proto-internals', 'mvvm-viewmodel'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 06',
+  guideTopic: '6.6',
+  order: 1,
+}
+
+# Database Practical Blueprints: Notes App, Offline News, Outbox Sync, TTL & Conflicts
+
+## Concept
+Theory turns into interview confidence when you can write the actual Room entities, `RemoteMediator`, Outbox `CoroutineWorker`, TTL cleanup DAO queries, and version-check conflict resolvers from scratch. This practical blueprint packs all five real-world database modules into clean, copy-ready Kotlin slices.
+
+<Callout type="memory" title="Memory Hook: Five Production Blueprints">
+1. **Notes App**: Room soft-delete (`isDeleted`) + search `Flow` + `SavedStateHandle` query.
+2. **Offline News**: Paging 3 `RemoteMediator` + `RemoteKeys` inside `db.withTransaction {}`.
+3. **Outbox Worker**: Room `OutboxEntity` drained sequentially by `WorkManager` with `idempotencyKey`.
+4. **TTL Cache Expiration**: `expiresAtMillis` column + DAO delete purge + stale-while-revalidate check.
+5. **Conflict Resolution**: `version` check (`If-Match` / `409 Conflict`) + three-way field merge.
+</Callout>
+
+## Why
+In senior machine-coding and architecture interviews, interviewers frequently ask you to sketch an offline news reader, an atomic Outbox worker, or a cache-expiration policy on a whiteboard or IDE. Having clean, idiomatic Kotlin patterns ready prevents subtle mistakes like clearing Paging keys outside a transaction or leaking deleted notes before sync completes.
+
+## How it works
+
+### 1. Blueprint 1 — Notes App Using Room (Soft Delete & Search)
+Never hard-delete an offline note before the server learns about the deletion—otherwise the next sync pulls the deleted note straight back from the backend! Use an `isDeleted: Boolean` tombstone column filtered out by DAO `WHERE isDeleted = 0` queries until confirmed by sync.
+
+### 2. Blueprint 2 — Offline News App (`RemoteMediator` + `PagingSource`)
+Paging 3 integrates natively with Room via `PagingSource<Int, ArticleEntity>`. A `RemoteMediator` fetches pages from Retrofit and writes both articles and `RemoteKeysEntity(articleId, prevKey, nextKey)` inside a single `database.withTransaction {}` so fast scrolling and offline reopening resume seamlessly.
+
+### 3. Blueprint 3 — Data Synchronization (`Outbox` Worker)
+A dedicated `OutboxSyncWorker` reads pending operations ordered by `createdAtMillis ASC`, attaches the saved `idempotencyKey` header, deletes completed operations, and triggers `Result.retry()` on transient I/O or `5xx` errors while marking `4xx` rejections as `FAILED`.
+
+### 4. Blueprint 4 — Cache Expiration (`expiresAtMillis` DAO Cleanup)
+Store `fetchedAtMillis` and `expiresAtMillis` on cached entities. Serve cached rows immediately if offline, trigger background refresh when `now > expiresAtMillis`, and run periodic DAO cleanup (`DELETE FROM cached_articles WHERE expiresAtMillis < :cutoffMillis AND isBookmarked = 0`) so user bookmarks survive cache purges.
+
+### 5. Blueprint 5 — Conflict Resolution (Version Check & Three-Way Merge)
+Store `baseVersion` (last synced server version) alongside `baseTitle`/`baseBody` (last synced server snapshot). When saving hits `409 Conflict`, compare `(base, local, server)`: if only one side edited a field, auto-merge cleanly; if both sides edited the same field, surface an explicit conflict choice to the user.
+
+## Code example
+
+### Blueprint 1: Notes App with Room Soft Delete & Reactive Search
+```kotlin
+@Entity(tableName = "notes", indices = [Index(value = ["updatedAtMillis"])])
+data class NoteEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val body: String,
+    val baseBody: String,         // Snapshot at last sync for 3-way merge
+    val version: Long,
+    val isDeleted: Boolean = false,
+    val isDirty: Boolean = false,
+    val updatedAtMillis: Long
+)
+
+@Dao
+interface NoteDao {
+    @Query(
+        """
+        SELECT * FROM notes
+        WHERE isDeleted = 0
+          AND (:query = '' OR title LIKE '%' || :query || '%' OR body LIKE '%' || :query || '%')
+        ORDER BY updatedAtMillis DESC
+        """
+    )
+    fun observeNotes(query: String): Flow<List<NoteEntity>>
+
+    @Upsert
+    suspend fun upsert(note: NoteEntity)
+
+    @Query("UPDATE notes SET isDeleted = 1, isDirty = 1, updatedAtMillis = :nowMillis WHERE id = :id")
+    suspend fun softDelete(id: String, nowMillis: Long)
+}
+
+class NotesViewModel(
+    private val dao: NoteDao,
+    private val savedStateHandle: SavedStateHandle
+) : ViewModel() {
+
+    private val searchQuery = savedStateHandle.getStateFlow("query", "")
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val notes: StateFlow<List<NoteEntity>> = searchQuery
+        .flatMapLatest { q -> dao.observeNotes(q.trim()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun onQueryChange(q: String) { savedStateHandle["query"] = q }
+}
+```
+
+### Blueprint 2: Offline News Reader (`RemoteMediator` + Room SSOT)
+```kotlin
+@Entity(tableName = "news_articles")
+data class ArticleEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val summary: String,
+    val publishedAtMillis: Long,
+    val fetchedAtMillis: Long,
+    val expiresAtMillis: Long,
+    val isBookmarked: Boolean = false
+)
+
+@Entity(tableName = "article_remote_keys")
+data class RemoteKeysEntity(
+    @PrimaryKey val articleId: String,
+    val prevKey: Int?,
+    val nextKey: Int?
+)
+
+@Dao
+interface NewsDao {
+    @Query("SELECT * FROM news_articles ORDER BY publishedAtMillis DESC")
+    fun pagingSource(): PagingSource<Int, ArticleEntity>
+
+    @Upsert
+    suspend fun upsertAll(articles: List<ArticleEntity>)
+
+    // Blueprint 4: TTL expiration purge while preserving user bookmarks!
+    @Query("DELETE FROM news_articles WHERE expiresAtMillis < :nowMillis AND isBookmarked = 0")
+    suspend fun purgeExpiredUnbookmarked(nowMillis: Long): Int
+}
+
+@OptIn(ExperimentalPagingApi::class)
+class NewsRemoteMediator(
+    private val api: NewsApi,
+    private val db: NewsDatabase,
+    private val clock: () -> Long
+) : RemoteMediator<Int, ArticleEntity>() {
+
+    override suspend fun initialize(): InitializeAction {
+        val cacheTimeoutMs = 15 * 60_000L
+        val lastUpdated = db.remoteKeysDao().lastFetchedMillis() ?: 0L
+        return if (clock() - lastUpdated <= cacheTimeoutMs) {
+            InitializeAction.SKIP_INITIAL_REFRESH
+        } else {
+            InitializeAction.LAUNCH_INITIAL_REFRESH
+        }
+    }
+
+    override suspend fun load(loadType: LoadType, state: PagingState<Int, ArticleEntity>): MediatorResult {
+        val page = when (loadType) {
+            LoadType.REFRESH -> 1
+            LoadType.PREPEND -> return MediatorResult.Success(endOfPaginationReached = true)
+            LoadType.APPEND -> {
+                val lastItem = state.lastItemOrNull()
+                    ?: return MediatorResult.Success(endOfPaginationReached = false)
+                val keys = db.remoteKeysDao().remoteKeysByArticleId(lastItem.id)
+                keys?.nextKey ?: return MediatorResult.Success(endOfPaginationReached = true)
+            }
+        }
+
+        return try {
+            val response = api.getTopHeadlines(page = page, pageSize = state.config.pageSize)
+            val endReached = response.articles.isEmpty()
+            val now = clock()
+
+            db.withTransaction {
+                if (loadType == LoadType.REFRESH) {
+                    db.remoteKeysDao().clearAll()
+                    db.newsDao().purgeExpiredUnbookmarked(now)
+                }
+                val keys = response.articles.map { dto ->
+                    RemoteKeysEntity(
+                        articleId = dto.id,
+                        prevKey = if (page == 1) null else page - 1,
+                        nextKey = if (endReached) null else page + 1
+                    )
+                }
+                db.remoteKeysDao().insertAll(keys)
+                db.newsDao().upsertAll(
+                    response.articles.map { it.toEntity(fetchedAt = now, expiresAt = now + 24 * 3600_000L) }
+                )
+            }
+            MediatorResult.Success(endOfPaginationReached = endReached)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            MediatorResult.Error(e)
+        } catch (e: HttpException) {
+            MediatorResult.Error(e)
+        }
+    }
+}
+```
+
+### Blueprint 3 & 5: Outbox Sync Worker + Version Conflict Resolver
+```kotlin
+sealed interface MergeResult {
+    data class AutoMerged(val mergedTitle: String, val mergedBody: String, val nextVersion: Long) : MergeResult
+    data class NeedsUserChoice(val localBody: String, val serverBody: String, val serverVersion: Long) : MergeResult
+}
+
+fun resolveNoteConflict(
+    baseTitle: String,
+    baseBody: String,
+    localNote: NoteEntity,
+    serverTitle: String,
+    serverBody: String,
+    serverVersion: Long
+): MergeResult {
+    val localEditedTitle = localNote.title != baseTitle
+    val serverEditedTitle = serverTitle != baseTitle
+    val localEditedBody = localNote.body != baseBody
+    val serverEditedBody = serverBody != baseBody
+
+    // If both modified the exact same field differently, ask the user instead of silently dropping edits
+    if ((localEditedTitle && serverEditedTitle && localNote.title != serverTitle) ||
+        (localEditedBody && serverEditedBody && localNote.body != serverBody)
+    ) {
+        return MergeResult.NeedsUserChoice(localNote.body, serverBody, serverVersion)
+    }
+
+    val mergedTitle = if (localEditedTitle) localNote.title else serverTitle
+    val mergedBody = if (localEditedBody) localNote.body else serverBody
+    return MergeResult.AutoMerged(mergedTitle, mergedBody, serverVersion)
+}
+```
+
+## Common mistakes & Best practices
+- **Purging all cached news rows including user bookmarks during `REFRESH`**: Always split user-owned state (`user_bookmarks(articleId)`) into its own table or protect `WHERE isBookmarked = 0` during cache eviction.
+- **Not passing `If-Match` / `version` on updates**: Blindly overwriting server rows with `PUT` silently erases changes made on another device (classic lost-update bug).
+- **Running `RemoteMediator.load` deletes outside `db.withTransaction {}`**: If the second insert throws or gets cancelled, `remote_keys` and `news_articles` fall out of sync and break pagination.
+- **Escaping `%` or `_` unguarded in SQL `LIKE` queries**: Searching for `"50%"` matches `"500"` unless wildcards are sanitized or an FTS4/FTS5 virtual table is used for large text datasets.
+
+## Internals & performance
+- **Why `PagingSource` invalidates automatically on `NewsDao.upsertAll`**: Room's `LimitOffsetPagingSource` registers an `InvalidationTracker.Observer` on `news_articles`. When `RemoteMediator` commits inside `db.withTransaction {}`, `PagingSource` invalidates cleanly and Paging 3 diffs the new list on a background dispatcher with zero dropped scroll position.
+
+## Quick revision
+- **Notes App**: Use soft deletes (`isDeleted = 1`) until remote sync confirms deletion, and drive search reactively via `SavedStateHandle` + `flatMapLatest`.
+- **Offline News**: Wrap `RemoteKeys` + `ArticleEntity` writes inside `db.withTransaction {}` inside `RemoteMediator`.
+- **Cache Expiration**: Persist `expiresAtMillis` and guard user bookmarks during TTL cleanup queries.
+- **Conflict Resolution**: Track `baseVersion` + `baseSnapshot` so non-overlapping field edits auto-merge while overlapping edits surface cleanly to the user.
+
+<QuickCheck
+  question={'In an offline-capable Notes app, why should deleting a note offline execute a soft delete (isDeleted = 1) instead of an immediate SQL DELETE?'}
+  options={[
+    "SQLite forbids DELETE statements inside Room transactions",
+    "If you immediately delete the row locally before syncing, the next server pull re-inserts the note from the backend or the Outbox worker loses the record of what to delete",
+    "Soft deletes reduce SQLite file size immediately without VACUUM",
+    "Room InvalidationTracker ignores SQL DELETE queries"
+  ]}
+  correctIndex={1}
+  explanation="An offline deletion must persist as a tombstone (or an Outbox DELETE operation) until the backend confirms deletion. Otherwise, the UI hides the deletion temporarily only for the next background fetch to restore the note from the server."
+/>
+
+## References
+- [Paging 3 with Room & RemoteMediator](https://developer.android.com/topic/libraries/architecture/paging/v3-network-db)
+- [Offline-First Architecture Guide](https://developer.android.com/topic/architecture/data-layer/offline-first)
+- [Room Full-Text Search (`@Fts4`)](https://developer.android.com/training/data-storage/room/defining-data#fts)

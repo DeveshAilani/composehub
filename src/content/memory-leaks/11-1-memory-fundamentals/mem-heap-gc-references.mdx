@@ -1,0 +1,246 @@
+export const meta = {
+  slug: 'mem-heap-gc-references',
+  title: 'Memory Fundamentals: Heap & Stack, ART Garbage Collection, References & LMK',
+  module: '11-1-memory-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 14,
+  tags: ['art', 'gc', 'cmc', 'userfaultfd', 'references', 'lmkd', 'memory-pressure', 'Q53'],
+  prerequisites: ['jvm-art-memory-allocation'],
+  related: ['mem-leaks-oom-scenarios', 'mem-bitmap-collections-tuning', 'mem-production-scenarios'],
+  isImportant: true,
+  interviewQuestions: ['Q53'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 11',
+  guideTopic: '11.1',
+  order: 1,
+}
+
+# Memory Fundamentals: Heap & Stack, ART Garbage Collection, References & LMK
+
+## Concept
+Every Android process runs inside **ART (Android Runtime)** over Linux virtual memory. To diagnose slow frames, `OutOfMemoryError` crashes, and silent background kills, you need a clear mental model of Thread Stacks (fast per-call frames), the Managed Heap (Kotlin/Java objects), the Native Heap (C/C++, JNI, and Android 8.0+ Bitmap pixels), and how **ART Garbage Collection** and Linux **`lmkd`** reclaim memory under pressure.
+
+<Callout type="memory" title="Memory Hook: Stack vs Managed Heap vs Native Heap">
+1. **Thread Stack (~1 MB per thread):** Stores local primitives and object references; freed automatically on method return with zero GC work.
+2. **Managed Heap (ART):** Allocates objects via fast bump-pointer **`RegionTLAB`** and collects unreachable graphs using **Generational CC / CMC (`userfaultfd`)**.
+3. **Native Heap + `lmkd`:** Holds JNI/Skia and Android 8+ Bitmap pixels; Linux `lmkd` kills cached processes by `oom_score_adj` when system RAM runs low.
+</Callout>
+
+## Why
+At 60–120fps (`16.6 ms` to `8.3 ms` per frame), allocating hundreds of short-lived objects inside scroll or draw paths triggers frequent young-generation GCs, while leaking or over-retaining memory raises your app's **PSS (Proportional Set Size)** and moves your process closer to Linux **`lmkd`** termination when the user switches apps. Senior engineers distinguish between Java heap limits, native memory pressure, and system-wide RAM pressure before reaching for fixes.
+
+## How it works
+
+### 1. Heap and Stack, and Object Allocation
+- **Thread Stack:** Every thread owns a private call stack storing stack frames (local primitives like `Int`, `Boolean`, and references pointing to objects on the heap). Returning from a function pops the stack frame in O(1) time without GC involvement. Deep unbounded recursion exhausts stack space and throws `StackOverflowError`.
+- **Managed Heap (Java/Kotlin Heap):** Shared across all threads in the app process. ART bounds this heap per device (`Runtime.getRuntime().maxMemory()`, typically 192 MB–512+ MB depending on device RAM class).
+- **Object Allocation (`RegionTLAB` vs `LOS`):**
+  - Small objects allocate inside a thread-local buffer called **`RegionTLAB`** (Thread-Local Allocation Buffer) via a **bump-pointer** (`top += size`), avoiding global lock contention across threads.
+  - Objects 32 KB or larger (such as large `ByteArray`s, `IntArray`s, or huge `Bitmap` wrappers on legacy APIs) bypass TLABs and enter the **Large Object Space (`LOS`)**, which uses dedicated pages so large blocks are not repeatedly copied during compaction.
+- **Native Heap & Zygote COW:** Processes fork from **Zygote**, sharing preloaded framework memory pages via **Copy-on-Write (COW)** until modified. C++ libraries, Skia rendering buffers, and **Bitmap pixel buffers** (since Android 8.0 Oreo) live on the **Native Heap**, which counts toward total system RAM and `lmkd` pressure even when Java heap usage looks small.
+
+### 2. Memory Management & ART Garbage Collection
+Android does not swap dirty memory pages to flash storage like desktop OSes; instead, it uses **`zRAM`** (compressed in-RAM swap) and aggressively keeps cached processes alive until RAM is needed.
+
+Inside your process, ART determines eligibility for collection via **Reachability Analysis from GC Roots**:
+- **GC Roots** are always-alive starting points: static fields, active thread stack variables/parameters, JNI global references, and running system/thread objects.
+- Any object reachable along a chain of **strong references** from a GC Root stays alive; unreachable cycles (Object A pointing to Object B, neither reachable from any root) are still reclaimed cleanly.
+
+ART's collector architecture evolved to minimize **Stop-The-World (STW)** pauses and heap fragmentation:
+1. **Generational Concurrent Copying (CC) (Android 8.0+ / Generational in 10+):** Splits objects into young and tenured generations, using software **read barriers** so mutator threads always observe moved object locations while GC copies live objects concurrently.
+2. **Concurrent Mark-Compact (CMC) & Generational CMC (`userfaultfd`, Android 13/14–16+):** Replaces expensive per-read software barriers with Linux kernel **`userfaultfd` (UFFD)** page-fault handling. During compaction, if an app thread touches a page actively being compacted, the kernel traps the access via `userfaultfd` and ART resolves that page immediately—reducing CPU overhead, STW pauses, and peak memory footprint.
+
+<KotlinDiagram
+  type="jvm-art-memory"
+  caption="Compare Stack, Managed Heap (RegionTLAB & LOS), and Native Heap across ART execution."
+/>
+
+### 3. Strong, Weak, Soft, and Phantom References
+Kotlin/Java exposes four reference strengths under `java.lang.ref`:
+
+| Reference Type | GC Behavior | Typical Android Use Case | Gotcha / Best Practice |
+|---|---|---|---|
+| **Strong (`val x = Foo()`)** | Never collected while reachable from a GC Root | Normal app objects, ViewModel state | Retaining an `Activity` in a singleton leaks the whole View tree |
+| **`WeakReference<T>`** | Collected on the next GC cycle once no strong refs remain | `Handler` -> `Activity` guards, LeakCanary `KeyedWeakReference` | Always check `.get()` for `null`; never rely on it as a cache |
+| **`SoftReference<T>`** | Kept until memory runs low; ART clears aggressively under pressure | Legacy caches (discouraged on Android) | **Avoid for caching**: ART clears `SoftReference`s too eagerly or unevenly; use `android.util.LruCache` with bounded byte size |
+| **`PhantomReference<T>`** | `.get()` always returns `null`; enqueued to `ReferenceQueue` after finalization | Triggering post-mortem native resource cleanup | On API 33+, prefer **`java.lang.ref.Cleaner`** / **`android.system.SystemCleaner`** over deprecated `finalize()` |
+
+### 4. Memory Pressure & Low Memory Killer (`lmkd`)
+- **`ComponentCallbacks2.onTrimMemory(level)`:** Lets your app proactively release caches when UI leaves the screen or background pressure rises.
+  - **Important Android 14+ (API 34+) update:** The OS stopped delivering legacy running/moderate/complete trim callbacks (`TRIM_MEMORY_RUNNING_LOW`, `TRIM_MEMORY_MODERATE`, `TRIM_MEMORY_COMPLETE`, deprecated in API 35) because frequent foreground trimming caused CPU thrashing. Rely primarily on **`TRIM_MEMORY_UI_HIDDEN`** (drop UI/image caches when the user leaves your app) and **`TRIM_MEMORY_BACKGROUND`** (shed background caches).
+- **Low Memory Killer Daemon (`lmkd`):** Uses Linux **PSI (Pressure Stall Information)** memory-pressure stalls and process **`oom_score_adj`** rankings (foreground UI < visible/foreground service < cached background processes) to terminate processes cleanly when RAM/zRAM saturates. Cached apps using excessive RSS/PSS are evicted first, triggering a cold start next time the user returns.
+
+## Code example
+```kotlin
+import android.app.Activity
+import android.app.Application
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
+import android.util.LruCache
+import java.lang.ref.ReferenceQueue
+import java.lang.ref.WeakReference
+
+// 1. Bounded cache + Android 14+ compliant onTrimMemory handling
+class ThumbnailMemoryCache(maxSizeBytes: Int) : ComponentCallbacks2 {
+    private val cache = object : LruCache<String, ByteArray>(maxSizeBytes) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size
+    }
+
+    fun put(key: String, bytes: ByteArray) {
+        cache.put(key, bytes)
+    }
+
+    fun get(key: String): ByteArray? = cache.get(key)
+
+    override fun onTrimMemory(level: Int) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
+                // Process is cached in background: release all cached bytes to avoid lmkd kill
+                cache.evictAll()
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                // UI hidden: trim half the memory cache immediately
+                cache.trimToSize(cache.maxSize() / 2)
+            }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+    @Deprecated("Deprecated in API 34+")
+    override fun onLowMemory() {
+        cache.evictAll()
+    }
+}
+
+// 2. WeakReference + ReferenceQueue (the core mechanism behind lifecycle leak watchers)
+class TrackedWeakRef<T : Any>(
+    val tag: String,
+    referent: T,
+    queue: ReferenceQueue<T>
+) : WeakReference<T>(referent, queue)
+
+fun registerCacheCallbacks(app: Application, cache: ThumbnailMemoryCache) {
+    app.registerComponentCallbacks(cache)
+}
+```
+
+## Common mistakes & Best practices
+- **Calling `System.gc()` to "free memory":** It is only a hint to ART, can trigger unnecessary STW/compaction work, causes frame drops, and never reclaims leaked objects that are still reachable.
+- **Using `SoftReference` instead of `LruCache`:** ART clears `SoftReference`s unpredictably during minor pressure; always bound in-memory caches by explicit byte/entry size with `LruCache`.
+- **Relying on `TRIM_MEMORY_RUNNING_LOW` on Android 14+:** That callback is no longer dispatched on API 34+; react to `TRIM_MEMORY_UI_HIDDEN` and `TRIM_MEMORY_BACKGROUND`, and keep foreground allocations lean by design.
+- **Overriding `finalize()`:** Finalizers delay reclamation across at least two GC cycles and run on a single `FinalizerDaemon` thread (risking `TimeoutException`). Prefer `AutoCloseable.use {}` deterministically, or `SystemCleaner` (API 33+) for safety-net native cleanup.
+
+## Internals & performance
+- **Inspecting true memory cost (`dumpsys meminfo`):** Look at **PSS (Proportional Set Size)** (private RAM + your proportional share of shared Zygote/library pages) and **Private Dirty** RAM rather than total VSS. A high **Native Heap** or **Graphics** column points to Bitmaps, RenderThread buffers, or C++/JNI leaks rather than Kotlin object leaks.
+- **Why `android:largeHeap="true"` is rarely a cure:** It raises the Java heap ceiling for apps like photo/video editors, but increases worst-case GC work and makes your process much more likely to be killed by `lmkd` when backgrounded.
+
+## Interview Q&A
+
+### Q53. How does garbage collection work in Android?
+
+Android apps run on **ART (Android Runtime)**, which manages the Java/Kotlin heap using tracing garbage collection rooted in **Reachability Analysis**:
+
+1. **GC Roots & Reachability:** ART treats static fields, active thread stack variables/parameters, and JNI globals as **GC Roots**. During a collection cycle, ART traverses strong references starting from GC Roots. Any object unreachable from a GC Root (including isolated reference cycles) is reclaimed; any object with an accidental strong path from a root (a **memory leak**) cannot be freed.
+2. **Fast Allocation (`RegionTLAB` & `LOS`):** Normal small objects allocate lock-free inside per-thread **`RegionTLAB`** buffers via bump-pointer allocation, while allocations `>= 32 KB` go into the **Large Object Space (`LOS`)** to avoid copying giant buffers during compaction.
+3. **Generational CC & CMC (`userfaultfd`):** Since Android 8.0, ART moved away from long stop-the-world pauses to **Concurrent Copying (CC)** (with generational minor sweeps for young objects). On modern Android kernels (Android 13/14–16+), ART rolls out **Concurrent Mark-Compact (CMC)** and Generational CMC backed by Linux `userfaultfd`, handling page compaction concurrently via kernel page faults without software read-barrier penalties on every object load.
+4. **Why GC cannot fix bad architecture:** Calling `System.gc()` is merely an unreliable hint and hurts frame pacing. Managing memory pressure means preventing allocations in hot paths (`onDraw`, list scroll), bounding caches (`LruCache`), sizing bitmaps properly, and clearing lifecycle references—especially since Android 8.0+ Bitmap pixels sit in native memory alongside `lmkd` RAM accounting.
+
+#### Simple Example
+```kotlin
+fun processUserSession() {
+    // 'tempBuffer' lives on the Managed Heap; its reference lives on the Thread Stack
+    val tempBuffer = ByteArray(1024)
+    val greeting = "Welcome, ${tempBuffer.size}"
+    println(greeting)
+} // Stack frame pops here: 'tempBuffer' and 'greeting' lose all GC Root paths and become eligible for Young-Gen GC
+```
+
+#### Mid-Level Example
+```kotlin
+import android.graphics.Bitmap
+import android.util.LruCache
+
+// Bounded LruCache prevents unbounded heap growth while letting GC reclaim evicted bitmaps cleanly
+class FramePreviewCache {
+    private val maxKb = (Runtime.getRuntime().maxMemory() / 1024).toInt() / 8
+
+    private val memoryCache = object : LruCache<String, Bitmap>(maxKb) {
+        override fun sizeOf(key: String, bitmap: Bitmap): Int {
+            return bitmap.allocationByteCount / 1024
+        }
+    }
+
+    fun save(id: String, bitmap: Bitmap) {
+        if (get(id) == null) memoryCache.put(id, bitmap)
+    }
+
+    fun get(id: String): Bitmap? = memoryCache.get(id)
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import java.lang.ref.Cleaner
+import java.lang.ref.ReferenceQueue
+import java.lang.ref.WeakReference
+
+// Production pattern: never rely on finalize() or System.gc() for native buffers.
+// Combine explicit AutoCloseable.close() with API 33+ Cleaner (backed by PhantomReference)
+// and ensure the cleaning State NEVER holds a strong reference back to NativeDecoder!
+class NativeDecoderHandle(private val nativePtr: Long) : AutoCloseable {
+    private class ReleaseState(private var ptr: Long) : Runnable {
+        override fun run() {
+            if (ptr != 0L) {
+                freeNativeMemory(ptr)
+                ptr = 0L
+            }
+        }
+        private fun freeNativeMemory(address: Long) { /* JNI free() */ }
+    }
+
+    private val state = ReleaseState(nativePtr)
+    private val cleanable = sharedCleaner.register(this, state)
+
+    override fun close() {
+        cleanable.clean() // Deterministic immediate cleanup when caller finishes
+    }
+
+    companion object {
+        private val sharedCleaner: Cleaner = Cleaner.create()
+
+        // Demonstrating how leak detectors observe GC without holding objects alive
+        fun <T : Any> observeReclamation(target: T, queue: ReferenceQueue<T>): WeakReference<T> {
+            return WeakReference(target, queue)
+        }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Answer (Q53)">
+"Android apps run on ART, which allocates small objects fast via thread-local `RegionTLAB` bump pointers and collects dead objects by tracing reachability from GC Roots like static fields, thread stacks, and JNI globals. Modern ART uses Generational Concurrent Copying and, on newer kernels, `userfaultfd`-based Concurrent Mark-Compact (CMC) to keep stop-the-world pauses tiny and compact the heap without heavy read-barrier overhead. GC only reclaims unreachable objects—it cannot collect leaked references—and `System.gc()` is just an unreliable hint, so reducing memory pressure comes down to avoiding hot-path churn, bounding `LruCache`s, downsampling native-heap bitmaps, and dropping UI references on lifecycle exit."
+</Callout>
+
+## Quick revision
+- **Thread Stack** = call frames + primitives + references (freed instantly on return); **Managed Heap** = ART objects (`RegionTLAB` + `LOS`); **Native Heap** = JNI + Android 8+ Bitmap pixels.
+- **ART GC** traces from **GC Roots** using Generational CC and `userfaultfd`-backed **CMC**; `System.gc()` is not a fix for memory pressure.
+- **References:** Strong (retains) → Soft (avoid for caches; use `LruCache`) → Weak (lifecycle guards/Watchers) → Phantom / `Cleaner` (API 33+ post-mortem cleanup).
+- **`onTrimMemory` (Android 14+):** Focus on `TRIM_MEMORY_UI_HIDDEN` and `TRIM_MEMORY_BACKGROUND`; `lmkd` kills high-`oom_score_adj` processes via Linux PSI.
+
+<QuickCheck
+  question={'Why does Android discourage using SoftReference caches and calling System.gc() to relieve memory pressure?'}
+  options={[
+    'SoftReference throws OutOfMemoryError whenever allocated on a background thread',
+    'ART clears SoftReferences unpredictably and System.gc() is an unreliable hint that triggers wasteful work without freeing reachable leaks',
+    'System.gc() only frees Native Heap Bitmap pixels and ignores Kotlin objects',
+    'SoftReferences leak Thread Stacks across configuration changes'
+  ]}
+  correctIndex={1}
+  explanation="ART reclaims SoftReferences aggressively and inconsistently under pressure, whereas a byte-sized LruCache gives predictable eviction. Calling System.gc() does not guarantee immediate reclamation and never frees objects still reachable from a GC Root."
+/>
+
+## References
+- [Overview of Android Memory Management](https://developer.android.com/topic/performance/memory-overview)
+- [Implementing ART Garbage Collection (AOSP)](https://source.android.com/docs/core/runtime/gc-debug)
+- [Manage Your App's Memory & onTrimMemory (Android Developers)](https://developer.android.com/topic/performance/memory)
+- [Low Memory Killer Daemon (`lmkd` — AOSP)](https://source.android.com/docs/core/perf/lmkd)

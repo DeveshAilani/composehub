@@ -1,0 +1,250 @@
+export const meta = {
+  slug: 'arch-solid-design-principles',
+  title: 'SOLID, DRY, KISS, YAGNI & Composition vs Inheritance',
+  module: '5-1-design-principles',
+  difficulty: 'intermediate',
+  estimatedMinutes: 14,
+  tags: ['solid', 'dry', 'kiss', 'yagni', 'separation-of-concerns', 'dependency-inversion', 'composition', 'Q34'],
+  prerequisites: [],
+  related: ['patterns-fundamentals-categories', 'clean-architecture-layers-usecases', 'patterns-factory-deep-dive', 'mvvm-viewmodel'],
+  isImportant: true,
+  interviewQuestions: ['Q34'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 05',
+  guideTopic: '5.1',
+  order: 1,
+}
+
+# SOLID, DRY, KISS, YAGNI & Composition vs Inheritance
+
+## Concept
+Good Android architecture starts with timeless **software design principles** long before you choose MVVM, MVI, or Hilt. **SOLID** structures classes and boundaries so changes stay localized, **Separation of Concerns** keeps UI rendering away from networking and storage, **DRY/KISS/YAGNI** prevent over-engineering, and **Composition over Inheritance** avoids rigid `BaseActivity` hierarchies by assembling small, testable behaviors.
+
+<Callout type="memory" title="Memory Hook: Principles Before Frameworks">
+Frameworks and UI toolkits rotate every few years (XML to Compose, AsyncTask to Coroutines, Dagger to Hilt). **SOLID** and **Composition** protect your business rules so SDK swaps only touch the outer adapter layer, never your ViewModels or domain logic.
+</Callout>
+
+## Why
+In fast-growing Android apps, most slowdowns come from **coupled changes**: adding a new payment provider forces edits inside checkout UI, analytics, and error dialogs; changing a Retrofit DTO breaks six screens; or subclassing a bloated `BaseFragment` forces unrelated screens to inherit permissions logic they do not use. Design principles give you concrete tests to detect and fix coupling early.
+
+## How it works
+
+### 1. The Five SOLID Principles
+- **Single Responsibility (SRP)**: A class should have **one cohesive reason to change** (one actor or responsibility), not necessarily one method. Splitting UI state coordination (`ViewModel`) from HTTP mapping (`Repository`) keeps changes isolated.
+- **Open/Closed (OCP)**: Modules should be **open for extension, closed for modification**. Adding a new payment gateway or analytics sink should mean adding a new implementation class, not rewriting a 300-line `when` branch in stable checkout code.
+- **Liskov Substitution (LSP)**: Any subtype must **honor its parent contract** without surprises—no throwing `UnsupportedOperationException` for required methods, weakening return guarantees, or breaking expected side effects.
+- **Interface Segregation (ISP)**: Prefer **focused, client-specific interfaces** over fat god-interfaces. If only two gateways support instant refunds, separate `RefundableGateway` from `PaymentGateway`.
+- **Dependency Inversion (DIP)**: High-level policy owns the abstraction; low-level infrastructure depends on it. Your `:feature:checkout` domain defines `PaymentGateway`, and `:core:payments-razorpay` implements it.
+
+### 2. Separation of Concerns (SoC)
+Divide the app so each layer changes for its own reason:
+1. **UI Layer (Composables / Activities)**: Renders immutable state and forwards user actions.
+2. **State & Business Layer (ViewModels / UseCases)**: Coordinates screen flows and business rules.
+3. **Data & Infrastructure Layer (Repositories / SDK Adapters)**: Talks to Room, Retrofit, and third-party SDKs.
+
+### 3. DRY, KISS, and YAGNI (Avoiding Over-Engineering)
+- **DRY (Don't Repeat Yourself)**: Every piece of **business knowledge** should have one authoritative source (for example, tax calculation or price formatting). Avoid forcing two unrelated flows into one helper just because their code temporarily looks similar—**duplication is cheaper than the wrong abstraction**.
+- **KISS (Keep It Simple, Stupid)**: Choose the simplest readable design that meets real needs. A 15-line `ViewModel` call to a repository beats five pass-through use-case interfaces that add zero logic.
+- **YAGNI (You Aren't Gonna Need It)**: Do not build a dynamic plugin framework or generic multi-factory hierarchy for a single payment provider today; keep a clean interface boundary so you can expand when the second provider actually arrives.
+
+### 4. Composition vs Inheritance
+Inheritance (`class CheckoutActivity : BaseNetworkActivity()`) creates **compile-time coupling**: child classes silently inherit lifecycle hooks, state fields, and rigid single-parent constraints. **Composition** injects small collaborators (a `NetworkMonitor`, `AnalyticsTracker`, or Kotlin interface delegation `by`) so classes only pull in what they need and can swap fakes in unit tests.
+
+```kotlin
+// ❌ Fragile inheritance: every subclass gets analytics, permission, and loading bloat
+abstract class BaseActivity : AppCompatActivity() {
+    protected fun trackScreen(name: String) { /* coupled to Firebase */ }
+    protected fun showBlockingLoader() { /* coupled to base XML dialog */ }
+}
+
+// ✅ Composition: explicit dependencies and Kotlin delegation
+class CheckoutCoordinator(
+    private val gateway: PaymentGateway,
+    private val tracker: AnalyticsTracker
+)
+```
+
+## Code example
+```kotlin
+// Separation of Concerns + DIP + ISP + Composition in an Android Checkout flow
+
+data class PaymentRequest(val orderId: String, val amountPaise: Long)
+
+sealed interface PaymentOutcome {
+    data class Paid(val transactionId: String) : PaymentOutcome
+    data class Failed(val reason: String, val retryable: Boolean) : PaymentOutcome
+}
+
+// Core contract owned by high-level checkout policy (DIP)
+interface PaymentGateway {
+    suspend fun pay(request: PaymentRequest): PaymentOutcome
+}
+
+// Segregated capability interface (ISP): only implemented by gateways supporting instant refunds
+interface RefundableGateway {
+    suspend fun refund(transactionId: String, amountPaise: Long): Boolean
+}
+
+// Low-level SDK adapter implements domain contracts without leaking SDK types
+class RazorpayGatewayAdapter(
+    private val sdkClient: RazorpaySdkClient
+) : PaymentGateway, RefundableGateway {
+
+    override suspend fun pay(request: PaymentRequest): PaymentOutcome {
+        return try {
+            val receipt = sdkClient.charge(request.orderId, request.amountPaise)
+            PaymentOutcome.Paid(receipt.id)
+        } catch (e: RazorpaySdkException) {
+            PaymentOutcome.Failed(reason = e.displayMessage, retryable = e.isTransient)
+        }
+    }
+
+    override suspend fun refund(transactionId: String, amountPaise: Long): Boolean =
+        sdkClient.issueRefund(transactionId, amountPaise)
+}
+
+// High-level policy depends only on abstraction (DIP) and has one reason to change (SRP)
+class ProcessPaymentUseCase(
+    private val gateway: PaymentGateway,
+    private val logger: CheckoutLogger
+) {
+    suspend operator fun invoke(request: PaymentRequest): PaymentOutcome {
+        require(request.amountPaise > 0) { "Amount must be positive" }
+        logger.logAttempt(request.orderId)
+        return gateway.pay(request)
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Creating an interface for every single class**: Applying DIP blindly (`UserMapperImpl : UserMapper` with only one stateless implementation) adds navigation friction with zero substitution value. Introduce interfaces at **external boundaries** (network, DB, SDKs, clock/UUID) or where multiple implementations exist.
+- **Misapplying DRY to UI layouts or DTOs**: Sharing one DTO across two unrelated endpoints means one backend field change breaks both features. Keep feature/network models independent when their lifecycles diverge.
+- **Violating LSP in fakes or subclasses**: Throwing `TODO()` in unused methods of a fat interface usually signals an **ISP violation**—split the interface instead of shipping broken overrides.
+- **God `BaseViewModel` / `BaseFragment`**: Migrate shared cross-cutting features (snackbars, connectivity banners, auth guards) into **composed delegates** or Compose wrappers instead of deep inheritance trees.
+
+## Internals & performance
+- **Compilation & build graph impact**: Dependency Inversion lets `:feature:checkout` compile against a tiny `:core:payments-api` module containing only `PaymentGateway` and models, while heavy PayU/Razorpay SDK AARs live inside `:core:payments-impl`. Changing Razorpay's SDK version no longer recompiles feature UI modules.
+- **Runtime overhead**: Kotlin interface dispatch (`invokeinterface`) on ART is highly optimized via inline caches and devirtualization; the clarity and testability benefits far outweigh nanoseconds per user tap. Avoid deep **recursive decorator chains** or reflection-heavy wrappers in hot per-frame UI code.
+
+## Interview Q&A
+
+### Q34. What is SOLID? Give an Android example.
+**SOLID** is a set of five object-oriented design principles that keep Android codebases modular, testable, and safe to evolve:
+1. **Single Responsibility (SRP)**: Each class owns one cohesive reason to change (for example, keeping HTTP serialization out of a `ViewModel`).
+2. **Open/Closed (OCP)**: Extend behavior by adding new implementations rather than repeatedly editing core orchestration code.
+3. **Liskov Substitution (LSP)**: Implementations must honor every contract promise of their parent abstraction without throwing unexpected exceptions or breaking invariants.
+4. **Interface Segregation (ISP)**: Split fat interfaces so consumers only depend on the methods they actually call.
+5. **Dependency Inversion (DIP)**: High-level business policies depend on **abstractions** they define, not on low-level third-party SDKs or frameworks.
+
+In a real Android checkout feature, you apply all five together by separating checkout orchestration (`CheckoutCoordinator`) from third-party SDKs like PayU, Juspay, and Razorpay. The domain owns a focused `PaymentGateway` interface (DIP, ISP), each SDK lives inside an adapter class honoring a uniform non-throwing `PaymentOutcome` contract (SRP, LSP), and new providers plug in via a DI-bound map without editing checkout screens (OCP). **Trade-off:** Don't create redundant interfaces for trivial internal helpers—reserve abstractions for volatile boundaries, SDKs, and test seams.
+
+#### Simple Example
+```kotlin
+// SRP + DIP: OrderNotifier depends on an abstraction, not directly on Android NotificationManager
+interface Notifier {
+    fun notifyUser(message: String)
+}
+
+class OrderConfirmedNotifier(private val notifier: Notifier) {
+    fun sendConfirmation(orderId: String) {
+        notifier.notifyUser("Order #$orderId confirmed")
+    }
+}
+
+class ConsoleNotifier : Notifier {
+    override fun notifyUser(message: String) = println(message)
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// ISP + LSP + DIP in an Android feature ViewModel
+interface PaymentGateway {
+    suspend fun pay(orderId: String, amountPaise: Long): PaymentResult
+}
+
+interface UpiIntentCapable {
+    fun buildUpiDeepLink(orderId: String): String
+}
+
+class PayUGateway : PaymentGateway, UpiIntentCapable {
+    override suspend fun pay(orderId: String, amountPaise: Long): PaymentResult =
+        PaymentResult.Success("payu_$orderId")
+
+    override fun buildUpiDeepLink(orderId: String): String =
+        "upi://pay?tr=$orderId"
+}
+
+class CardOnlyGateway : PaymentGateway {
+    // Does NOT implement UpiIntentCapable (ISP) — avoids throwing UnsupportedOperationException (LSP)
+    override suspend fun pay(orderId: String, amountPaise: Long): PaymentResult =
+        PaymentResult.Success("card_$orderId")
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Full SOLID production setup: OCP multibinding + LSP idempotent contract + DIP across modules
+enum class GatewayType { PAYU, JUSPAY, RAZORPAY }
+
+sealed interface GatewayResult {
+    data class Confirmed(val gatewayTxnId: String) : GatewayResult
+    data class PendingVerification(val idempotencyKey: String) : GatewayResult
+    data class Declined(val code: String, val userMessage: String) : GatewayResult
+}
+
+// Contract promises idempotencyKey honoring and never throwing checked/SDK exceptions (LSP)
+interface ProductionPaymentGateway {
+    suspend fun charge(
+        orderId: String,
+        amountPaise: Long,
+        idempotencyKey: String
+    ): GatewayResult
+}
+
+// OCP: Adding Stripe later means binding a new @IntoMap entry in :core:payments-stripe, zero edits here
+class PaymentOrchestrator(
+    private val gateways: Map<GatewayType, @JvmSuppressWildcards ProductionPaymentGateway>,
+    private val analytics: CheckoutAnalytics
+) {
+    suspend fun execute(
+        type: GatewayType,
+        orderId: String,
+        amountPaise: Long,
+        idempotencyKey: String
+    ): GatewayResult {
+        val gateway = gateways[type]
+            ?: return GatewayResult.Declined("UNSUPPORTED", "Selected provider is unavailable")
+
+        analytics.trackGatewaySelected(type.name)
+        return gateway.charge(orderId, amountPaise, idempotencyKey)
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Q34">
+"SOLID stands for Single Responsibility, Open/Closed, Liskov Substitution, Interface Segregation, and Dependency Inversion. In Android, a classic example is multi-gateway payments: checkout policy depends on a narrow `PaymentGateway` interface instead of PayU or Razorpay directly (DIP and ISP). Each SDK adapter honors a uniform `GatewayResult` contract without unexpected exceptions (LSP and SRP), and Hilt multibinding lets us add new providers without modifying stable checkout logic (OCP)."
+</Callout>
+
+## Quick revision
+- **SOLID**: One reason to change (`S`), extend without modifying (`O`), honor parent contracts (`L`), keep interfaces small (`I`), depend on abstractions (`D`).
+- **DRY vs Wrong Abstraction**: Share single sources of business truth, not coincidental code shapes.
+- **KISS & YAGNI**: Keep designs simple today; add abstractions only at real volatile seams.
+- **Composition over Inheritance**: Inject collaborators or use Kotlin `by` delegation instead of deep `BaseActivity` trees.
+
+<QuickCheck
+  question={'A new card-only PaymentGateway throws UnsupportedOperationException inside launchUpiIntent(). Which SOLID principles are primarily violated?'}
+  options={[
+    "Single Responsibility and Dependency Inversion",
+    "Interface Segregation (fat interface) and Liskov Substitution (broken subtype contract)",
+    "DRY and YAGNI",
+    "Open/Closed and Composition"
+  ]}
+  correctIndex={1}
+  explanation="Forcing a card-only gateway to implement a UPI method violates Interface Segregation, and throwing an unexpected exception breaks Liskov Substitution. Splitting UpiCapable into a separate interface fixes both."
+/>
+
+## References
+- [Guide to app architecture (Android Developers)](https://developer.android.com/topic/architecture)
+- [Recommendations for Android architecture](https://developer.android.com/topic/architecture/recommendations)
+- [Dependency injection in Android](https://developer.android.com/training/dependency-injection)

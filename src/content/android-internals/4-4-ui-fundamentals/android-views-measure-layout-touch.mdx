@@ -1,0 +1,176 @@
+export const meta = {
+  slug: 'android-views-measure-layout-touch',
+  title: 'Android View System: Hierarchy, Measure/Layout/Draw, Canvas & Touch Dispatch',
+  module: '4-4-ui-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 13,
+  tags: ['view', 'viewgroup', 'measure', 'layout', 'draw', 'canvas', 'paint', 'touch-dispatch', 'custom-view'],
+  prerequisites: ['android-looper-handler-anr'],
+  related: ['android-recyclerview-bindings', 'android-custom-components-practical', 'layout-system'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 04',
+  guideTopic: '4.4',
+  order: 1,
+}
+
+# Android View System: Hierarchy, Measure/Layout/Draw, `Canvas` & Touch Dispatch
+
+## Concept
+Android's classic UI toolkit builds a **Composite tree** of `View` leaves (buttons, text, custom drawings) nested inside `ViewGroup` containers (`FrameLayout`, `LinearLayout`, `ConstraintLayout`), anchored at the window root by **`ViewRootImpl`**. On each VSYNC frame, `ViewRootImpl` drives three traversal phases—**Measure**, **Layout**, and **Draw**—while touch gestures flow down and back up the same tree via **Touch Event Dispatch**.
+
+<Callout type="memory" title="Memory Hook: Traversal Trio + Touch Tunneling">
+- **`MeasureSpec`**: 32-bit int packing **Mode** (`EXACTLY`, `AT_MOST`, `UNSPECIFIED`) + **Size** (`onMeasure` → `setMeasuredDimension`).
+- **`requestLayout()` vs `invalidate()`**: `requestLayout()` triggers **Measure + Layout (+ Draw)**; `invalidate()` triggers **Draw only** (faster!).
+- **Touch Dispatch Chain**: `Activity.dispatchTouchEvent` → `ViewGroup.dispatchTouchEvent` → `onInterceptTouchEvent` → child `onTouchEvent` (bubbles up if unhandled).
+- **`onDraw()` Golden Rule**: Never allocate `Paint`, `Path`, or `RectF` inside `onDraw()` (60–120 calls/sec!).
+</Callout>
+
+## Why
+Even in modern Jetpack Compose apps, understanding the View system remains essential: `ComposeView` sits inside a `ViewGroup`, camera previews/maps/WebViews wrap Views via `AndroidView`, and nested scrolling conflicts or custom charts require debugging `MeasureSpec`s and `onInterceptTouchEvent()`.
+
+## How it works
+
+### 1. View Hierarchy & `ViewRootImpl`
+When `Activity.setContentView()` attaches a layout to the `PhoneWindow`'s `DecorView`, `WMS` associates that window with **`ViewRootImpl`** (note: `ViewRootImpl` is **not** a `View`, it implements `ViewParent`). On every VSYNC frame requested by `invalidate()` or `requestLayout()`, `ViewRootImpl.performTraversals()` executes Measure, Layout, and Draw.
+
+### 2. Measure, Layout & Draw Phases
+1. **Measure (`measure()` → `onMeasure(widthSpec, heightSpec)`)**:
+   - Top-down pass where each parent passes a packed **`MeasureSpec`** (`EXACTLY` for fixed dp/`match_parent`, `AT_MOST` for `wrap_content`, `UNSPECIFIED` inside scroll containers).
+   - Every `View` MUST finish `onMeasure` by calling **`setMeasuredDimension(w, h)`**.
+   - Avoid deeply nested `LinearLayout` with `layout_weight` or legacy `RelativeLayout`: both measure children **twice**, causing exponential `O(2^depth)` measure explosion! Use `ConstraintLayout` (single flat solver pass) or Jetpack Compose (single-pass intrinsic measurement).
+2. **Layout (`layout()` → `onLayout(changed, l, t, r, b)`)**:
+   - Top-down pass assigning final pixel coordinates (`left`, `top`, `right`, `bottom`) using `measuredWidth` and `measuredHeight`.
+3. **Draw (`draw()` → `onDraw(canvas)`)**:
+   - Draws background → view content (`onDraw`) → children (`dispatchDraw`) → foreground/scrollbars.
+   - Hardware acceleration records `Canvas` commands into **`RenderNode` display lists** executed asynchronously on Android's GPU **`RenderThread`**, so calling `invalidate()` on one small child avoids re-recording sibling display lists.
+
+### 3. Custom Views, `Canvas` & `Paint`
+When building a custom `View`:
+- Pre-allocate `Paint(Paint.ANTI_ALIAS_FLAG)`, `RectF`, `Path`, and `dp` metrics during `init {}` or `onSizeChanged()`, **never** inside `onDraw()`.
+- Recycle `TypedArray` attributes (or use Kotlin KTX `context.withStyledAttributes(...)`) so attribute arrays return to the pool immediately.
+- Override `onSaveInstanceState()` / `onRestoreInstanceState()` (`BaseSavedState`) if the custom view owns user-facing state (when `android:id` is assigned).
+
+### 4. Touch Event Dispatch & Interception
+A touch gesture starts with `MotionEvent.ACTION_DOWN`, followed by zero or more `ACTION_MOVE`s, ending with `ACTION_UP` or `ACTION_CANCEL`:
+1. **`Activity.dispatchTouchEvent(ev)`** → `PhoneWindow` → `DecorView` → root `ViewGroup`.
+2. **`ViewGroup.dispatchTouchEvent(ev)`**: Calls its own **`onInterceptTouchEvent(ev)`** (unless a child called `parent.requestDisallowInterceptTouchEvent(true)`).
+   - If `onInterceptTouchEvent` returns `false`, the event passes to the child beneath the touch coordinates.
+   - If `onInterceptTouchEvent` returns `true`, the parent steals the gesture and sends **`ACTION_CANCEL`** to the previously receiving child!
+3. **Leaf `View.dispatchTouchEvent(ev)`**: Invokes **`OnTouchListener.onTouch()`** first; if it returns `false`, invokes **`View.onTouchEvent()`** (which fires `OnClickListener` on `ACTION_UP`).
+4. **Target Latching**: Only the view that returns `true` for **`ACTION_DOWN`** becomes the latched `mFirstTouchTarget` receiving subsequent `ACTION_MOVE`/`ACTION_UP` events. If no child consumes `ACTION_DOWN`, the parent stops asking children for the rest of that gesture.
+
+## Code example
+A clean, allocation-free custom `View` implementing `MeasureSpec` handling and `Canvas` drawing:
+
+```kotlin
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.util.AttributeSet
+import android.view.MotionEvent
+import android.view.View
+import kotlin.math.min
+
+class GaugeArcView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0
+) : View(context, attrs, defStyleAttr) {
+
+    // Pre-allocated drawing objects -> zero allocations inside onDraw()!
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = 0x3364748B
+    }
+    private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = 0xFF0EA5E9.toInt()
+    }
+    private val arcBounds = RectF()
+    private val defaultSizePx = (96 * resources.displayMetrics.density).toInt()
+
+    var progress: Float = 0.65f
+        set(value) {
+            field = value.coerceIn(0f, 1f)
+            invalidate() // Redraw only (size did not change, so skip requestLayout!)
+        }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = resolveSize(defaultSizePx + paddingLeft + paddingRight, widthMeasureSpec)
+        val h = resolveSize(defaultSizePx + paddingTop + paddingBottom, heightMeasureSpec)
+        val square = min(w, h)
+        setMeasuredDimension(square, square)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        val stroke = min(w, h) * 0.10f
+        trackPaint.strokeWidth = stroke
+        activePaint.strokeWidth = stroke
+        val inset = stroke / 2f
+        arcBounds.set(
+            paddingLeft + inset,
+            paddingTop + inset,
+            w - paddingRight - inset,
+            h - paddingBottom - inset
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawArc(arcBounds, 135f, 270f, false, trackPaint)
+        canvas.drawArc(arcBounds, 135f, 270f * progress, false, activePaint)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        return when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> true // Latch this View for MOVE/UP events
+            MotionEvent.ACTION_UP -> {
+                performClick()
+                true
+            }
+            else -> super.onTouchEvent(event)
+        }
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+}
+```
+
+## Common mistakes & best practices
+- **Calling `requestLayout()` when only visual color, alpha, or progress changed**: Forces a full Measure + Layout pass up to `ViewRootImpl`. Call `invalidate()` (or animate `translationX`/`alpha` on `RenderNode` directly) whenever bounds stay identical.
+- **Allocating `Paint`, `BitmapShader`, or `Path` inside `onDraw()`**: Triggers frequent Young-Gen GC pauses during 60/120 FPS animations. Allocate in `init` or `onSizeChanged()`.
+- **Handling `ACTION_DOWN` and returning `false`**: Prevents your view from ever receiving `ACTION_MOVE` or `ACTION_UP`. Return `true` on `ACTION_DOWN` whenever your view claims the gesture, and always call `performClick()` inside `ACTION_UP` for TalkBack accessibility.
+- **Forgetting `requestDisallowInterceptTouchEvent(true)` on horizontal sliders inside a vertical `RecyclerView`/`ViewPager2`**: Causes the parent container to hijack diagonal drags mid-swipe.
+
+## Internals & performance
+Hardware-accelerated drawing turns `onDraw()` into lightweight `DisplayList` instructions executed on a separate **`RenderThread`**, preventing slight CPU work from immediately dropping GPU frames unless `onMeasure()`/`onLayout()` stalls the main thread. Compare this to Jetpack Compose ([Compose Layout System](/topics/layout-system)), which bans multi-pass measurement completely and guarantees single-pass `O(N)` measurement.
+
+## Quick revision
+- Traversal phases: **Measure** (`MeasureSpec` + `setMeasuredDimension`) → **Layout** (`onLayout`) → **Draw** (`onDraw` + GPU `RenderThread`).
+- `invalidate()` redraws only; `requestLayout()` re-measures and re-lays out.
+- Touch chain: `dispatchTouchEvent` → `onInterceptTouchEvent` → `OnTouchListener` → `onTouchEvent`; `ACTION_DOWN` latches the target.
+- Keep `onDraw()` allocation-free and avoid deeply nested double-measuring XML layouts.
+
+<QuickCheck
+  question={'Inside a custom View progress gauge whose width and height stay fixed while only its sweep angle changes, which method should the setter call for best performance?'}
+  options={[
+    'requestLayout() so ViewRootImpl recalculates MeasureSpec',
+    'invalidate() so only the Draw phase updates the RenderNode display list',
+    'forceLayout() followed by onMeasure()',
+    'recreate() on the host Activity'
+  ]}
+  correctIndex={1}
+  explanation="Because bounds and layout coordinates did not change, calling invalidate() skips expensive Measure and Layout passes across the hierarchy and schedules only a lightweight Draw update."
+/>
+
+## References
+- [How Android draws views](https://developer.android.com/develop/ui/views/layout/how-android-draws)
+- [Create a custom view component](https://developer.android.com/develop/ui/views/layout/custom-views/create-view)
+- [Manage touch events in a ViewGroup](https://developer.android.com/develop/ui/views/touch-and-input/gestures/viewgroup)

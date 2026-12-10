@@ -1,0 +1,203 @@
+export const meta = {
+  slug: 'dagger-subcomponents-multibindings-internals',
+  title: 'Dagger Advanced: Subcomponents, Multibindings, Lazy & Codegen Internals',
+  module: '3-2-dagger',
+  difficulty: 'advanced',
+  estimatedMinutes: 14,
+  tags: ['dagger', 'subcomponents', 'component-dependencies', 'multibindings', 'lazy', 'provider', 'assisted-injection', 'internals'],
+  prerequisites: ['dagger-components-modules-bindings', 'reflection-annotations-ksp'],
+  related: ['hilt-architecture-scopes-testing', 'di-interview-graph-scenarios', 'lateinit-vs-lazy'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 03',
+  guideTopic: '3.2',
+  order: 2,
+}
+
+# Dagger Advanced: Subcomponents, Multibindings, `Lazy<T>` & Codegen Internals
+
+## Concept
+Beyond flat single-component apps, production graphs need **isolated sub-lifetimes** (like logged-in user sessions or checkout flows), **extensible plugin collections** (`Multibindings`), **deferred or repeated instantiation** (`Lazy<T>` vs `Provider<T>`), **runtime parameter injection** (`AssistedInject`), and an understanding of what Dagger's **KSP compiler actually generates** under the hood.
+
+<Callout type="memory" title="Memory Hook: Subgraphs, Plugins & Deferred Creation">
+- **Subcomponents vs Component Dependencies**: Subcomponents inherit the parent graph implicitly (tight coupling); Component Dependencies require explicit parent exposure (strict Gradle module boundaries).
+- **Multibindings (`@IntoSet` / `@IntoMap`)**: Plug new implementations into a `Set<T>` or `Map<K, T>` without editing a giant `when` statement.
+- **`Lazy<T>` vs `Provider<T>`**: `Lazy<T>` computes **once** and caches on first `.get()`; `Provider<T>` invokes the factory **every** `.get()` (for unscoped types).
+</Callout>
+
+## Why
+A single flat `SingletonComponent` breaks down in real Android apps: keeping a user's `CartManager` alive after logout leaks stale state, initializing heavy analytics/ML SDKs eagerly slows cold startup by hundreds of milliseconds, and adding a new payment gateway shouldn't require modifying core checkout files with a 15-branch `when` block.
+
+## How it works
+
+### 1. Component Dependencies vs Subcomponents
+When a child graph (`UserSessionComponent` or `FeatureComponent`) needs access to bindings from `AppComponent`, Dagger offers two mechanisms:
+
+| Criterion | Subcomponents (`@Subcomponent`) | Component Dependencies (`dependencies = [...]`) |
+| :--- | :--- | :--- |
+| **Access to parent bindings** | Implicitly sees **all** parent bindings | Sees **only** methods explicitly exposed on parent interface |
+| **Module coupling** | Parent module declares `@Module(subcomponents = [...])` | Parent knows nothing about children |
+| **Multi-module / Dynamic Features** | Hard when parent `:core` cannot depend on `:feature` | Ideal for dynamic feature modules & inverted Gradle deps |
+| **Build-time graph validation** | Validated together as one combined tree | Child validated independently against parent interface |
+
+- **Subcomponents** work best for nested lifetimes inside the same module or under Hilt's generated hierarchy (`ActivityRetainedComponent` -> `ViewModelComponent`).
+- **Component Dependencies** work best when `:feature:dynamic` depends on `:app` rather than `:app` depending on `:feature:dynamic`.
+
+### 2. Multibindings (`@IntoSet`, `@ElementsIntoSet`, `@IntoMap`)
+Multibindings let multiple `@Module`s contribute objects into a shared `Set<T>` or `Map<K, T>`:
+- **`@IntoSet` / `@ElementsIntoSet`**: Adds one or many elements to `Set<T>` (e.g., `Set<AppInitializer>` or `Set<Interceptor>`).
+- **`@IntoMap` + Key Annotation**: Maps keys (`@StringKey`, `@IntKey`, `@ClassKey`, or custom `@MapKey`) to values (`Map<String, PaymentProcessor>` or `Map<String, Provider<PaymentProcessor>>`).
+- **Why inject `Map<K, Provider<V>>`**: When you only execute *one* strategy at runtime (say `"upi"` out of 8 payment SDKs), injecting `Provider<PaymentProcessor>` avoids instantiating the other 7 SDKs until selected!
+
+### 3. `dagger.Lazy<T>` and `javax.inject.Provider<T>`
+- **`Lazy<T>`**: Wraps a binding so construction is deferred until the first `lazy.get()` call. Subsequent `get()` calls return the **same cached instance** (via `DoubleCheck.lazy(...)`), even if `T` is unscoped. Ideal for heavy SDKs rarely used on the critical startup path.
+- **`Provider<T>`**: Calls the underlying provider on **every `provider.get()`** invocation:
+  - If `T` is **unscoped**, `provider.get()` returns a **fresh instance** each time (acting as a zero-boilerplate factory).
+  - If `T` is **`@Singleton`**, `provider.get()` still returns the single cached component instance—but still defers initialization until first `get()` and can break compile-time dependency cycles.
+
+### 4. Assisted Injection (`@AssistedInject`)
+Sometimes a class needs *both* DI-managed dependencies (`CheckoutRepository`, `Clock`) and *runtime arguments* known only at navigation time (`orderId: String`).
+- Annotate the constructor with **`@AssistedInject`** (instead of `@Inject`).
+- Mark runtime arguments with **`@Assisted`**.
+- Declare an **`@AssistedFactory`** interface whose `create(...)` method takes only the `@Assisted` parameters. Dagger generates the factory implementation wiring both worlds cleanly.
+
+### 5. Dagger Code Generation & Internals
+When Dagger's annotation processor (via **KSP** `ksp(libs.dagger.compiler)`) compiles your graph, it walks every `@Component` entry point recursively and performs three steps:
+1. **Graph Validation (`BindingGraph`)**: Builds a directed acyclic graph (DAG). Missing bindings (`[Dagger/MissingBinding]`), duplicate bindings, incompatible scopes, and circular dependencies (`[Dagger/DependencyCycle]`) fail the build immediately with exact dependency chains.
+2. **Per-Class Codegen**:
+   - `Foo_Factory`: Holds `Provider<Dep>` references and implements `Factory<Foo>.get()` calling `new Foo(...)`.
+   - `NetworkModule_ProvideRetrofitFactory`: Static wrapper calling `@Provides` methods.
+   - `MainActivity_MembersInjector`: Populates `@Inject` fields when `component.inject(activity)` runs.
+3. **Component Implementation (`DaggerAppComponent`)**: Wires factories together.
+   - Scoped bindings wrap factories in **`DoubleCheck.provider(...)`** (thread-safe volatile double-checked locking) or `SingleCheck` (for `@Reusable`).
+   - **FastInit Mode** (enabled by default in modern Hilt/Dagger): Replaces hundreds of small `Foo_Factory` instantiations with integer-indexed `SwitchingProvider<T>` switches inside `DaggerAppComponent`, dramatically shrinking DEX method count and cold-start class loading!
+
+## Code example
+```kotlin
+import dagger.Binds
+import dagger.Lazy
+import dagger.Module
+import dagger.Provides
+import dagger.Subcomponent
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedFactory
+import dagger.assisted.AssistedInject
+import dagger.multibindings.IntoMap
+import dagger.multibindings.IntoSet
+import dagger.multibindings.StringKey
+import javax.inject.Inject
+import javax.inject.Provider
+import javax.inject.Scope
+
+// 1. Subcomponent for logged-in user session lifetime
+@Scope
+@Retention(AnnotationRetention.RUNTIME)
+annotation class UserScope
+
+@UserScope
+class UserSessionCache @Inject constructor()
+
+@UserScope
+@Subcomponent
+interface UserSessionComponent {
+    fun cache(): UserSessionCache
+
+    @Subcomponent.Factory
+    interface Factory {
+        fun create(): UserSessionComponent
+    }
+}
+
+// 2. Multibindings: Plugin Set & Keyed Strategy Map
+interface StartupTask { fun run() }
+interface PaymentGateway { fun pay(amountPaise: Long) }
+
+class CrashlyticsStartupTask @Inject constructor() : StartupTask {
+    override fun run() = println("Crashlytics ready")
+}
+
+class UpiGateway @Inject constructor() : PaymentGateway {
+    override fun pay(amountPaise: Long) = println("Paid $amountPaise via UPI")
+}
+
+@Module
+abstract class PluginModule {
+    @Binds @IntoSet
+    abstract fun bindCrashlyticsTask(impl: CrashlyticsStartupTask): StartupTask
+
+    @Binds @IntoMap @StringKey("upi")
+    abstract fun bindUpiGateway(impl: UpiGateway): PaymentGateway
+}
+
+// 3. Lazy<T> & Map<String, Provider<T>> usage
+class CheckoutCoordinator @Inject constructor(
+    private val startupTasks: Set<@JvmSuppressWildcards StartupTask>,
+    // Provider<PaymentGateway> avoids constructing unused SDKs until selected
+    private val gateways: Map<String, @JvmSuppressWildcards Provider<PaymentGateway>>,
+    // Lazy<T> initializes heavy helper only when first invoked, then caches it
+    private val pdfExporter: Lazy<ReceiptPdfExporter>
+) {
+    fun payWith(method: String, amountPaise: Long) {
+        val gateway = gateways[method]?.get()
+            ?: error("Unsupported payment method: $method")
+        gateway.pay(amountPaise)
+    }
+
+    fun exportReceiptIfNeeded() {
+        pdfExporter.get().export()
+    }
+}
+
+class ReceiptPdfExporter @Inject constructor() {
+    fun export() = println("Exporting PDF")
+}
+
+// 4. Assisted Injection (DI + runtime orderId)
+class OrderReceiptPresenter @AssistedInject constructor(
+    private val cache: UserSessionCache, // From Dagger graph
+    @Assisted private val orderId: String // Supplied at runtime
+) {
+    @AssistedFactory
+    interface Factory {
+        fun create(orderId: String): OrderReceiptPresenter
+    }
+}
+```
+
+## Real-world Android scenario
+An app startup pipeline injects `Set<StartupTask>` via `@IntoSet` so analytics, crash reporting, and feature-flag initializers live inside their own Gradle modules without a central god-class importing every SDK. Meanwhile, the payment screen injects `Map<String, Provider<PaymentGateway>>` so selecting `"upi"` constructs only the UPI adapter without touching card or wallet SDKs—and wraps the PDF invoice generator in `dagger.Lazy<ReceiptPdfExporter>` so cold startup allocates zero PDF fonts.
+
+## Common mistakes & best practices
+- **Missing `@JvmSuppressWildcards` on collections**: Kotlin compiles generic `Set<Foo>` to Java `Set<? extends Foo>`, which won't match Dagger's invariant `Set<Foo>` binding unless `@JvmSuppressWildcards` is added (or the type is a concrete Java/Kotlin class handled directly via `@IntoMap` / `@IntoSet` signatures).
+- **Eager `Map<String, PaymentGateway>` injection**: Eagerly constructs every single gateway in the map just to call one key. Use `Map<String, Provider<PaymentGateway>>` when selecting one entry dynamically.
+- **Using `Provider<T>` on a `@Singleton` expecting fresh instances**: Scoping wins over `Provider<T>`—calling `provider.get()` on a `@Singleton` always returns the same cached instance.
+
+## Internals & performance
+- **`DoubleCheck` cost**: Uses a `volatile Object instance` field initialized via synchronized double-checked locking; fast on reads once initialized (`volatile` load on ARM/x86).
+- **`FastInit` impact**: Consolidating individual factory classes into component-level `SwitchingProvider` classes significantly reduces ART classloading overhead during Android cold launch.
+
+## Quick revision
+- **Subcomponents** inherit parent bindings automatically; **Component Dependencies** enforce explicit parent contracts across separate Gradle modules.
+- **Multibindings (`@IntoSet`, `@IntoMap`)** replace hardcoded `when` registries with extensible compile-time collections.
+- **`Lazy<T>`** defers and caches once; **`Provider<T>`** defers and calls the factory on every `.get()`.
+- **`@AssistedInject` + `@AssistedFactory`** mixes DI-provided services with runtime parameters.
+- Dagger validates the entire DAG at compile time (via KSP) and uses `FastInit` + `DoubleCheck` with zero runtime reflection.
+
+<QuickCheck
+  question={'You inject `gateways: Map<String, Provider<PaymentGateway>>` and `analytics: dagger.Lazy<AnalyticsClient>` into CheckoutCoordinator. What happens on CheckoutCoordinator creation?'}
+  options={[
+    "Every PaymentGateway and AnalyticsClient are instantiated immediately",
+    "Neither the PaymentGateways nor AnalyticsClient are instantiated until `.get()` is explicitly called",
+    "AnalyticsClient creates a new instance on every `.get()` call",
+    "Dagger throws a MissingBinding error unless @Provides is removed"
+  ]}
+  correctIndex={1}
+  explanation="Both `Provider<T>` and `dagger.Lazy<T>` defer instantiation until `.get()` is called. `Lazy<T>` caches that first instance for subsequent calls, whereas `Provider<T>` delegates to the factory on every `.get()`."
+/>
+
+## References
+- [Dagger Multibindings](https://dagger.dev/dev-guide/multibindings)
+- [Dagger Subcomponents](https://dagger.dev/dev-guide/subcomponents)
+- [Dagger Assisted Injection](https://dagger.dev/dev-guide/assisted-injection)
+- [Dagger FastInit Compiler Option](https://dagger.dev/dev-guide/compiler-options#fastinit-mode)

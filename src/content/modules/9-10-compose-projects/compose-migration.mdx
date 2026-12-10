@@ -1,0 +1,146 @@
+export const meta = {
+  slug: 'compose-migration',
+  title: 'XML to Compose Migration: ComposeView, AndroidView & Strategy',
+  module: '9-10-compose-projects',
+  difficulty: 'intermediate',
+  estimatedMinutes: 9,
+  tags: ['migration', 'interop', 'composeview', 'androidview', 'xml', 'viewcompositionstrategy'],
+  prerequisites: ['compose-basics', 'mvvm-viewmodel'],
+  related: ['large-scale-architecture', 'navigation'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.10',
+  order: 1,
+}
+
+# Compose Migration from XML: Interop, Strategy, and Pitfalls
+
+## Concept
+Migrating a production Android app from XML Views to Jetpack Compose is **incremental**, not a risky big-bang rewrite. You embed Compose inside XML screens via **`ComposeView`**, embed legacy/third-party Android Views inside Compose via **`AndroidView`**, and share the same `ViewModel` and repositories across both layers during transition.
+
+## Why
+A complete freeze-and-rewrite stalls product releases for months. Incremental migration lets teams ship new high-churn features in Compose immediately, reuse existing payment/map SDK Views safely, and gradually retire XML layouts screen by screen.
+
+## How it works
+
+### 1. XML → Compose (`ComposeView` + `ViewCompositionStrategy`)
+```xml
+<!-- fragment_product_detail.xml -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/compose_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+</FrameLayout>
+```
+
+```kotlin
+class ProductDetailFragment : Fragment(R.layout.fragment_product_detail) {
+    // Shared ViewModel owned by Fragment's ViewModelStoreOwner
+    private val viewModel: ProductViewModel by viewModels()
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        val composeView = view.findViewById<ComposeView>(R.id.compose_view)
+        composeView.apply {
+            // Mandatory inside Fragments so composition survives temporary detach on back stack
+            setViewCompositionStrategy(
+                ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
+            )
+            setContent {
+                LenskartTheme {
+                    ProductDetailRoute(viewModel = viewModel)
+                }
+            }
+        }
+    }
+}
+```
+
+### 2. Compose → XML (`AndroidView` + Cleanup)
+Use `AndroidView` for Views that lack native Compose equivalents (`MapView`, `WebView`, legacy payment SDK widgets):
+
+```kotlin
+@Composable
+fun TermsWebView(
+    url: String,
+    modifier: Modifier = Modifier
+) {
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.stopLoading()
+            webViewRef?.destroy()
+            webViewRef = null
+        }
+    }
+
+    AndroidView(
+        modifier = modifier.fillMaxSize(),
+        factory = { context ->
+            WebView(context).apply {
+                settings.javaScriptEnabled = true
+                webViewClient = WebViewClient()
+                webViewRef = this
+            }
+        },
+        update = { webView ->
+            if (webView.url != url) {
+                webView.loadUrl(url)
+            }
+        },
+        onRelease = { webView ->
+            webView.destroy()
+        }
+    )
+}
+```
+
+## Migration Strategy
+1. **Build the shared design system first:** Mirror XML colors, typography, and shapes into `LenskartTheme` in `:core:ui`.
+2. **Write all brand-new screens in Compose:** Zero legacy regression risk and immediate developer velocity.
+3. **Migrate high-churn screens next:** Catalog, search, cart, and profile screens benefit most from declarative state.
+4. **Embed Compose inside `RecyclerView` items if needed:** Reuse `ComposeView` in `ViewHolder`s via `DisposeOnViewTreeLifecycleDestroyed` before replacing the whole screen with `LazyColumn`.
+
+## Lenskart-inspired scenario
+- **Phase 1:** Build the new Virtual Try-On screen in pure Compose.
+- **Phase 2:** Swap the high-traffic Product Detail view into a `ComposeView` inside `ProductDetailFragment` while sharing the existing `ProductViewModel`.
+- **Phase 3:** Keep the legacy 3DS bank payment `WebView` wrapped inside `AndroidView` with `BackHandler` and `onRelease` cleanup until all checkout flows are Compose-native.
+
+## Common mistakes
+- **Omitting `ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed` in Fragments:** The default `DisposeOnDetachedFromWindow` strategy disposes compositions prematurely when navigating to another Fragment on the back stack, resetting local Compose state on back press.
+- **Creating two `ViewModel` instances across Fragment and `ComposeView`:** Calling `by viewModels()` in a Fragment and `hiltViewModel()` inside a child `ComposeView` (when inside an Activity/NavGraph boundary) can produce separate owners unless you pass the shared `viewModel` or resolve against the same `ViewModelStoreOwner`.
+- **Mutating `AndroidView` state inside `factory` instead of `update`:** `factory` runs once on node creation; dynamic state changes (`url`, coordinates) must update inside `update = { view -> ... }`.
+- **Leaking `WebView` / `MapView` resources:** Always pair heavy `AndroidView`s with `onRelease` or `DisposableEffect` cleanup.
+
+## Internals & performance
+- When embedding `ComposeView` inside a `RecyclerView`, Compose 1.2+ handles `ViewCompositionStrategy.DisposeOnDetachedFromWindowOrReleasedFromPool` automatically for pooled `RecyclerView` items so scroll recycling keeps smooth frame times without manual `disposeComposition()` calls.
+- System back integration works seamlessly across mixed stacks because `BackHandler` in Compose registers directly on the host Activity/Fragment's `OnBackPressedDispatcher`.
+
+## Quick revision
+- Embed Compose in XML with `<ComposeView>` + `setContent { }`.
+- Inside Fragments, always call `setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)`.
+- Embed XML/SDK Views in Compose with `AndroidView(factory = ..., update = ..., onRelease = ...)`.
+- Share existing `ViewModel`s across XML and Compose to migrate incrementally without rewriting business logic.
+
+<QuickCheck
+  question="Which ViewCompositionStrategy should you set on a ComposeView inside an Android Fragment?"
+  options={[
+    "DisposeOnDetachedFromWindow (default)",
+    "ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed",
+    "NeverDispose",
+    "DisposeOnPause"
+  ]}
+  correctIndex={1}
+  explanation="Fragments can have their View detached and re-attached while the Fragment instance stays alive (e.g., on the back stack). DisposeOnViewTreeLifecycleDestroyed matches the Fragment View's lifecycle accurately."
+/>
+
+## References
+- [Migrating to Jetpack Compose](https://developer.android.com/develop/ui/compose/migrate)
+- [Interoperability APIs](https://developer.android.com/develop/ui/compose/migrate/interoperability-apis/compose-in-views)
+- [AndroidView & ViewCompositionStrategy](https://developer.android.com/reference/kotlin/androidx/compose/ui/platform/ViewCompositionStrategy)

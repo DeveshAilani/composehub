@@ -1,0 +1,120 @@
+export const meta = {
+  slug: 'coroutines-testing-backgroundscope',
+  title: 'Testing Infinite Flows, backgroundScope, Turbine & Fakes',
+  module: '2-6-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 9,
+  tags: ['backgroundscope', 'testing', 'flow', 'stateflow', 'turbine', 'fakes'],
+  prerequisites: ['coroutines-testing-scheduler'],
+  related: ['coroutines-android-anr-leak-prevention', 'coroutines-internals-cheatsheet'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.6',
+  order: 2,
+}
+
+# Testing Infinite Flows, `backgroundScope`, Turbine & Fakes
+
+## Concept
+`runTest` waits for every coroutine launched directly on its main `TestScope` to complete before finishing. Because **`StateFlow`** and **`SharedFlow`** never complete on their own, collecting them via `launch { stateFlow.collect { ... } }` inside `runTest` hangs until timeout. **`backgroundScope`** (and **Turbine**) solve infinite-stream testing cleanly.
+
+<Callout type="memory" title="Memory Hook: Infinite Stream -> backgroundScope or Turbine">
+- **Finite coroutine** (`delay`, one-shot API) -> `launch { ... }` in `runTest` (must finish).
+- **Infinite stream** (`StateFlow`, `SharedFlow`, `WhileSubscribed`) -> **`backgroundScope.launch { ... }`** (auto-cancelled silently at test end) or **`flow.test { awaitItem() }`** (Turbine).
+</Callout>
+
+## Why
+Testing a ViewModel exposing `stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Loading)` exposes a common trap: with zero active subscribers, `WhileSubscribed` never starts upstream at all—yet collecting via normal `launch` hangs `runTest` forever. `backgroundScope` keeps the collector subscribed on the shared virtual clock and shuts it down cleanly once assertions pass.
+
+## How it works
+1. **`TestScope.backgroundScope` Internals**:
+   - Shares the **exact same `TestCoroutineScheduler`** virtual clock as `runTest`.
+   - Unlike normal child jobs of `runTest`, `runTest` does **not** wait for `backgroundScope` coroutines to complete when the test block exits—instead it cancels `backgroundScope` automatically!
+2. **Testing `SharingStarted.WhileSubscribed(5_000)`**:
+   - Launch `backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect() }` so collection starts **eagerly** on that line, activating `WhileSubscribed` before your test checks `.value` or triggers inputs.
+3. **Turbine (`app.cash.turbine`)**:
+   - `vm.uiState.test { assertEquals(Loading, awaitItem()); ... }` manages an isolated collection job, fails clearly if unexpected unconsumed emissions remain, and cancels on exit.
+4. **Controllable Fakes (`CompletableDeferred`)**:
+   - A small `FakeCatalogRepository` using `CompletableDeferred` or `MutableStateFlow` tests real suspension (`Loading` before `Success`) and cancellation reliably without mocking internals.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class FakeCatalogRepository {
+    private val pendingFetch = CompletableDeferred<List<String>>()
+    fun completeWith(items: List<String>) { pendingFetch.complete(items) }
+    suspend fun getFrames(): List<String> = pendingFetch.await()
+}
+
+class DemoWhileSubscribedViewModel(repo: FakeCatalogRepository, scope: CoroutineScope) {
+    val frames: StateFlow<List<String>> = flow { emit(repo.getFrames()) }
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class BackgroundScopeTest {
+    @Test
+    fun `WhileSubscribed activates via backgroundScope without hanging runTest`() = runTest {
+        val repo = FakeCatalogRepository()
+        val vm = DemoWhileSubscribedViewModel(repo, backgroundScope)
+
+        // UnconfinedTestDispatcher subscribes eagerly before the next line checks vm.frames.value
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.frames.collect()
+        }
+
+        assertEquals(emptyList<String>(), vm.frames.value)
+
+        repo.completeWith(listOf("Aviator", "Round"))
+        assertEquals(listOf("Aviator", "Round"), vm.frames.value)
+    }
+}
+```
+
+## Real-world Android scenario
+When testing a `CatalogViewModel` combining Room wishlist flows and network calls via `stateIn(viewModelScope, WhileSubscribed(5_000), UiState.Loading)`, launching the collector on `backgroundScope` keeps `WhileSubscribed` active across filter toggles—and cancelling that collector job and calling `advanceTimeBy(5_001); runCurrent()` verifies the 5-second upstream shutdown deterministically!
+
+## Common mistakes & best practices
+- **Collecting an infinite `StateFlow` inside `runTest`'s main `launch { }`**: Always fails with `UncompletedCoroutinesError` timeout! Move it to `backgroundScope.launch` or Turbine.
+- **Expecting `Loading` emissions when a fake returns synchronously without suspending**: Because `StateFlow` conflates synchronous updates, use `CompletableDeferred.await()` or `delay()` inside Fakes so tests observe `Loading` cleanly before `Success`.
+- **Forgetting `UnconfinedTestDispatcher(testScheduler)` for `backgroundScope` collection**: With queued `StandardTestDispatcher`, the collector won't subscribe until `runCurrent()` runs.
+
+## Internals & performance
+Simple Kotlin Fakes using `CompletableDeferred` or `MutableStateFlow` avoid dynamic proxy/reflection overhead (`ByteBuddy`), keeping ViewModel test suites fast and deterministic.
+
+## Quick revision
+- Endless collectors in `runTest` belong in **`backgroundScope.launch`** or **Turbine**.
+- `backgroundScope` shares `TestCoroutineScheduler` and auto-cancels at test end.
+- `SharingStarted.WhileSubscribed` stays inactive until collected (`backgroundScope` triggers it).
+- Use `CompletableDeferred` inside Fakes to assert `Loading` before `Success`.
+
+<QuickCheck
+  question={'You test a ViewModel exposing `val uiState: StateFlow<UiState>` via `stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), Loading)` inside `runTest`. Why does `launch { vm.uiState.collect {} }` fail the test?'}
+  options={[
+    'StateFlow cannot be collected inside runTest',
+    '`launch` on the main TestScope waits for all children to complete—and StateFlow never completes, hanging the test until timeout (use `backgroundScope.launch` instead)',
+    'WhileSubscribed(5000) crashes on StandardTestDispatcher',
+    'collect {} clears StateFlow values automatically'
+  ]}
+  correctIndex={1}
+  explanation="runTest waits for every coroutine on its main TestScope to complete. Endless StateFlow/SharedFlow collectors must be launched inside backgroundScope (or Turbine .test { }) so they auto-cancel when assertions end."
+/>
+
+## References
+- [TestScope.backgroundScope API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-test/kotlinx.coroutines.test/-test-scope/background-scope.html)
+- [Testing Kotlin Flows on Android](https://developer.android.com/kotlin/flow/test)

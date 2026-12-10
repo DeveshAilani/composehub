@@ -1,0 +1,267 @@
+export const meta = {
+  slug: 'android-room-retrofit-compose-ui-testing',
+  title: 'Android Layer Testing: ViewModels, Repositories, Room Migrations, Retrofit MockWebServer & Compose UI',
+  module: '12-4-android-testing',
+  difficulty: 'intermediate',
+  estimatedMinutes: 15,
+  tags: [
+    'viewmodel-testing',
+    'repository-testing',
+    'usecase-testing',
+    'room-testing',
+    'migrationtesthelper',
+    'retrofit-testing',
+    'mockwebserver',
+    'espresso',
+    'compose-ui-testing',
+    'hiltandroidtest',
+    'integration-testing',
+  ],
+  prerequisites: ['coroutine-flow-viewmodel-testing-turbine'],
+  related: [
+    'testing-accessibility',
+    'screenshot-testing',
+    'room-datastore-persistence',
+    'networking-retrofit-coil',
+    'hilt-architecture-scopes-testing',
+    'testing-practical-projects-suite',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 12',
+  guideTopic: '12.4',
+  order: 1,
+}
+
+# Android Layer Testing: ViewModels, Repositories, Room Migrations, Retrofit `MockWebServer` & Compose UI
+
+## Concept
+Testing an Android app layer by layer prevents massive end-to-end UI tests from carrying the weight of verifying SQL syntax, JSON field names, HTTP error mapping, and screen rendering. Each architectural tier has a **purpose-built testing tool**: plain JVM tests for **UseCases and ViewModels**, **Room `inMemoryDatabaseBuilder` + `MigrationTestHelper`** for SQLite, **OkHttp `MockWebServer`** for Retrofit/OkHttp contracts, **`ComposeTestRule`** (plus Espresso for legacy views) for UI semantics, and **`@HiltAndroidTest` + Gradle Managed Devices** for real runtime integration.
+
+Think of testing a restaurant before opening night: you taste-test sauces in isolation (**UseCases/ViewModels**), inspect the fridge inventory and recipe conversions (**Room & Repositories**), verify supplier deliveries match order slips (**`MockWebServer`**), and only then run a full dining-room dress rehearsal (**Instrumentation E2E**).
+
+<Callout type="memory" title="Memory Hook: Right Tool for Each Android Layer">
+- **UseCases / ViewModels**: Pure JVM (`runTest` + stateful Fakes)—no `Context`, zero emulator overhead.
+- **Repositories**: Real/in-memory Room DAO + Fake remote API (verifies SSOT caching & `@Transaction` sync).
+- **Room DB**: `Room.inMemoryDatabaseBuilder` for DAO SQL queries + **`MigrationTestHelper`** with exported `schemas/` JSON for migrations.
+- **Retrofit / OkHttp**: Local **`MockWebServer`** testing real converters, headers, 401 refresh, and `4xx`/`5xx` parsing.
+- **UI & Instrumentation**: **`createComposeRule()`** Semantics + `waitUntil` (no `Thread.sleep`), **`@HiltAndroidTest`**, and GMD.
+</Callout>
+
+## Why
+Mocking `Retrofit` interfaces with MockK never proves that `@SerializedName("total_paise")` matches your backend JSON, that your Moshi polymorphic adapter handles unknown enum values, or that a Room `@Query` with an inner `JOIN` avoids SQLite syntax errors or silent data loss during an `ALTER TABLE` migration. Testing real boundary adapters locally against `MockWebServer` and in-memory SQLite catches real production crashes before code ever reaches a physical phone.
+
+## How it works
+
+### 1. ViewModel & UseCase Testing
+- **UseCase Testing**: Domain UseCases are pure Kotlin functions/classes orchestrating business rules, validation, or multi-repository policies. Test them directly in `src/test/` with JUnit + Fakes—often without needing `MainDispatcherRule` if they inject no `Dispatchers.Main`.
+- **ViewModel Testing**: Inject Fakes, install `MainDispatcherRule`, and verify initial state, `StateFlow` transitions (`Loading -> Content -> Error`), zero-replay `SharedFlow` one-off effects, and cancellation cleanup (covered deeply in [Coroutine, Flow & ViewModel Testing](/topics/coroutine-flow-viewmodel-testing-turbine)).
+
+### 2. Repository Testing (Offline-First SSOT Contracts)
+A Repository connects local persistence (Room) with remote APIs:
+- Combine a **Fake remote data source** (controllable `CompletableDeferred` or error toggle) with a **real Room DAO** backed by an in-memory SQLite database (or a Contract-tested `FakeDao`).
+- Verify **Single Source of Truth (SSOT)** invariants: `observeItems()` emits cached DB items immediately while a background refresh runs, successful refresh updates DB inside `@Transaction` (triggering reactive `Flow` re-emission), and network failure preserves existing cached rows instead of wiping user data.
+
+### 3. Room Testing (`inMemoryDatabaseBuilder` & `MigrationTestHelper`)
+Room verifies real SQLite queries, FTS tables, foreign-key `ON DELETE CASCADE` rules, and schema migrations:
+- **DAO Query Tests**: Build an isolated RAM database via `Room.inMemoryDatabaseBuilder(context, AppDb::class.java).allowMainThreadQueries().build()` (using Robolectric on JVM or `AndroidJUnitRunner` on device) or pass `setQueryCoroutineContext(testDispatcher)` in `runTest` so `Flow` invalidations stay deterministic.
+- **Schema Migration Tests (`MigrationTestHelper`)**:
+  1. Export Room JSON schemas cleanly via KSP (`ksp { arg("room.schemaLocation", "$projectDir/schemas") }`) and commit `schemas/` to Git.
+  2. In `MigrationTestHelper`, call `helper.createDatabase(TEST_DB, 1)`, insert realistic v1 rows with raw SQL (`execSQL`), close the DB, then run `helper.runMigrationsAndValidate(TEST_DB, 2, true, MIGRATION_1_2)`.
+  3. Room checks your migrated SQLite schema byte-for-byte against `schemas/2.json` and lets you assert migrated row values survived intact!
+
+### 4. Retrofit & OkHttp Testing (`MockWebServer`)
+Square's **`MockWebServer`** (`com.squareup.okhttp3:mockwebserver`) boots an actual HTTP server on `localhost` inside your JVM unit test:
+- Wire a **real** `OkHttpClient` (with your Auth/Header/Retry interceptors or `Authenticator`), **real** `Retrofit.Builder().baseUrl(mockWebServer.url("/"))`, and **real** Kotlinx Serialization / Moshi converter.
+- Enqueue scripted `MockResponse` payloads (`200`, `401`, `429`, malformed JSON, or socket timeouts via `SocketPolicy`).
+- Call `val recorded = mockWebServer.takeRequest()` to assert exact HTTP method, path, query parameters (`?page=2`), `Authorization: Bearer ...` header, and serialized request body JSON!
+
+### 5. Espresso (Legacy Android View Testing & `IdlingResource`)
+When maintaining XML screens, custom Android `View`s, or hybrid `WebView` flows:
+- **Matcher -> ViewAction -> ViewAssertion**: `onView(withId(R.id.btn_pay)).perform(click())` then `onView(withText("Paid")).check(matches(isDisplayed()))`.
+- **Synchronization (`IdlingResource`)**: Espresso automatically waits for `MessageQueue` idle and `AsyncTask`, **not** custom OkHttp pools or Coroutines. Legacy XML apps wrap async boundaries in `CountingIdlingResource` or `OkHttp3IdlingResource`. Moving screens to Compose + unidirectional `StateFlow` largely eliminates manual `IdlingResource` wiring.
+
+### 6. Compose UI Testing (`ComposeTestRule`, Semantics & Screenshot Checks)
+Jetpack Compose replaces view-ID lookups with the **Semantics Tree** (shared directly with TalkBack accessibility; see [Testing & Accessibility](/topics/testing-accessibility)):
+
+<ComposeDiagram
+  type="testing-semantics"
+  caption="ComposeTestRule finders and TalkBack screen readers inspect the same parallel Semantics Tree."
+/>
+
+- **Stateless vs Activity Rule**:
+  - `createComposeRule()`: Renders any isolated `@Composable` without booting an `Activity`—fast and great for screen tests driven by hoisted state.
+  - `createAndroidComposeRule<MainActivity>()`: Boots a real `Activity` when testing Navigation back stack, Hilt `@HiltAndroidTest`, or `Intent` handling.
+- **Waiting Deterministically (`waitUntil`)**: Never call `Thread.sleep(2_000)` in UI tests. Use `composeRule.waitUntil(timeoutMillis = 3_000) { composeRule.onAllNodesWithText("Loaded").fetchSemanticsNodes().isNotEmpty() }` or pause `composeRule.mainClock.autoAdvance = false` to step through animations frame by frame.
+- **Visual Regression**: Pair behavioral semantics checks with JVM golden snapshot suites (**Roborazzi**, **Paparazzi**, or **Compose Preview Screenshot Testing**; see [Screenshot Testing](/topics/screenshot-testing)).
+
+### 7. Instrumentation Testing (`@HiltAndroidTest`, GMD) & Integration Testing
+For cross-layer device verification in `src/androidTest/`:
+- Annotate tests with **`@HiltAndroidTest`**, declare `@get:Rule(order = 0) val hiltRule = HiltAndroidRule(this)` before `createAndroidComposeRule`, and use `@TestInstallIn` / `@UninstallModules` + `@BindValue` to swap real network modules for local test servers or deterministic Fakes.
+- Execute across standardized API levels on CI via **Gradle Managed Devices (GMD)** (`aosp-atd`) so emulator OS differences never pollute results.
+
+## Code example
+Below are three focused layer tests: (1) `MockWebServer` Retrofit + Header contract test, (2) Room `MigrationTestHelper` schema validation, and (3) `createComposeRule()` stateless screen interaction test.
+
+```kotlin
+// 1. Retrofit + OkHttp Interceptor Test via MockWebServer (JVM src/test/)
+import kotlinx.coroutines.test.runTest
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Test
+import retrofit2.Retrofit
+import retrofit2.converter.gson.GsonConverterFactory
+import retrofit2.http.GET
+import retrofit2.http.Query
+
+data class ProductDto(val id: String, val pricePaise: Long)
+
+interface CatalogApi {
+    @GET("v2/products")
+    suspend fun getProducts(@Query("category") category: String): List<ProductDto>
+}
+
+class CatalogApiTest {
+    private lateinit var server: MockWebServer
+    private lateinit var api: CatalogApi
+
+    @Before
+    fun setUp() {
+        server = MockWebServer().apply { start() }
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header("X-App-Platform", "android")
+                    .build()
+                chain.proceed(req)
+            })
+            .build()
+
+        api = Retrofit.Builder()
+            .baseUrl(server.url("/"))
+            .client(client)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(CatalogApi::class.java)
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    @Test
+    fun `getProducts sends category query and platform header and parses response`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""[{"id":"sku-9","pricePaise":199900}]""")
+        )
+
+        val products = api.getProducts("sunglasses")
+        val recorded = server.takeRequest()
+
+        assertEquals("GET", recorded.method)
+        assertEquals("/v2/products?category=sunglasses", recorded.path)
+        assertEquals("android", recorded.getHeader("X-App-Platform"))
+        assertEquals(listOf(ProductDto("sku-9", 199900L)), products)
+    }
+}
+```
+
+```kotlin
+// 2. Room MigrationTestHelper Test (src/androidTest/ or Robolectric JVM)
+class AppDatabaseMigrationTest {
+    @get:Rule
+    val helper = androidx.room.testing.MigrationTestHelper(
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation(),
+        AppDatabase::class.java,
+    )
+
+    @Test
+    fun migrate1To2_addsInStockColumnWithDefaultTrue() {
+        helper.createDatabase("catalog-test.db", 1).apply {
+            execSQL("INSERT INTO products (id, title, price_paise) VALUES ('p1', 'Aviator', 149900)")
+            close()
+        }
+
+        val migratedDb = helper.runMigrationsAndValidate(
+            "catalog-test.db",
+            2,
+            true,
+            AppDatabase.MIGRATION_1_2,
+        )
+
+        migratedDb.query("SELECT id, in_stock FROM products WHERE id = 'p1'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(1, cursor.getInt(cursor.getColumnIndexOrThrow("in_stock")))
+        }
+    }
+}
+```
+
+```kotlin
+// 3. Stateless Compose UI Test with createComposeRule() + Semantics + waitUntil
+class CatalogScreenUiTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun errorStateDisplaysMessageAndInvokesRetryCallback() {
+        var retried = false
+        composeRule.setContent {
+            CatalogScreen(
+                state = CatalogUiState.Error("Network unavailable"),
+                onRetry = { retried = true },
+                onProductClick = {},
+            )
+        }
+
+        composeRule.onNodeWithText("Network unavailable").assertIsDisplayed()
+        composeRule.onNodeWithText("Retry").performClick()
+        assertTrue(retried)
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Forgetting `server.shutdown()` in `@After`**: Leaking `MockWebServer` sockets across hundreds of tests causes `BindException` or intermittent thread exhaustion on CI. Always shut down cleanly in `@After` / `@AfterEach`.
+- **Mistake — Skipping Exported `schemas/` in Version Control**: Without committed Room JSON schemas (`exportSchema = true`), `MigrationTestHelper` cannot verify column types, `NOT NULL` defaults, or indices across releases—leaving upgrade crashes undetected until users update from Play Store.
+- **Mistake — Using `Thread.sleep()` in Compose or Espresso Tests**: Arbitrary sleeps waste CI minutes when fast and flake when CI CPUs stutter. Use `composeRule.waitUntil(...)`, `mainClock`, or `IdlingResource` (views).
+- **Best Practice — Hoist State for Compose Tests**: Pass plain `UiState` objects and event lambdas into stateless screen composables (`CatalogScreen(state, onEvent)`) so UI tests run cleanly with `createComposeRule()` without mocking Hilt or ViewModels.
+
+## Internals & performance
+- **In-Memory SQLite vs Disk SQLite**: `Room.inMemoryDatabaseBuilder` creates a private SQLite database in RAM (`:memory:`) tied to that `RoomDatabase` instance lifetime—bypassing flash I/O fsync overhead so DAO tests run 5–10x faster than file-backed instrumented DB tests while still executing real C-level SQLite query plans and Room's `InvalidationTracker`.
+- **`MockWebServer` Loopback I/O Speed**: `MockWebServer` binds an ephemeral local TCP port (`127.0.0.1:0`) inside the JVM, exercising real OkHttp socket buffering, TLS handshake (if testing HTTPS with `HeldCertificate`), gzip compression, and header normalization in under 15 ms per test.
+
+## Quick revision
+- **UseCases** run fastest on plain JVM; **Repositories** pair real/in-memory Room DAOs with Fake remote sources.
+- **Room tests** combine `inMemoryDatabaseBuilder` (queries + `Flow` invalidation) and **`MigrationTestHelper`** (schema upgrade validation against committed `schemas/*.json`).
+- **Retrofit/OkHttp tests** use **`MockWebServer`** to assert real JSON mapping, URL paths, headers, and error codes.
+- **Compose UI tests** assert the **Semantics Tree** via `createComposeRule()`, avoiding `Thread.sleep()` with `waitUntil` and `mainClock`.
+- **Espresso** targets legacy XML `View` hierarchies with `IdlingResource`; **`@HiltAndroidTest`** + **GMD** power isolated device-level integration tests.
+
+<QuickCheck
+  question={'Why should you test your Retrofit + OkHttp networking layer with MockWebServer instead of mocking the ApiService interface with MockK?'}
+  options={[
+    'MockK cannot return Response objects from suspend functions',
+    'MockWebServer exercises real URL paths, query parameters, OkHttp interceptors, headers, and JSON converter serialization/deserialization against real HTTP payloads',
+    'MockWebServer automatically tests real production backend uptime',
+    'Retrofit requires an Android emulator to instantiate on the JVM'
+  ]}
+  correctIndex={1}
+  explanation={'Mocking the ApiService interface skips OkHttp interceptors, Retrofit annotations, and JSON converters entirely. MockWebServer sends real HTTP payloads over loopback so serialization mismatches, missing headers, and HTTP error handling bugs are caught locally.'}
+/>
+
+## References
+- [Test your Room database and migrations](https://developer.android.com/training/data-storage/room/testing-db)
+- [Testing your Compose layout](https://developer.android.com/develop/ui/compose/testing)
+- [Espresso testing basics](https://developer.android.com/training/testing/espresso)
+- [OkHttp MockWebServer](https://square.github.io/okhttp/features/mockwebserver/)
+- [Hilt Testing Guide](https://developer.android.com/training/dependency-injection/hilt-testing)

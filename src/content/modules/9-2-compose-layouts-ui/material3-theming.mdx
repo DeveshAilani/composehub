@@ -1,0 +1,191 @@
+export const meta = {
+  slug: 'material3-theming',
+  title: 'Material Design 3: ColorScheme, Typography, Shapes & Dark Mode',
+  module: '9-2-compose-layouts-ui',
+  difficulty: 'beginner',
+  estimatedMinutes: 10,
+  tags: ['material3', 'theming', 'dark-mode', 'dynamic-color', 'typography', 'shapes'],
+  prerequisites: ['layouts-scaffold'],
+  related: ['composition-local', 'large-scale-architecture'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.2',
+  order: 6,
+}
+
+# Material Design 3: `ColorScheme`, `Typography`, `Shapes` & Dark Mode
+
+## Concept
+Jetpack Compose implements **Material Design 3 (Material You)** via `MaterialTheme`, which propagates three design subsystems down the composition tree through `CompositionLocal`s:
+1. **`colorScheme`**: Semantic color pairs (`primary` / `onPrimary`, `surface` / `onSurface`, `error`, `surfaceContainer`).
+2. **`typography`**: A 15-style type hierarchy (`displayLarge`, `headlineMedium`, `titleLarge`, `bodyLarge`, `labelSmall`).
+3. **`shapes`**: A 5-tier corner geometry scale (`extraSmall`, `small`, `medium`, `large`, `extraLarge`).
+
+## Why
+Referring to semantic theme tokens (`MaterialTheme.colorScheme.surface`, `MaterialTheme.typography.titleMedium`, `MaterialTheme.shapes.medium`) instead of hardcoded colors, sizes, or corner radii gives your entire app automatic **Light Mode**, **Dark Mode**, **Dynamic Color**, and consistent design-system updates from one place.
+
+<PhoneMockup
+  variant="material-theme"
+  title="Interactive Lenskart Theme Switcher"
+  caption="Tap Dark/Light inside the preview to see how semantic ColorScheme tokens adapt automatically without changing component code."
+/>
+
+## 1. ColorScheme, Light/Dark & Dynamic Color
+```kotlin
+private val LenskartLightColors = lightColorScheme(
+    primary = Color(0xFF006C51),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF7BF8CE),
+    onPrimaryContainer = Color(0xFF002116),
+    secondary = Color(0xFF073042),
+    surface = Color(0xFFF8FAFC),
+    onSurface = Color(0xFF0F172A),
+    error = Color(0xFFBA1A1A)
+)
+
+private val LenskartDarkColors = darkColorScheme(
+    primary = Color(0xFF3DDC84),
+    onPrimary = Color(0xFF052E16),
+    primaryContainer = Color(0xFF00513C),
+    onPrimaryContainer = Color(0xFF7BF8CE),
+    secondary = Color(0xFF38BDF8),
+    surface = Color(0xFF0B0F17),
+    onSurface = Color(0xFFF1F5F9),
+    error = Color(0xFFFFB4AB)
+)
+```
+
+## 2. Typography Scale (`Typography`)
+Material 3 structures text across five semantic roles (**Display**, **Headline**, **Title**, **Body**, **Label**), each with Large, Medium, and Small tiers:
+
+```kotlin
+val BrandFontFamily = FontFamily(
+    Font(R.font.plus_jakarta_sans_regular, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans_semibold, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans_bold, FontWeight.Bold)
+)
+
+val LenskartTypography = Typography(
+    headlineSmall = TextStyle(
+        fontFamily = BrandFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 24.sp,
+        lineHeight = 32.sp,
+        letterSpacing = 0.sp
+    ),
+    titleMedium = TextStyle(
+        fontFamily = BrandFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
+        letterSpacing = 0.15.sp
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = BrandFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.25.sp
+    ),
+    labelSmall = TextStyle(
+        fontFamily = BrandFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 11.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.5.sp
+    )
+)
+```
+
+## 3. Shapes Scale (`Shapes`)
+`Shapes` defines rounded or cut corner tokens used across `Button`, `Card`, `TextField`, `ModalBottomSheet`, and `FloatingActionButton`:
+
+```kotlin
+val LenskartShapes = Shapes(
+    extraSmall = RoundedCornerShape(4.dp),   // Chips, small badges, tooltips
+    small = RoundedCornerShape(8.dp),        // OutlinedTextField, small buttons
+    medium = RoundedCornerShape(14.dp),      // Product cards, dialogs
+    large = RoundedCornerShape(20.dp),       // Bottom sheets, promo banners
+    extraLarge = RoundedCornerShape(28.dp)   // Large hero containers, modal drawers
+)
+
+@Composable
+fun LenskartTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    dynamicColor: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    val colorScheme = when {
+        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            val context = LocalContext.current
+            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
+        darkTheme -> LenskartDarkColors
+        else -> LenskartLightColors
+    }
+
+    MaterialTheme(
+        colorScheme = colorScheme,
+        typography = LenskartTypography,
+        shapes = LenskartShapes,
+        content = content
+    )
+}
+```
+
+## 4. Custom Design Tokens Beyond Material 3
+Apps often need extra semantic tokens (`spacing.md`, `goldBadge`, `successColor`) outside `ColorScheme`. Provide them with `staticCompositionLocalOf`:
+
+```kotlin
+@Immutable
+data class LenskartSpacing(
+    val sm: Dp = 8.dp,
+    val md: Dp = 16.dp,
+    val lg: Dp = 24.dp
+)
+
+val LocalSpacing = staticCompositionLocalOf { LenskartSpacing() }
+
+val MaterialTheme.spacing: LenskartSpacing
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalSpacing.current
+```
+
+<Callout type="lenskart">
+Lenskart keeps `dynamicColor = false` on branded shopping flows so signature emerald CTA buttons and Gold Membership badges stay recognizable, while sharing `LenskartTypography` and `LenskartShapes` across every `:feature:*` module.
+</Callout>
+
+## Common Theming Mistakes
+- **Hardcoding `Color.White` or `Color.Black`:** Breaks in Dark Mode and high-contrast themes. Always use `surface`, `onSurface`, `surfaceVariant`, and `outline`.
+- **Using `dp` instead of `sp` for `fontSize` / `lineHeight`:** Ignores the user's system accessibility font-size preference.
+- **Wrapping every screen in `MaterialTheme`:** Apply `LenskartTheme { }` once at the root `setContent { }` (and around `@Preview`s).
+- **Mixing arbitrary `RoundedCornerShape(13.dp)` values:** Use `MaterialTheme.shapes.small` / `medium` / `large` so component corners stay visually cohesive.
+
+## Try It Yourself
+Configure a `LenskartTypography` and `LenskartShapes` pair where cards use `MaterialTheme.shapes.medium` and a bottom promo sheet overrides `MaterialTheme.shapes.large` with top-only rounded corners (`RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)`).
+
+<QuickCheck
+  question="Which Material 3 API creates a ColorScheme generated from the user's Android 12+ wallpaper?"
+  options={[
+    "isSystemInDarkTheme()",
+    "dynamicLightColorScheme(context) / dynamicDarkColorScheme(context)",
+    "LocalContentColor.current",
+    "MaterialTheme.shapes"
+  ]}
+  correctIndex={1}
+  explanation="On Android 12 (API 31) and higher, dynamicLightColorScheme(context) and dynamicDarkColorScheme(context) extract wallpaper-derived Material You palettes."
+/>
+
+## Quick revision
+- `MaterialTheme` bundles `colorScheme`, `typography`, and `shapes` via `CompositionLocalProvider`.
+- Always pair background tokens (`primary`, `surface`) with matching `on*` contrast tokens (`onPrimary`, `onSurface`).
+- Define consistent text scales in `Typography` using `sp` units and corner radii in `Shapes` (`extraSmall` to `extraLarge`).
+- Extend the design system cleanly using `@Immutable` token classes + `staticCompositionLocalOf`.
+
+## References
+- [Material Design 3 in Compose](https://developer.android.com/develop/ui/compose/designsystems/material3)
+- [Typography in Compose](https://developer.android.com/develop/ui/compose/text/style-paragraph)
+- [Shapes in Material 3](https://developer.android.com/reference/kotlin/androidx/compose/material3/Shapes)

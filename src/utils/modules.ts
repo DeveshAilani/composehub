@@ -1,6 +1,16 @@
 import type { ComponentType } from 'react'
-import { getModuleLabel, getModuleOrder, type Module, type TopicMeta } from './content'
-import type { ActiveSubjectSlug } from './subjects'
+import {
+  getModuleLabel,
+  getModuleOrder,
+  isTopicImportant,
+  type Module,
+  type TopicMeta,
+} from './content'
+import {
+  SUBJECTS,
+  getSubjectByContentDir,
+  type ActiveSubjectSlug,
+} from './subjects'
 
 export interface MDXModule {
   default: ComponentType<Record<string, unknown>>
@@ -13,98 +23,125 @@ export interface TopicEntry {
   subject: ActiveSubjectSlug
 }
 
-const composeGlob = import.meta.glob('../content/modules/**/*.mdx', { eager: true })
-const kotlinGlob = import.meta.glob('../content/kotlin/**/*.mdx', { eager: true })
-const coroutinesGlob = import.meta.glob('../content/coroutines/**/*.mdx', { eager: true })
+/**
+ * Legacy slug redirects if any historical topic slug is merged or renamed during Group reorganization.
+ * Preserves deep links and user bookmarks/progress.
+ */
+export const TOPIC_SLUG_ALIASES: Record<string, string> = {}
+
+const allContentGlob = import.meta.glob('../content/**/*.mdx', { eager: true })
 
 const cachedBySubject = new Map<ActiveSubjectSlug, Module[]>()
 const topicEntryMap = new Map<string, TopicEntry>()
+let initialized = false
 
-function loadSubjectModules(
-  globEntries: Record<string, unknown>,
-  pathRegex: RegExp,
-  subject: ActiveSubjectSlug
-): Module[] {
-  const existing = cachedBySubject.get(subject)
-  if (existing) return existing
+function ensureLoaded(): void {
+  if (initialized) return
+  initialized = true
 
-  const moduleMap = new Map<string, Module>()
+  const modulesBySubject = new Map<ActiveSubjectSlug, Map<string, Module>>()
+  for (const subj of SUBJECTS) {
+    modulesBySubject.set(subj.slug, new Map())
+  }
 
-  Object.entries(globEntries).forEach(([path, mod]) => {
-    const match = path.match(pathRegex)
+  Object.entries(allContentGlob).forEach(([filePath, mod]) => {
+    const match = filePath.match(/\.\.\/content\/([^/]+)\/([^/]+)\/([^/]+)\.mdx$/)
     if (!match) return
-    const [, moduleSlug, topicSlug] = match
+    const [, contentDir, moduleSlug, topicSlug] = match
+    const subject = getSubjectByContentDir(contentDir)
+    if (!subject) return
+
     const mdxMod = mod as MDXModule
+    const rawMeta = mdxMod.meta || {
+      slug: topicSlug,
+      title: topicSlug,
+      module: moduleSlug,
+      difficulty: 'intermediate' as const,
+      estimatedMinutes: 10,
+      tags: [],
+      prerequisites: [],
+      related: [],
+      interviewCount: 0,
+    }
+
+    const interviewQuestions = rawMeta.interviewQuestions || []
+    const important = isTopicImportant({
+      isImportant: rawMeta.isImportant,
+      interviewQuestions,
+    })
 
     const topicMeta: TopicMeta = {
-      ...(mdxMod.meta || {
-        slug: topicSlug,
-        title: topicSlug,
-        module: moduleSlug,
-        difficulty: 'intermediate',
-        estimatedMinutes: 10,
-        tags: [],
-        prerequisites: [],
-        related: [],
-        interviewCount: 0,
-      }),
+      ...rawMeta,
       subject,
+      interviewQuestions,
+      isImportant: important,
+      interviewCount:
+        interviewQuestions.length > 0 ? interviewQuestions.length : rawMeta.interviewCount ?? 0,
     }
 
     topicEntryMap.set(topicMeta.slug, { topic: topicMeta, mdx: mdxMod, subject })
 
-    if (!moduleMap.has(moduleSlug)) {
-      moduleMap.set(moduleSlug, {
+    const subjectModuleMap = modulesBySubject.get(subject)!
+    if (!subjectModuleMap.has(moduleSlug)) {
+      subjectModuleMap.set(moduleSlug, {
         slug: moduleSlug,
         title: getModuleLabel(moduleSlug),
         subject,
         topics: [],
       })
     }
-    moduleMap.get(moduleSlug)!.topics.push(topicMeta)
+    subjectModuleMap.get(moduleSlug)!.topics.push(topicMeta)
   })
 
-  for (const mod of moduleMap.values()) {
-    mod.topics.sort((a, b) => (a.order ?? 99) - (b.order ?? 99) || a.title.localeCompare(b.title))
+  for (const subj of SUBJECTS) {
+    const moduleMap = modulesBySubject.get(subj.slug)!
+    for (const mod of moduleMap.values()) {
+      mod.topics.sort(
+        (a, b) => (a.order ?? 99) - (b.order ?? 99) || a.title.localeCompare(b.title)
+      )
+    }
+
+    const orderList = getModuleOrder(subj.slug)
+    const ordered: Module[] = []
+    const seen = new Set<string>()
+    for (const slug of orderList) {
+      const m = moduleMap.get(slug)
+      if (m) {
+        ordered.push(m)
+        seen.add(slug)
+      }
+    }
+    // Append any unconfigured directories safely sorted by slug
+    for (const [slug, m] of [...moduleMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      if (!seen.has(slug)) ordered.push(m)
+    }
+
+    cachedBySubject.set(subj.slug, ordered)
   }
+}
 
-  const ordered = getModuleOrder(subject)
-    .map((slug) => moduleMap.get(slug))
-    .filter((m): m is Module => m !== undefined)
-
-  cachedBySubject.set(subject, ordered)
-  return ordered
+export function resolveTopicSlug(slug: string): string {
+  return TOPIC_SLUG_ALIASES[slug] || slug
 }
 
 export function getModulesBySubject(subject: ActiveSubjectSlug): Module[] {
-  if (subject === 'kotlin') {
-    return loadSubjectModules(kotlinGlob, /kotlin\/([^/]+)\/([^/]+)\.mdx$/, 'kotlin')
-  }
-  if (subject === 'coroutines-internals') {
-    return loadSubjectModules(
-      coroutinesGlob,
-      /coroutines\/([^/]+)\/([^/]+)\.mdx$/,
-      'coroutines-internals'
-    )
-  }
-  return loadSubjectModules(composeGlob, /modules\/([^/]+)\/([^/]+)\.mdx$/, 'jetpack-compose')
+  ensureLoaded()
+  return cachedBySubject.get(subject) || []
 }
 
 export function getAllSubjectModules(): Module[] {
-  return [
-    ...getModulesBySubject('kotlin'),
-    ...getModulesBySubject('coroutines-internals'),
-    ...getModulesBySubject('jetpack-compose'),
-  ]
+  ensureLoaded()
+  return SUBJECTS.flatMap((s) => getModulesBySubject(s.slug))
 }
 
-export function getOrderedModules(subject: ActiveSubjectSlug = 'jetpack-compose'): Module[] {
+export function getOrderedModules(subject: ActiveSubjectSlug = 'kotlin'): Module[] {
   return getModulesBySubject(subject)
 }
 
 export function getTopicEntry(slug: string): TopicEntry | undefined {
-  getAllSubjectModules()
-  return topicEntryMap.get(slug)
+  ensureLoaded()
+  const resolved = resolveTopicSlug(slug)
+  return topicEntryMap.get(resolved)
 }
 
 export function getTopicMdxModule(slug: string): MDXModule | undefined {

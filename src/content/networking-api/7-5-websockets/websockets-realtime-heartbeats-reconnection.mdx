@@ -1,0 +1,222 @@
+export const meta = {
+  slug: 'websockets-realtime-heartbeats-reconnection',
+  title: 'WebSockets & Real-Time Communication: Lifecycle, Heartbeats, Queuing & Backoff',
+  module: '7-5-websockets',
+  difficulty: 'intermediate',
+  estimatedMinutes: 13,
+  tags: ['websockets', 'okhttp', 'sse', 'heartbeats', 'reconnection', 'realtime', 'callbackflow'],
+  prerequisites: ['networking-http-rest-oauth-multipart', 'okhttp-interceptors-pool-pinning'],
+  related: ['networking-practical-projects', 'networking-payment-idempotency-resilience'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 07',
+  guideTopic: '7.5',
+  order: 1,
+}
+
+# WebSockets & Real-Time Communication: Lifecycle, Heartbeats, Queuing & Backoff
+
+## Concept
+Standard REST over HTTP works like sending letters: the client must knock every time it wants fresh news. A **WebSocket** upgrades one HTTP connection into a persistent, two-way phone call (`101 Switching Protocols`) where both the Android client and server push lightweight binary or text frames instantly—making chat, live order tracking, stock tickers, and multiplayer sync possible without wasteful polling.
+
+<Callout type="memory" title="Memory Hook: Real-Time Transport Rules">
+- **Protocol selection:** **REST** for request-response CRUD, **SSE** for server-to-client streams (like LLM token streaming), **WebSockets** for low-latency bidirectional messaging.
+- **Zombie detection:** Configure OkHttp `.pingInterval(...)` so missing WebSocket `Pong` frames expose dead Wi-Fi/cellular tunnels quickly.
+- **Lifecycle discipline:** Tie WebSockets to foreground app lifecycle (`ProcessLifecycleOwner`)—use **FCM push + WorkManager** when backgrounded to preserve battery.
+- **Offline safety:** Buffer outgoing frames in a bounded queue with client message IDs and reconnect via exponential backoff + jitter.
+</Callout>
+
+## Why
+Opening a WebSocket via `okHttpClient.newWebSocket(request, listener)` takes three lines of code, yet production apps suffer silently from half-open "zombie" connections after switching from Wi-Fi to 5G, dropped messages sent during reconnect windows, battery drain from background sockets, and thundering-herd reconnect storms when a backend restarts.
+
+## How it works
+
+### 1. WebSocket Fundamentals (RFC 6455)
+A WebSocket starts life as a normal HTTPS `GET` request carrying `Upgrade: websocket`, `Connection: Upgrade`, and `Sec-WebSocket-Key`. When the server accepts with `101 Switching Protocols`, the underlying TLS socket switches from HTTP request-response semantics to framed, **full-duplex** binary/UTF-8 messages with only 2–10 bytes of framing header overhead per message.
+
+### 2. WebSocket vs HTTP vs SSE (Server-Sent Events)
+
+| Dimension | HTTP / REST | SSE (Server-Sent Events) | WebSockets |
+| --- | --- | --- | --- |
+| **Direction** | Client -> Server request-response | **Server -> Client** unidirectional stream | **Bidirectional** full-duplex |
+| **Transport** | HTTP/1.1, HTTP/2, HTTP/3 | Standard HTTP (`text/event-stream`) | Upgraded TCP/TLS socket (`wss://`) |
+| **Auto-reconnect / Multiplex** | Per request / HTTP/2 streams | Native `Last-Event-ID` resume over HTTP/2 | Manual reconnect logic; one socket per connection |
+| **Best Android Use Case** | CRUD APIs, paginated lists, file uploads | Live order feed, LLM streaming responses | Chat, live collaborative editing, trading/bidding |
+
+### 3. OkHttp `WebSocketListener` Lifecycle
+1. **`onOpen(webSocket, response)`:** Handshake succeeded; flush queued outbound messages and reset reconnect attempt counter to `0`.
+2. **`onMessage(webSocket, text | bytes)`:** Delivers incoming server frames **on an OkHttp background reader thread**—never mutate Android UI state directly without switching dispatchers or emitting into a thread-safe `SharedFlow`.
+3. **`onClosing(webSocket, code, reason)`:** Server initiated graceful shutdown; acknowledge with `webSocket.close(1000, "Normal closure")` when ready.
+4. **`onClosed(webSocket, code, reason)`:** Both sides finished closing cleanly; stop heartbeat/reconnect unless unexpectedly disconnected.
+5. **`onFailure(webSocket, t, response)`:** Transport error, ping timeout, or unexpected EOF; mark socket closed, clear reference, and schedule backoff reconnection if the user/app still needs the session.
+
+### 4. Connection Management & Heartbeats (`pingInterval`)
+- **Detecting Half-Open "Zombie" Sockets:** Mobile NAT tables and cellular gateways silently drop idle TCP mappings without sending a TCP `FIN` or `RST` packet. Setting `.pingInterval(20, TimeUnit.SECONDS)` on the dedicated WebSocket `OkHttpClient` makes OkHttp send control `Ping` frames; if no `Pong` arrives before the next interval, OkHttp triggers `onFailure` with `SocketTimeoutException`, allowing clean reconnection.
+- **Note on `readTimeout`:** For long-lived WebSockets, keep `readTimeout(0, TimeUnit.MILLISECONDS)` (infinite) so quiet chat periods do not disconnect, and rely on **`pingInterval`** to detect dead links.
+- **Lifecycle Management (`ProcessLifecycleOwner`):** Close the socket (`code = 1000`) when the app moves to background (`ON_STOP`)—unless running an explicit foreground service—and re-establish on `ON_START`, letting FCM deliver notifications in background.
+
+### 5. Reconnection (Exponential Backoff + Jitter + Reachability)
+When `onFailure` triggers:
+- Wait `min(MAX_DELAY_MS, BASE_MS * 2^attempt) + randomJitter` before calling `connect()`.
+- Listen to `ConnectivityManager.NetworkCallback`: if the device has zero validated network (`isOnline == false`), pause reconnect timers until network availability returns, then reset backoff and reconnect promptly.
+
+### 6. Message Queuing & Real-Time Communication
+- **Outbound Queue:** If the user taps "Send" during a 2-second elevator reconnect window, calling `webSocket.send()` returns `false` (or `webSocket` is `null`). Enqueue serialized messages in a bounded FIFO buffer (`ArrayDeque` guarded by `Mutex` or `Channel` + Room persistence for critical messages), assigning each message a **`clientMessageId` UUID** so the server deduplicates accidental double deliveries after reconnect.
+- **Backpressure & Ordering:** OkHttp caps its internal outbound queue at **16 MB**; exceeding that closes the socket cleanly/abruptly. Drop or conflate high-frequency ticker updates (`BufferOverflow.DROP_OLDEST`) rather than letting slow consumers OOM.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
+import kotlin.math.min
+import kotlin.random.Random
+
+sealed interface SocketState {
+    data object Disconnected : SocketState
+    data object Connecting : SocketState
+    data object Connected : SocketState
+    data class Reconnecting(val attempt: Int) : SocketState
+}
+
+class ManagedWebSocketClient(
+    baseClient: OkHttpClient,
+    private val socketUrl: String,
+    private val scope: CoroutineScope
+) {
+    // Dedicated client sharing ConnectionPool/Dispatcher with pingInterval enabled
+    private val wsClient = baseClient.newBuilder()
+        .pingInterval(20, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val _state = MutableStateFlow<SocketState>(SocketState.Disconnected)
+    val state: StateFlow<SocketState> = _state.asStateFlow()
+
+    private val _incoming = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    val incoming: SharedFlow<String> = _incoming.asSharedFlow()
+
+    private val outboundQueue = ConcurrentLinkedQueue<String>()
+    private var activeSocket: WebSocket? = null
+    private var reconnectJob: Job? = null
+    private var attempt = 0
+    @Volatile private var shouldStayConnected = false
+
+    fun connect() {
+        shouldStayConnected = true
+        if (_state.value == SocketState.Connected || _state.value == SocketState.Connecting) return
+        openSocket()
+    }
+
+    fun send(payload: String): Boolean {
+        val socket = activeSocket
+        if (_state.value == SocketState.Connected && socket != null && socket.send(payload)) {
+            return true
+        }
+        // Buffer message while connecting/reconnecting (cap queue size in production)
+        if (outboundQueue.size < 100) outboundQueue.offer(payload)
+        return false
+    }
+
+    fun disconnect() {
+        shouldStayConnected = false
+        reconnectJob?.cancel()
+        activeSocket?.close(1000, "Client lifecycle stop")
+        activeSocket = null
+        _state.value = SocketState.Disconnected
+    }
+
+    private fun openSocket() {
+        _state.value = if (attempt == 0) SocketState.Connecting else SocketState.Reconnecting(attempt)
+        val request = Request.Builder().url(socketUrl).build()
+        activeSocket = wsClient.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                attempt = 0
+                _state.value = SocketState.Connected
+                while (true) {
+                    val pending = outboundQueue.peek() ?: break
+                    if (webSocket.send(pending)) outboundQueue.poll() else break
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                _incoming.tryEmit(text)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                _state.value = SocketState.Disconnected
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                activeSocket = null
+                scheduleReconnect()
+            }
+        })
+    }
+
+    private fun scheduleReconnect() {
+        if (!shouldStayConnected) {
+            _state.value = SocketState.Disconnected
+            return
+        }
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            attempt++
+            _state.value = SocketState.Reconnecting(attempt)
+            val backoff = min(30_000L, 1_000L shl min(attempt - 1, 5))
+            val jitter = Random.nextLong(0L, backoff / 2)
+            delay(backoff + jitter)
+            if (shouldStayConnected) openSocket()
+        }
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Leaving a non-zero `readTimeout` on a WebSocket `OkHttpClient`:** Quiet chat rooms or live tracking screens will falsely disconnect every 15 seconds. Set `readTimeout(0, TimeUnit.MILLISECONDS)` and use `pingInterval` instead.
+- **Keeping WebSockets open when the app is backgrounded:** Android Doze and background restrictions kill sockets unpredictably while draining battery. Disconnect cleanly on `ProcessLifecycleOwner` `ON_STOP` and reconnect on `ON_START`.
+- **Creating an unbounded reconnect loop without backoff or reachability check:** Drains battery rapidly when the user enters a subway tunnel. Pause timers while offline and resume immediately when `ConnectivityManager` signals connectivity.
+- **Calling `webSocket.send()` without tracking message IDs:** If a socket drops right after `send()` buffers bytes locally, re-sending after reconnect needs a server-checked `clientMessageId` to avoid duplicate chat bubbles.
+
+## Internals & performance
+- **Why OkHttp `newBuilder()` matters here too:** Calling `baseClient.newBuilder().pingInterval(20, TimeUnit.SECONDS).build()` shares the singleton `Dispatcher` and `ConnectionPool` (and TLS pinning/auth headers!) while isolating WebSocket ping/timeout configuration from short REST calls.
+- **16 MB Outbound Queue Limit:** OkHttp's `RealWebSocket` queues frames internally until flushed to the socket writer thread and aborts if buffered bytes exceed 16 MB—keep binary chunks small or upload large attachments over HTTP multipart and send only the resulting CDN URL via WebSocket.
+
+## Quick revision
+- **Upgrade handshake:** WebSockets upgrade from HTTPS (`101 Switching Protocols`) to low-overhead full-duplex frames; use SSE when only server-to-client streaming is needed.
+- **Heartbeat:** Use OkHttp `pingInterval` + `readTimeout = 0` to expose zombie cellular connections quickly.
+- **Reconnection:** Pair exponential backoff + jitter with `ConnectivityManager` reachability callbacks and `ProcessLifecycleOwner` foreground scoping.
+- **Reliability:** Buffer outbound messages in a bounded queue with `clientMessageId` deduplication during transient disconnects.
+
+<QuickCheck
+  question={'Why should a WebSocket OkHttpClient instance use pingInterval instead of relying on a 15-second readTimeout?'}
+  options={[
+    "readTimeout only applies to UDP sockets",
+    "readTimeout disconnects healthy quiet sessions whenever no server message arrives for 15s, whereas pingInterval proactively sends control Ping frames and fails only when Pong does not return",
+    "pingInterval bypasses TLS handshakes",
+    "OkHttp throws IllegalStateException if readTimeout is set to 0"
+  ]}
+  correctIndex={1}
+  explanation={'Chat and real-time feeds often sit idle without application messages; pingInterval exchanges lightweight WebSocket Ping/Pong frames to detect dead connections without tearing down quiet healthy sessions.'}
+/>
+
+## References
+- [OkHttp `WebSocket` & `WebSocketListener` API](https://square.github.io/okhttp/5.x/okhttp/okhttp3/-web-socket/index.html)
+- [RFC 6455 — The WebSocket Protocol](https://www.rfc-editor.org/rfc/rfc6455)
+- [Android `ProcessLifecycleOwner` Guide](https://developer.android.com/topic/libraries/architecture/lifecycle)

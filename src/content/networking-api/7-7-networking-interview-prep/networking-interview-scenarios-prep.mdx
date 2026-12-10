@@ -1,0 +1,128 @@
+export const meta = {
+  slug: 'networking-interview-scenarios-prep',
+  title: 'Networking Interview Preparation: Protocols, Internals & Production Scenarios',
+  module: '7-7-networking-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 14,
+  tags: ['interview-prep', 'http', 'rest', 'retrofit', 'okhttp', 'oauth', 'jwt', 'websockets', 'scenarios'],
+  prerequisites: ['networking-http-rest-oauth-multipart', 'networking-retrofit-coil', 'okhttp-interceptors-pool-pinning', 'networking-token-refresh-oauth-pkce', 'networking-payment-idempotency-resilience', 'websockets-realtime-heartbeats-reconnection'],
+  related: ['networking-practical-projects', 'room-datastore-persistence'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 07',
+  guideTopic: '7.7',
+  order: 1,
+}
+
+# Networking Interview Preparation: Protocols, Internals & Production Scenarios
+
+## Concept
+Senior Android networking interviews rarely stop at API syntax—they test how quickly you compare architectural trade-offs and diagnose messy production failures across the full stack. Think of this lesson as a **flight simulator checklist** across all six networking pillars: HTTP/REST semantics, Retrofit internals, OkHttp pipeline internals, OAuth/JWT security, real-world failure scenarios, and WebSocket reliability.
+
+<Callout type="memory" title="Memory Hook: Six Networking Pillars for Senior Rounds">
+- **HTTP/REST:** Know method idempotency (`GET`/`PUT`/`DELETE` vs `POST`), `304`/`401`/`403`/`429`/`503`, and why streaming avoids OOM.
+- **Retrofit internals:** `Proxy.newProxyInstance` + `ServiceMethod` cache + `Converter` vs `CallAdapter` + `suspend` cancellation.
+- **OkHttp internals:** `RealInterceptorChain` order, App vs Network interceptors, `ConnectionPool`, `Dispatcher` (`64`/`5`), and `CertificatePinner` backup pins.
+- **OAuth & Payments:** PKCE + Tink/DataStore + synchronized `Authenticator` (for Q49), persisted `Idempotency-Key` + status reconciliation (for Q51), and `WebSocket` `pingInterval` + `ProcessLifecycleOwner`.
+</Callout>
+
+## Why
+When interviewers drill down from a high-level architecture diagram ("Your checkout or feed screen hangs on bad 3G") into low-level internals ("What happens inside OkHttp when five calls hit 401 at once?"), clear side-by-side mental tables let you give crisp, grounded answers in under 30 seconds without mixing up layers.
+
+## How it works
+
+### 1. HTTP & REST Revision Matrix
+| Question Topic | Senior / Lead Answer Point | Common Pitfall to Flag |
+| --- | --- | --- |
+| **HTTP/1.1 vs HTTP/2 vs HTTP/3** | HTTP/2 multiplexes concurrent streams on 1 TLS socket with HPACK header compression; HTTP/3 (QUIC/UDP via Cronet) removes TCP head-of-line blocking and supports 0-RTT mobility. | Creating multiple `OkHttpClient()` instances destroys HTTP/2 socket multiplexing. |
+| **Idempotency (`PUT` vs `POST`)** | `GET`, `HEAD`, `PUT`, `DELETE` are idempotent; `POST` is not unless guarded by an `Idempotency-Key`. | Auto-retrying `POST /orders` on `SocketTimeoutException`. |
+| **`401` vs `403` vs `429`** | `401` = unauthenticated/expired token (trigger `Authenticator`); `403` = valid identity lacking permission (do not refresh); `429` = rate limited (honor `Retry-After`). | Retrying `403` or `401` infinitely in a loop. |
+| **Multipart & Large Downloads** | Stream via `RequestBody.writeTo` (`okio.Source`) and `@Streaming` + `ResponseBody.byteStream()` -> `.tmp` rename. | Calling `file.readBytes()` or omitting `@Streaming`, causing `OutOfMemoryError`. |
+
+### 2. Retrofit Internals Checklist
+- **Runtime Generation:** `retrofit.create(Api::class.java)` returns a Java dynamic proxy (`Proxy.newProxyInstance`) whose `InvocationHandler` caches parsed `ServiceMethod` objects per `Method` in a `ConcurrentHashMap`.
+- **Pipeline Mapping:** `RequestFactory` translates annotations (`@Path`, `@Query`, `@Body`, `@Streaming`), `Converter.Factory` serializes/deserializes HTTP bodies (`kotlinx.serialization` compile-time codegen beats reflection Gson), and `CallAdapter.Factory` adapts call shapes.
+- **Coroutine Cancellation:** `suspend` methods execute via `OkHttpCall` + `suspendCancellableCoroutine`, invoking `call.cancel()` immediately on `Job` cancellation (propagating HTTP/2 `RST_STREAM`).
+- **Deep Dive Link:** Review [Retrofit & Coil](/topics/networking-retrofit-coil) and `Q46` in [OkHttp Internals](/topics/okhttp-interceptors-pool-pinning).
+
+### 3. OkHttp Internals Checklist
+- **`RealInterceptorChain` Order:** Custom Application Interceptors -> `RetryAndFollowUpInterceptor` -> `BridgeInterceptor` (Gzip/Cookies) -> `CacheInterceptor` (`ETag`/`Cache-Control`) -> `ConnectInterceptor` (`ConnectionPool`) -> Custom Network Interceptors -> `CallServerInterceptor`.
+- **App vs Network Interceptor:** App interceptors run *once* per call and see final decompressed responses; Network interceptors run *per wire hop* (skipped on cache hits) and inspect exact wire headers/connections.
+- **Pool & Dispatcher Defaults:** `ConnectionPool` holds **5 idle connections** for **5 minutes**; `Dispatcher` defaults to **`maxRequests = 64`** and **`maxRequestsPerHost = 5`**.
+- **Pinning & DNS:** `CertificatePinner` pins SPKI `sha256/` hashes with mandatory backup pins; custom `Dns` enables DoH or fast fallbacks.
+
+### 4. OAuth 2.0, JWT & Security Checklist
+- **OAuth 2.0 + PKCE (`RFC 8252`):** Public Android apps generate per-session `code_verifier` + `code_challenge` and authenticate in **Custom Tabs (AppAuth)**—never embedded `WebView` or static APK `client_secret`.
+- **JWT Structure:** `header.payload.signature` is **signed, not encrypted** (`Base64URL` readable)—never store sensitive secrets in claims or validate security client-side.
+- **Refresh Storms & Storage:** Coordinate `401` refresh via `synchronized(lock)` + double-checked token comparison in `Authenticator` (`Q49`), isolate refresh on `Authenticator.NONE`, and persist tokens in **Android Keystore + Tink + Jetpack DataStore** (replacing deprecated `EncryptedSharedPreferences`).
+
+### 5. Production Networking Troubleshooting Scenarios
+
+| Scenario | Root Cause Investigation | Production Fix |
+| --- | --- | --- |
+| **Five screens load slow on image-heavy feed** | `Dispatcher.maxRequestsPerHost = 5` queues API calls behind CDN image fetches on the same host, or multiple `OkHttpClient` instances exist. | Share one `OkHttpClient`, separate API vs CDN subdomains, and bump `maxRequestsPerHost` or throttle prefetching. |
+| **Users get logged out randomly after 15 mins** | Concurrent `401` calls trigger parallel token refreshes, invalidating rotating refresh tokens. | Implement double-checked `synchronized` `TokenAuthenticator` + isolated refresh client (`Q49`). |
+| **Customer charged twice on tunnel timeout** | `POST /payments` auto-retried or user tapped again after `SocketTimeoutException`. | Persist `Idempotency-Key` + `orderId` before call; transition to `PendingVerification` and poll server status (`Q51`). |
+| **Gzip response crashes Retrofit JSON parser** | Someone added `Accept-Encoding: gzip` manually in an App Interceptor, disabling `BridgeInterceptor` auto-decompression. | Remove the manual `Accept-Encoding` header and let `BridgeInterceptor` manage gzip transparently. |
+| **App fails TLS after server cert renewal** | Single leaf SPKI hash pinned in `CertificatePinner` without intermediate/backup pin. | Always include backup/intermediate SPKI pins + remote-config kill switch or short pin expiration. |
+
+### 6. WebSocket Interview Checklist
+- **WebSocket vs SSE vs REST:** Use WebSocket for low-latency two-way communication, SSE for server-to-client token/event streams, and REST for standard CRUD.
+- **Zombie Half-Open Sockets:** Configure `pingInterval(20, TimeUnit.SECONDS)` with `readTimeout(0)` on `baseClient.newBuilder()` so dead cellular sockets fail fast via missed `Pong`s.
+- **Lifecycle & Queuing:** Disconnect on `ProcessLifecycleOwner` `ON_STOP` (use FCM in background), queue outbound messages with `clientMessageId` during short elevator drops, and reconnect with exponential backoff + jitter gated on `ConnectivityManager` reachability.
+
+## Code example
+```kotlin
+// Quick production audit helper: verifying safe OkHttpClient configuration before release
+import okhttp3.Authenticator
+import okhttp3.OkHttpClient
+
+fun auditOkHttpClientForRelease(client: OkHttpClient, isDebugBuild: Boolean): List<String> {
+    val warnings = mutableListOf<String>()
+    if (client.callTimeoutMillis == 0) {
+        warnings += "Set callTimeout so stalled sockets cannot hang UI scopes indefinitely"
+    }
+    if (client.cache == null) {
+        warnings += "Consider configuring a bounded disk Cache for cacheable GET endpoints"
+    }
+    if (!isDebugBuild && client.interceptors.any { it.javaClass.simpleName.contains("HttpLoggingInterceptor") }) {
+        warnings += "Verify HttpLoggingInterceptor is disabled or redacts Authorization/Body in release"
+    }
+    if (client.authenticator === Authenticator.NONE) {
+        warnings += "Authenticated API clients should configure a synchronized TokenAuthenticator"
+    }
+    return warnings
+}
+```
+
+## Common mistakes & Best practices
+- **Memorizing definitions without trade-offs:** Always tie protocols or libraries back to constraints (battery radio tail, process death, rotating refresh tokens, certificate rotation).
+- **Mixing up Retrofit and OkHttp responsibilities:** Retrofit never manages socket pools or disk caches; OkHttp never parses Kotlin annotations (`@GET`, `@Path`).
+- **Assuming `isConnected` means internet works:** Always check `NET_CAPABILITY_VALIDATED` on `NetworkCapabilities` so captive Wi-Fi portals do not trigger endless retry failures.
+
+## Internals & performance
+- **End-to-End Critical Path:** On a cold launch API call, `DNS + TCP + TLS 1.3` costs ~2–3 RTTs; subsequent calls over a warm HTTP/2 `ConnectionPool` + `ServiceMethod` cache + `kotlinx.serialization` zero-reflection adapter pay **0 handshake RTTs**, cutting mobile p95 latency dramatically.
+
+## Quick revision
+- **HTTP/REST:** Know idempotency (`GET`/`PUT`/`DELETE` vs `POST`), status codes (`304`/`401`/`403`/`429`/`5xx`), and streaming file I/O.
+- **Retrofit vs OkHttp:** Retrofit handles interface proxies + serialization; OkHttp handles `RealInterceptorChain`, `ConnectionPool`, `Dispatcher`, cache, and pinning (`Q46`).
+- **Auth & Payments:** Synchronized `Authenticator` + PKCE + Tink/DataStore (`Q49`), and persisted `Idempotency-Key` + timeout status polling (`Q51`).
+- **Real-time:** `pingInterval` + `readTimeout = 0`, bounded `clientMessageId` outbound queue, exponential backoff + jitter, and `ProcessLifecycleOwner` disconnect.
+
+<QuickCheck
+  question={'A backend returns HTTP 403 Forbidden on an endpoint even though the user just logged in. How should your OkHttp Authenticator respond?'}
+  options={[
+    "Synchronize and refresh the access token immediately, then retry three times",
+    "Do nothing—OkHttp Authenticator only triggers on 401/407 challenges because 403 means valid identity without permission, so refreshing will not grant access",
+    "Switch the request from HTTPS to HTTP",
+    "Retry inside a Network Interceptor with backoff"
+  ]}
+  correctIndex={1}
+  explanation={'401 Unauthorized indicates missing or expired authentication credentials (handled by Authenticator), whereas 403 Forbidden means the server understood the identity and denied permission—refreshing tokens will not change authorization roles.'}
+/>
+
+## References
+- [Android Developers — Optimize Network Usage](https://developer.android.com/topic/performance/network)
+- [Square Retrofit Documentation](https://square.github.io/retrofit/)
+- [Square OkHttp Documentation](https://square.github.io/okhttp/)

@@ -1,0 +1,195 @@
+export const meta = {
+  slug: 'multi-module-architecture',
+  title: 'Multi-Module Architecture: Feature/Core Modules, Gradle & Convention Plugins',
+  module: '5-6-multi-module-architecture',
+  difficulty: 'advanced',
+  estimatedMinutes: 15,
+  tags: ['multi-module', 'modularization', 'gradle', 'convention-plugins', 'build-logic', 'dynamic-feature', 'Q36'],
+  prerequisites: ['clean-architecture-layers-usecases'],
+  related: ['arch-solid-design-principles', 'architecture-practical-blueprints', 'large-scale-architecture'],
+  isImportant: true,
+  interviewQuestions: ['Q36'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 05',
+  guideTopic: '5.6',
+  order: 1,
+}
+
+# Multi-Module Architecture: Feature/Core Modules, Gradle & Convention Plugins
+
+## Concept
+**Multi-module architecture** splits a monolithic `:app` module into focused Gradle modules—such as `:app`, `:feature:cart`, `:feature:checkout`, `:core:network`, `:core:database`, and `:core:designsystem`. By organizing modules into an acyclic dependency graph (DAG), teams get **strict ownership boundaries**, faster **incremental and parallel Gradle builds**, and clean **API vs implementation encapsulation**.
+
+<Callout type="memory" title="Memory Hook: Features Never Depend on Features">
+A golden multi-module rule: **`:app` wires features together**, **`:feature:*` depends on `:core:*` (or lightweight `:feature:*:api` contracts)**, and **features never depend directly on another feature's implementation**.
+</Callout>
+
+## Why
+In a single-module 200k-line Android project, touching one repository class or string resource forces massive Kotlin/kapt recompilation, every screen can accidentally import another team's internal helpers, and merge conflicts pile up in shared files. Modularization turns implicit architectural conventions into **compiler-enforced Gradle boundaries**.
+
+## How it works
+
+### 1. Recommended Module Topology
+- **`:app`**: Application shell, Hilt `@HiltAndroidApp`, top-level `NavHost` wiring features together.
+- **`:feature:<name>`** (or split `:feature:<name>:api` + `:feature:<name>:impl`): Self-contained user journeys (`:feature:catalog`, `:feature:checkout`) containing Composables, ViewModels, and feature-specific UI state.
+- **`:core:<capability>`**: Reusable horizontal infrastructure:
+  - `:core:model` (pure Kotlin shared domain types)
+  - `:core:network` (Retrofit, OkHttp, serializers)
+  - `:core:database` (Room DB, DAOs, migrations)
+  - `:core:designsystem` (Material 3 theme, reusable Compose components)
+  - `:core:common` / `:core:testing` (Dispatchers, Result types, test rules/fakes)
+
+### 2. Dependency Graph & Boundaries
+- **Enforce `internal` visibility**: Keep `CheckoutRepositoryImpl`, DTOs, and internal ViewModels `internal` inside `:feature:checkout:impl` or `:core:network`, exposing only navigation route contracts or domain interfaces publicly.
+- **API vs Implementation Split**: If `:feature:cart` needs to navigate to `:feature:checkout` or query cart state, expose tiny `:feature:checkout:api` modules (pure contracts/routes) instead of linking heavy feature implementations horizontally.
+- **Avoid God `:core:common` modules**: Don't create a catch-all `:core:utils` module that every module depends on—any edit there invalidates the entire build cache!
+
+### 3. Build Speed Optimization & Gradle Mechanics
+- **`implementation` vs `api`**: Always default to `implementation(...)` so internal dependency changes stay isolated and don't leak onto downstream modules' compile classpaths (avoiding ABI cascading rebuilds).
+- **Pure JVM modules (`kotlin("jvm")`)**: Keep `:core:model` and pure `:domain` modules free of Android plugins (`com.android.library`) to skip manifest merging, `R.java` generation, and AGP variant setup.
+- **Gradle Build Cache + Configuration Cache + Parallel Execution**: Combine narrow module graphs with KSP (instead of legacy `kapt`) so Gradle compiles unaffected modules in parallel and hits local/remote cache entries.
+
+### 4. Dynamic Feature Modules (`com.android.dynamic-feature`)
+Play Feature Delivery lets large optional modules (for example, heavy 3D AR try-on native libraries or onboarding video editors) download **on demand** via `SplitInstallManager`. **Important architecture difference:** dependencies **invert** (`:dynamicfeature:ar` depends *on* `:app`!), which complicates Hilt wiring (requiring `@EntryPoint` + `SplitInstall` reflection/service-loader factories) and increases delivery complexity—so reserve dynamic features strictly for genuinely heavy, infrequently used assets.
+
+### 5. Gradle Convention Plugins (`build-logic`) & Version Catalogs
+Repeating `compileSdk`, Compose compiler flags, and Hilt setup across 40 `build.gradle.kts` files becomes unmaintainable. Historically teams used `buildSrc`, **but editing any file in `buildSrc` invalidates the entire project's build cache**. The modern Android standard uses a **composite build (`includeBuild("build-logic")`)** containing **Convention Plugins** paired with **`gradle/libs.versions.toml`** (Version Catalogs).
+
+## Code example
+```kotlin
+// settings.gradle.kts (root project)
+pluginManagement {
+    includeBuild("build-logic")
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+rootProject.name = "ShoppingApp"
+include(":app", ":core:model", ":core:network", ":core:designsystem", ":feature:catalog", ":feature:checkout")
+
+// build-logic/conventions/src/main/kotlin/AndroidFeatureConventionPlugin.kt
+class AndroidFeatureConventionPlugin : org.gradle.api.Plugin<org.gradle.api.Project> {
+    override fun apply(target: org.gradle.api.Project) = with(target) {
+        with(pluginManager) {
+            apply("shop.android.library")
+            apply("shop.android.compose")
+            apply("shop.hilt")
+        }
+        dependencies.apply {
+            add("implementation", project(":core:designsystem"))
+            add("implementation", project(":core:model"))
+        }
+    }
+}
+
+// feature/checkout/build.gradle.kts — ultra-clean 10-line module script!
+plugins {
+    id("shop.android.feature")
+}
+android {
+    namespace = "com.example.shop.feature.checkout"
+}
+dependencies {
+    implementation(project(":core:network"))
+}
+```
+
+## Common mistakes & Best practices
+- **Over-modularization (micro-modules)**: Creating 120 modules for a 3-person app explodes Gradle configuration time and IDE sync overhead. Split along **meaningful team ownership, build-time bottlenecks, and strict architectural boundaries**.
+- **Using `api` everywhere instead of `implementation`**: Causes ABI ripple recompilations across every transitive consumer whenever a library updates.
+- **Circular or horizontal `:feature:a -> :feature:b` dependencies**: Blocks parallel feature builds and forces navigation loops. Route cross-feature navigation through `:app` or lightweight `:feature:*:api` contract modules.
+
+## Internals & performance
+- **Compile avoidance in Gradle**: When `:core:network` changes an internal method body (not its public ABI signature), downstream modules declaring `implementation(project(":core:network"))` skip recompilation completely.
+- **Composite `build-logic` vs `buildSrc`**: Changes inside `build-logic` recompile only the affected plugin tasks and modules that apply that specific plugin, preserving Gradle's task outputs across the rest of the repository.
+
+## Interview Q&A
+
+### Q36. Why use multi-module architecture?
+We adopt **multi-module architecture** as an Android codebase and engineering team scale to gain four concrete benefits:
+1. **Strict architectural boundaries & ownership**: Gradle enforces dependency rules (`:feature:checkout` literally cannot import `:feature:cart` internals, and `:core:domain` cannot accidentally import Retrofit).
+2. **Faster incremental & parallel builds**: Gradle compiles independent modules concurrently, reuses build-cache outputs, and skips recompiling downstream modules when internal (`implementation`) code changes.
+3. **Code isolation & reusability**: Shared design systems, networking, and analytics live cleanly in `:core:*` modules, while `internal` visibility prevents leaky cross-feature coupling.
+4. **Safer team velocity & optional Dynamic Delivery**: Multiple squads work inside `:feature:*` modules with fewer merge conflicts, and heavy optional flows can ship via Play Dynamic Feature Delivery when justified.
+
+**Trade-off:** Every Gradle module adds configuration overhead, `build.gradle.kts` maintenance, and navigation/DI wiring complexity. I prevent boilerplate using **Gradle Convention Plugins (`build-logic`)** and **Version Catalogs (`libs.versions.toml`)**, and I modularize around **cohesive features and shared core capabilities** rather than creating tiny modules for every class.
+
+#### Simple Example
+```kotlin
+// Minimal healthy modular split for a growing app
+// :app             -> Application + NavHost wiring
+// :core:network    -> Retrofit/OkHttp (internal DTOs)
+// :core:database   -> Room DB & DAOs
+// :feature:home    -> Home UI & ViewModel (depends on :core:*)
+// :feature:cart    -> Cart UI & ViewModel (depends on :core:*)
+```
+
+#### Mid-Level Example
+```kotlin
+// Version Catalog (gradle/libs.versions.toml) + clean feature build.gradle.kts using convention plugin
+// gradle/libs.versions.toml:
+// [versions]
+// hilt = "2.52"
+// [libraries]
+// hilt-android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }
+
+// :feature:checkout/build.gradle.kts
+plugins {
+    id("droidhub.android.feature")
+}
+android {
+    namespace = "com.droidhub.feature.checkout"
+}
+dependencies {
+    implementation(project(":core:model"))
+    implementation(project(":feature:payments-api")) // Contract only! Not :feature:payments-impl
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// API/Impl Split + Hilt Multibinding Navigation across decoupled Feature modules
+// 1. :core:navigation (pure Kotlin/Compose navigation contract)
+interface FeatureNavigatorEntry {
+    fun registerGraph(builder: androidx.navigation.NavGraphBuilder)
+}
+
+// 2. :feature:payments:api (tiny public contract module)
+interface PaymentLauncher {
+    fun startCheckout(orderId: String)
+}
+
+// 3. :feature:payments:impl (depends on :feature:payments:api + heavy Razorpay/PayU SDKs)
+// Internal implementations stay hidden; :app aggregates @IntoSet FeatureNavigatorEntry instances
+internal class RazorpayPaymentLauncher : PaymentLauncher {
+    override fun startCheckout(orderId: String) { /* invoke SDK */ }
+}
+
+// Benefit: Editing Razorpay SDK internals in :feature:payments:impl NEVER triggers
+// recompilation of :feature:cart or :feature:catalog!
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Q36">
+"Multi-module architecture enforces dependency boundaries at compile time, accelerates incremental builds through parallel compilation and `implementation` encapsulation, and lets squads own features independently without merge wars. A standard layout uses `:app`, `:feature:*` (or `:api`/`:impl` splits), and `:core:*` modules wired via `build-logic` convention plugins and Version Catalogs. The trade-off is Gradle complexity, so I modularize by team ownership and build bottlenecks rather than over-splitting into micro-modules."
+</Callout>
+
+## Quick revision
+- **Module layout**: `:app` -> `:feature:*` -> `:core:*` (`:model`, `:network`, `:database`, `:designsystem`).
+- **Rule**: Features never depend directly on sibling feature implementations (use `:api` contracts or `:app` navigation wiring).
+- **Build speed**: Prefer `implementation` over `api`, pure JVM `:domain`/`:model` modules, KSP over `kapt`, and `build-logic` convention plugins over `buildSrc`.
+- **Dynamic features**: Invert dependency onto `:app`—only use for heavy optional binaries (AR/ML/media).
+
+<QuickCheck
+  question={'Why do modern multi-module Android projects prefer a composite build (build-logic) over buildSrc for sharing Gradle convention plugins?'}
+  options={[
+    "buildSrc does not support Kotlin DSL",
+    "Any change in buildSrc invalidates the Gradle build cache across the entire project, whereas build-logic limits invalidation",
+    "build-logic removes the need for settings.gradle.kts",
+    "buildSrc forbids Version Catalogs"
+  ]}
+  correctIndex={1}
+  explanation="buildSrc sits on the root buildscript classpath for every module, so editing any helper inside buildSrc triggers widespread task cache invalidation. An included build (build-logic) scopes rebuilds cleanly."
+/>
+
+## References
+- [Guide to Android app modularization](https://developer.android.com/topic/modularization)
+- [Modularization patterns (Now in Android)](https://developer.android.com/topic/modularization/patterns)
+- [Sharing build logic with convention plugins (Gradle)](https://docs.gradle.org/current/samples/sample_convention_plugins.html)

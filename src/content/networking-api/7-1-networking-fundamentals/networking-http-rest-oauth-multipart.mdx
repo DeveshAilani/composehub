@@ -1,0 +1,191 @@
+export const meta = {
+  slug: 'networking-http-rest-oauth-multipart',
+  title: 'Networking Fundamentals: HTTP, REST, OAuth 2.0, JWT & Multipart Streaming',
+  module: '7-1-networking-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 15,
+  tags: ['http', 'https', 'tls', 'tcp', 'udp', 'rest', 'json', 'oauth2', 'jwt', 'multipart', 'streaming'],
+  prerequisites: ['coroutines-flow-integration'],
+  related: ['networking-retrofit-coil', 'okhttp-interceptors-pool-pinning', 'networking-token-refresh-oauth-pkce'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 07',
+  guideTopic: '7.1',
+  order: 1,
+}
+
+# Networking Fundamentals: HTTP, REST, OAuth 2.0, JWT & Multipart Streaming
+
+## Concept
+Every Android network call is a structured conversation between a client device and a remote server over sockets. Think of **TCP/TLS** as establishing a verified, reliable phone line, **HTTP/REST** as the grammar of requests and status codes spoken on that line, **OAuth 2.0 and JWT** as the visitor badge checked at the door, and **streaming multipart I/O** as shipping heavy parcels in small boxes rather than loading an entire truck into RAM at once.
+
+<Callout type="memory" title="Memory Hook: Protocol Stack at a Glance">
+- **Transport:** **TCP** guarantees ordered delivery (used by HTTPS); **UDP** trades guarantees for low latency (used by QUIC/HTTP/3, video, gaming).
+- **Idempotency rule:** `GET`, `PUT`, and `DELETE` are **idempotent** (safe to repeat without extra side effects); `POST` is not.
+- **Tokens:** **Access tokens** are short-lived bearer credentials; **Refresh tokens** stay securely stored to mint fresh access tokens.
+- **Large files:** Stream uploads (`RequestBody.writeTo`) and downloads (`ResponseBody.byteStream`) in chunks so large media never triggers an `OutOfMemoryError`.
+</Callout>
+
+## Why
+Senior Android engineers cannot rely solely on generated Retrofit wrappers when production bugs strike. Debugging stalled uploads, accidental double-charges on `POST` retries, TLS certificate failures, or `401` refresh loops requires understanding what happens below the Kotlin interface—down at TCP handshakes, HTTP semantics, token lifecycles, and Okio byte streams.
+
+## How it works
+
+### 1. Client-Server Architecture & TCP vs UDP
+In mobile **client-server architecture**, the Android app (client) initiates requests over cellular or Wi-Fi links while stateless backend services (servers) authenticate callers, enforce business rules, and persist authoritative state.
+
+| Dimension | TCP (Transmission Control Protocol) | UDP (User Datagram Protocol) |
+| --- | --- | --- |
+| **Connection** | Connection-oriented (**3-way handshake**: SYN, SYN-ACK, ACK) | Connectionless (send datagrams immediately) |
+| **Reliability** | Ordered, acknowledged, retransmits lost packets | Best-effort; packets can drop or arrive out of order |
+| **Flow & Congestion** | Built-in sliding window and congestion control | Handled by application layer (e.g., **QUIC / HTTP/3**) |
+| **Android Use Cases** | REST/GraphQL over HTTP/1.1 & HTTP/2, WebSockets | WebRTC voice/video, telemetry, HTTP/3 via Cronet/QUIC |
+
+### 2. HTTP vs HTTPS (TLS Handshake)
+Plain **HTTP** sends headers, URLs, cookies, and JSON payloads in cleartext across Wi-Fi routers and cellular proxies. **HTTPS** wraps HTTP inside **TLS (Transport Layer Security)** to guarantee three properties:
+1. **Confidentiality:** Symmetric encryption (`AES-GCM` / `ChaCha20-Poly1305`) hides all traffic after key exchange.
+2. **Integrity:** Message authentication codes detect any tampering in transit.
+3. **Authentication:** The server presents an X.509 certificate chain signed by a trusted Certificate Authority (CA), verified against Android's trust store.
+
+Modern **TLS 1.3** completes key exchange and server authentication in **1 round trip (1-RTT)** instead of TLS 1.2's two round trips, saving 100–250 ms on mobile radio links.
+
+### 3. Request, Response, HTTP Methods & Status Codes
+An HTTP exchange consists of a **request line** (`METHOD /path HTTP/2`), **headers**, and an optional **body**, followed by a **status line** (`200 OK`), response headers, and response body.
+
+Key **HTTP methods** and safety/idempotency rules:
+- **`GET`**: Read-only and **safe + idempotent**; responses can be cached. Never attach sensitive query parameters (like passwords) that leak into proxy logs.
+- **`POST`**: Creates resources or triggers actions; **not idempotent**—retrying an ambiguous `POST /payments` timeout can charge twice unless backed by an idempotency key.
+- **`PUT`**: Replaces an entire resource at a known URI; **idempotent** by specification.
+- **`PATCH`**: Applies partial updates to a resource; idempotent only if designed as absolute field replacement (not relative increments).
+- **`DELETE`**: Removes a resource; **idempotent** (repeating it still leaves the resource deleted, returning `200`/`204` or `404`).
+
+Essential **HTTP status code** families for mobile clients:
+- **`2xx` (Success):** `200 OK`, `201 Created`, `204 No Content` (expect empty body; Retrofit needs `Unit` or `Response<Unit>`).
+- **`3xx` (Redirection):** `301`/`308` permanent redirect, `304 Not Modified` (serve cached body when `ETag` matches).
+- **`4xx` (Client Errors — do not blindly retry):** `400 Bad Request`, `401 Unauthorized` (missing/expired token), `403 Forbidden` (valid identity, insufficient permission), `404 Not Found`, `409 Conflict`, `422 Unprocessable Entity`, `429 Too Many Requests` (respect `Retry-After`).
+- **`5xx` (Server Errors — safe to backoff retry on idempotent calls):** `500 Internal Server Error`, `502 Bad Gateway`, `503 Service Unavailable`, `504 Gateway Timeout`.
+
+### 4. Headers, Cookies & REST API Design
+- **Headers:** Key-value metadata such as `Authorization: Bearer <token>`, `Content-Type: application/json`, `Accept-Encoding: gzip`, `Cache-Control`, `If-None-Match` (`ETag`), and `Idempotency-Key`.
+- **Cookies:** Stateful `Set-Cookie` / `Cookie` headers are standard for web browsers, whereas native Android APIs normally use explicit `Authorization` headers and custom `CookieJar` implementations only when bridging WebViews or legacy backends.
+- **REST API principles:** Resource-oriented URLs (`/v1/orders/{id}/items`), stateless servers (every request carries auth context), uniform HTTP methods, and structured error JSON payloads (`code`, `message`, `traceId`).
+
+### 5. JSON Serialization (`kotlinx.serialization` vs Moshi vs Gson)
+Android apps convert wire JSON into Kotlin DTOs using parsers with different trade-offs:
+- **`kotlinx.serialization` (Preferred for Kotlin/KMP):** Uses a Kotlin compiler plugin to generate `KSerializer` bytecode at **compile time**—zero runtime reflection, strict null safety, respects Kotlin default values (`coerceInputValues = true`), and works across Kotlin Multiplatform.
+- **Moshi (`moshi-kotlin-codegen`):** Compile-time KSP adapter generation over Okio `BufferedSource`/`BufferedSink`; very fast and Kotlin-aware. Avoid `KotlinJsonAdapterFactory` reflection fallback in release builds.
+- **Gson (Legacy):** Reflection-based and unaware of Kotlin non-null types or default arguments—missing JSON fields can silently inject `null` into a non-null `String` property at runtime!
+
+### 6. Authentication vs Authorization, OAuth 2.0 & JWT
+- **Authentication (AuthN):** Proving *who you are* (login credentials, biometric passkey, OAuth ID token).
+- **Authorization (AuthZ):** Proving *what you are allowed to access* (an OAuth access token with `read:orders` scope).
+- **OAuth 2.0 + PKCE:** Public mobile apps cannot safely store a `client_secret` inside an APK. Instead, Android apps use **Authorization Code Flow with PKCE** (Proof Key for Code Exchange) via Chrome Custom Tabs / AppAuth: the app generates a random `code_verifier`, hashes it into `code_challenge`, authenticates the user in the browser, receives a one-time `code` via deep link, and exchanges `code` + `code_verifier` for tokens.
+- **JWT (JSON Web Token):** A Base64URL-encoded string formatted as `header.payload.signature`. The payload carries **claims** (`sub`, `exp`, `iat`, `scope`) that any client can decode, **not encrypted secrets**. Never trust or decode-verify claims on the client as a security boundary, and never put PII or passwords inside JWT claims.
+- **Access vs Refresh Tokens:** Access tokens expire quickly (5–15 minutes) to limit exposure if intercepted; refresh tokens live longer (days/weeks), are stored encrypted in Keystore-backed storage, and often rotate (single-use) on every refresh.
+
+### 7. Multipart Requests, Streaming File Upload & File Download
+Uploading images, PDFs, or voice notes uses `multipart/form-data`, where a boundary string separates form metadata fields (`Part`) from binary file streams.
+- **Streaming Upload:** Never call `file.readBytes()` into a `ByteArray` before uploading—a 150 MB video will crash mid-tier devices with `OutOfMemoryError`. Write chunks from disk directly to Okio's `BufferedSink` inside a custom `RequestBody` and emit progress safely.
+- **Streaming Download:** Annotate Retrofit methods with `@Streaming` so OkHttp does not buffer the full response body into RAM before returning. Read `responseBody.byteStream()` (or `responseBody.source()`) in 8 KB–32 KB buffers directly to a temp file, then atomically rename upon completion.
+
+## Code example
+```kotlin
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.RequestBody
+import okhttp3.ResponseBody
+import okio.BufferedSink
+import okio.source
+import java.io.File
+
+@Serializable
+data class UploadReceiptDto(
+    @SerialName("file_id") val fileId: String,
+    @SerialName("size_bytes") val sizeBytes: Long
+)
+
+// Streaming RequestBody: emits byte progress without buffering the whole file in RAM
+class ProgressFileRequestBody(
+    private val file: File,
+    private val contentType: MediaType = "image/jpeg".toMediaType(),
+    private val onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit
+) : RequestBody() {
+
+    override fun contentType(): MediaType = contentType
+    override fun contentLength(): Long = file.length()
+
+    override fun writeTo(sink: BufferedSink) {
+        val total = contentLength()
+        val buffer = okio.Buffer()
+        var uploaded = 0L
+
+        file.source().use { source ->
+            var read: Long
+            while (source.read(buffer, DEFAULT_BUFFER_BYTES).also { read = it } != -1L) {
+                sink.write(buffer, read)
+                uploaded += read
+                onProgress(uploaded, total)
+            }
+        }
+    }
+
+    private companion object {
+        const val DEFAULT_BUFFER_BYTES = 16_384L // 16 KB chunks
+    }
+}
+
+fun buildMultipartUpload(file: File, onProgress: (Long, Long) -> Unit): MultipartBody.Part {
+    val body = ProgressFileRequestBody(file, onProgress = onProgress)
+    return MultipartBody.Part.createFormData("attachment", file.name, body)
+}
+
+// Streaming file download to a temp file before atomic rename
+fun saveResponseToFile(body: ResponseBody, destination: File) {
+    val tempFile = File(destination.parentFile, "${destination.name}.tmp")
+    body.byteStream().use { input ->
+        tempFile.outputStream().use { output ->
+            input.copyTo(output, bufferSize = 16_384)
+        }
+    }
+    check(tempFile.renameTo(destination)) { "Failed to commit downloaded file" }
+}
+```
+
+## Common mistakes & Best practices
+- **Using Gson on Kotlin data classes with non-null defaults:** Gson instantiates classes via `Unsafe` and leaves missing JSON fields as `null`, breaking Kotlin null-safety contracts with delayed `NullPointerException`s. Use **`kotlinx.serialization`** or **Moshi KSP codegen**.
+- **Embedding OAuth `client_secret` in Android strings or `BuildConfig`:** Any string inside an APK is trivially extracted via `apktool` or `jadx`. Always use **Authorization Code + PKCE** without a static client secret.
+- **Loading entire uploads/downloads into `ByteArray`:** Calling `readBytes()` or omitting `@Streaming` on large media responses spikes native/Dalvik heap memory. Stream via `okio.Source` / `ResponseBody.byteStream()`.
+- **Using a generic `WebView` for third-party OAuth login:** Embedded WebViews cannot share browser sessions and expose credentials to host app JavaScript injection. Always use **Custom Tabs (AppAuth)** as required by RFC 8252.
+
+## Internals & performance
+- **Okio Segment Sharing:** OkHttp and `kotlinx.serialization` stream over Okio `Segment` pools (8 KB byte arrays recycled internally), avoiding repeated `ByteArray` allocations and GC pressure during large JSON parsing or multipart uploads.
+- **Content-Length vs Chunked Transfer:** Returning accurate `contentLength()` in a custom `RequestBody` avoids `Transfer-Encoding: chunked` overhead and lets progress bars display exact percentages.
+- **Note on `writeTo` callbacks:** OkHttp network interceptors (such as `HttpLoggingInterceptor`) may invoke `RequestBody.writeTo()` more than once during logging or redirects—avoid logging full binary multipart bodies or throttle UI progress updates cleanly.
+
+## Quick revision
+- **TCP vs UDP:** TCP guarantees order and delivery; UDP prioritizes low latency (and underlies QUIC/HTTP/3).
+- **Idempotency:** `GET`, `PUT`, and `DELETE` can be safely retried; `POST` requires explicit server-side idempotency keys.
+- **Auth stack:** Use **OAuth 2.0 + PKCE** in Custom Tabs, treat **JWT** claims as readable (not encrypted), and keep short-lived access tokens paired with rotating refresh tokens.
+- **Large media I/O:** Stream uploads via `RequestBody.writeTo` (`okio.Source`) and downloads via `@Streaming` + `ResponseBody.byteStream()` into a temporary file.
+
+<QuickCheck
+  question={'Why must public Android apps use OAuth 2.0 Authorization Code flow with PKCE instead of embedding a static client_secret?'}
+  options={[
+    "PKCE skips TLS encryption so login requests load faster on 3G",
+    "Any secret compiled into an APK can be reverse-engineered; PKCE proves the same app exchanging the auth code generated a per-session secret verifier",
+    "Android prohibits sending POST requests with client_secret headers",
+    "PKCE stores the user's raw password inside a JWT header"
+  ]}
+  correctIndex={1}
+  explanation={'Because mobile APKs can be decompiled, they cannot keep a static client_secret confidential. PKCE binds the authorization request (code_challenge) to the token exchange (code_verifier) dynamically per login session.'}
+/>
+
+## References
+- [RFC 9110 — HTTP Semantics & Idempotent Methods](https://www.rfc-editor.org/rfc/rfc9110)
+- [RFC 8252 — OAuth 2.0 for Native Apps (PKCE + Custom Tabs)](https://www.rfc-editor.org/rfc/rfc8252)
+- [Kotlinx Serialization Guide](https://kotlinlang.org/docs/serialization.html)
+- [OkHttp Recipes (Streaming & Multipart)](https://square.github.io/okhttp/recipes/)

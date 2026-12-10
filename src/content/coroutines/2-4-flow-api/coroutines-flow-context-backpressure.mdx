@@ -1,0 +1,289 @@
+export const meta = {
+  slug: 'coroutines-flow-context-backpressure',
+  title: 'Flow Context (flowOn) & Backpressure: buffer, conflate vs collectLatest',
+  module: '2-4-flow-api',
+  difficulty: 'intermediate',
+  estimatedMinutes: 13,
+  tags: ['flowon', 'backpressure', 'buffer', 'conflate', 'collectlatest', 'channelflow', 'Q17', 'Q19'],
+  prerequisites: ['coroutines-flow-operators-combining', 'coroutines-dispatchers-scheduler'],
+  related: ['coroutines-stateflow-sharedflow-channels', 'coroutines-channel-buffered-internals'],
+  isImportant: true,
+  interviewQuestions: ['Q17', 'Q19'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.4',
+  order: 3,
+}
+
+# Flow Context (`flowOn`) & Backpressure: `buffer`, `conflate` vs `collectLatest`
+
+## Concept
+By default, a `Flow` executes **sequentially in a single coroutine**: upstream waits for downstream to finish `collect { }`, and downstream runs in the collector's context. Two operator families break that lockstep coupling cleanly: **`flowOn()`** shifts the context of **upstream operators only** without violating `SafeCollector`, while **backpressure operators (`buffer`, `conflate`, `collectLatest`)** govern how fast producers and slow consumers coordinate.
+
+<Callout type="memory" title="Memory Hook: flowOn = Upstream Coroutine Split">
+- **`flowOn(Dispatchers.IO)`**: Switches execution context for **operators above it only**; downstream remains on the collector's dispatcher.
+- **`buffer()`**: Splits producer and consumer into two coroutines via a `Channel` (default 64) so **every item is kept** concurrently.
+- **`conflate()`**: Shortcut for `buffer(CONFLATED)`—finishes the active item, then **skips stale intermediate values** to read the latest.
+- **`collectLatest { }`**: **Cancels** the unfinished collector block mid-execution whenever a newer value arrives.
+</Callout>
+
+## Why
+When a Room query or sensor emits every `10 ms` while Compose charts take `100 ms` to render, sequential execution stalls both producer and UI. Meanwhile, running Room/JSON work without `flowOn` freezes the Main thread. Understanding how `ChannelFlowOperator` and `FusibleFlow` fuse `flowOn` and `buffer` lets you tune throughput without spawning wasteful threads.
+
+## How it works
+1. **`flowOn(CoroutineContext)` Internals (`ChannelFlowOperator`)**:
+   - Inserting `.flowOn(Dispatchers.IO)` compares the upstream dispatcher with the downstream collector's dispatcher.
+   - When they differ, `flowOn` spins up an upstream coroutine connected through a buffered `Channel` (`DEFAULT_BUFFER = 64`).
+   - Stacked `flowOn` calls scope strictly upward: `flow { A }.flowOn(IO).map { B }.flowOn(Default).collect { C }` runs `A` on `IO`, `B` on `Default`, and `C` on the collector's dispatcher (`Main`).
+2. **Backpressure Strategies (10 ms Producer vs 100 ms Consumer)**:
+   - **Default (sequential)**: Emits 1 (`10 ms`) -> collects 1 (`100 ms`) -> emits 2 (`10 ms`)... (`~330 ms` for 3 items).
+   - **`buffer(capacity, onBufferOverflow)`**: Runs producer (`30 ms` total) and consumer (`100 ms` each) concurrently (`~310 ms`), keeping all values unless `DROP_OLDEST`/`DROP_LATEST` is configured.
+   - **`conflate()`**: Equivalent to `.buffer(Channel.CONFLATED)` (capacity `1`, `DROP_OLDEST`). While item 1 processes (`100 ms`), item 2 is overwritten by item 3, so collector processes `1` and then `3`.
+   - **`collectLatest { }`**: Cancels the ongoing lambda (`CancellationException`) when item 2 arrives and immediately restarts for the newest value. (Note: in `kotlinx.coroutines` 1.10+, **`StateFlow.collectLatest`** also has a dedicated overload returning **`Nothing`** so the compiler can flag unreachable code after it!)
+
+<CoroutinesDiagram
+  type="flow-backpressure-modes"
+  caption="Switch between Default, buffer(), conflate(), and collectLatest() to compare fast emitter vs slow collector timing."
+/>
+
+## Code example
+```kotlin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+
+fun fastTicker(): Flow<Int> = flow {
+    for (i in 1..3) {
+        delay(10)
+        emit(i)
+    }
+}
+
+fun tracedPipeline(): Flow<String> = fastTicker()
+    .flowOn(Dispatchers.IO)      // fastTicker runs on IO
+    .map { "Frame #$it" }
+    .flowOn(Dispatchers.Default) // map runs on Default; collect stays on caller dispatcher
+
+suspend fun demoBackpressure() = coroutineScope {
+    // conflate: finishes 1, skips 2, processes 3
+    fastTicker().conflate().collect { value ->
+        delay(100)
+        println("Conflated: $value")
+    }
+
+    // collectLatest: cancels 1 and 2 mid-delay; completes ONLY 3
+    fastTicker().collectLatest { value ->
+        delay(100)
+        println("Completed latest: $value")
+    }
+}
+```
+
+## Real-world Android scenario
+When streaming live camera AR face coordinates at 60 Hz (`16 ms`) while heavy layout/mesh calculations take `120 ms`, `.conflate()` lets each active frame calculation finish without stutter and jumps straight to the newest coordinates. Conversely, reloading a heavyweight detail preview on slider drag uses `.collectLatest { }` so obsolete fetches abort mid-flight.
+
+## Common mistakes & best practices
+- **Placing `flowOn(Dispatchers.Main)` at the bottom expecting `collect { }` to move to Main**: `flowOn` never changes operators below it—collection always runs on the calling coroutine's dispatcher.
+- **Expecting `collectLatest { }` to interrupt blocking CPU loops**: Like all coroutine cancellation, `collectLatest` cancels cooperatively at suspension points (`delay`, `ensureActive()`, Retrofit `suspend`).
+- **Assuming `.flowOn(IO).buffer(128).conflate()` creates 3 separate channels**: Operators implementing **`FusibleFlow`** merge adjacent context, capacity, and overflow policies into **one** combined `ChannelFlowOperatorImpl` boundary!
+
+## Internals & performance
+`FusibleFlow.fuse(context, capacity, onBufferOverflow)` ensures stacking `.flowOn(...)` and `.buffer(...)` / `.conflate()` merges into a single `Channel` and single coroutine split instead of paying redundant thread-hop and channel-copy overhead.
+
+## Interview Q&A
+
+### Q17. What is the difference between `collect` and `collectLatest`?
+Both are terminal suspending operators that consume values from a `Flow`, but they handle fast emissions differently:
+- **`collect`**: Processes **every emitted value sequentially to completion**. Upstream waits (unless `buffer`/`conflate` sits above it) until the current `collect` block returns before sending the next item.
+- **`collectLatest`**: When a new upstream value arrives while the previous collector block is still suspended, **`collectLatest` immediately cancels the previous collector block** (`CancellationException`) and starts running the block for the newest value.
+
+Two important nuances for Senior Android interviews:
+1. `collectLatest` relies on **cooperative cancellation**—if your collector block runs blocking code without `delay`, `ensureActive()`, or suspending calls, it cannot cancel mid-flight!
+2. In `kotlinx.coroutines` 1.10+, `StateFlow.collectLatest` declares return type **`Nothing`** (just like `StateFlow.collect`), helping Kotlin static analysis flag unreachable code after collecting an infinite `StateFlow`.
+
+#### Simple Example
+```kotlin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.runBlocking
+
+fun main() = runBlocking {
+    val fast = flowOf(1, 2, 3).onEach { delay(20) }
+
+    fast.collect { v ->
+        delay(50)
+        println("collect finished: $v") // Prints 1, 2, 3
+    }
+
+    fast.collectLatest { v ->
+        delay(50)
+        println("collectLatest finished: $v") // Prints ONLY 3
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+
+// Replaceable rendering preview: cancel stale preview fetch when user picks a newer filter
+fun observeFilterPreview(
+    owner: LifecycleOwner,
+    selectedFilter: Flow<String>,
+    renderPreview: suspend (String) -> Unit
+) {
+    owner.lifecycleScope.launch {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            selectedFilter.collectLatest { filter ->
+                renderPreview(filter) // Suspends; aborted immediately if user taps another chip
+            }
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withContext
+
+// Production edge case:
+// Never use collectLatest for non-interruptible DB writes or financial side effects!
+// Also remember StateFlow.collectLatest returns `Nothing` (1.10+) -> code below it is unreachable!
+suspend fun processOrderEventsDangerVsSafe(
+    draftUpdates: MutableStateFlow<String>,
+    saveDraftToDisk: suspend (String) -> Unit
+) {
+    draftUpdates.collectLatest { draft ->
+        delay(150) // Debounce inside collector; cancellable if newer edit arrives
+        // Critical disk write protected via NonCancellable only AFTER debounce passes:
+        withContext(NonCancellable) {
+            saveDraftToDisk(draft)
+        }
+    }
+    // In coroutines 1.10+, compiler warns: Unreachable code!
+}
+```
+
+---
+
+### Q19. What is the difference between `flowOn`, `buffer`, and `conflate`?
+All three modify how a `Flow` executes across coroutines via `ChannelFlowOperator` (and merge cleanly via `FusibleFlow`), yet each solves a distinct problem:
+- **`flowOn(context)`**: Switches the `CoroutineContext` (typically `Dispatchers.IO` or `Dispatchers.Default`) for **all operators strictly above it**, leaving downstream on the collector's context. Whenever the dispatcher changes, `flowOn` also inserts an internal channel coroutine boundary (`DEFAULT_BUFFER = 64`), meaning it implicitly decouples upstream/downstream speeds too.
+- **`buffer(capacity, onBufferOverflow)`**: Keeps the same `CoroutineContext` while splitting producer and consumer into two concurrent coroutines connected by a **`Channel` queue**—so a slow consumer never stalls a fast producer (until the buffer fills) and **no items are dropped** under `SUSPEND`.
+- **`conflate()`**: A shortcut for `buffer(Channel.CONFLATED)` (`capacity = 1, BufferOverflow.DROP_OLDEST`). The producer never suspends, the collector always finishes processing its current value, and any unread intermediate values are overwritten so the collector jumps straight to the newest value.
+
+#### Simple Example
+```kotlin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+
+fun main() = runBlocking {
+    val fast = flow {
+        for (i in 1..4) {
+            delay(10)
+            emit(i)
+        }
+    }
+
+    val allBuffered = fast.flowOn(Dispatchers.Default).buffer(16).toList() // [1, 2, 3, 4]
+    val conflated = mutableListOf<Int>()
+    fast.conflate().collect {
+        delay(35)
+        conflated.add(it) // Skips stale middle emissions, e.g. [1, 4]
+    }
+    println("buffered=$allBuffered conflated=$conflated")
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+
+// flowOn shifts heavy DB + mapping off Main; conflate ensures UI renders only latest snapshot
+fun observeLivePrices(readDb: suspend () -> List<Int>): Flow<List<String>> = flow {
+    while (true) {
+        emit(readDb()) // Runs on Dispatchers.IO
+        delay(50)
+    }
+}
+    .flowOn(Dispatchers.IO)
+    .map { prices -> prices.map { "$$it" } } // Runs on Default
+    .flowOn(Dispatchers.Default)
+    .conflate() // Collector on Main skips stale price lists if frame rendering takes 150ms
+```
+
+#### Complex / Production Example
+```kotlin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.flowOn
+
+// Production trade-off & FusibleFlow internals:
+// Adjacent flowOn + buffer fuse into ONE ChannelFlowOperator boundary (1 coroutine, 1 buffer),
+// and explicit DROP_OLDEST prevents fast sensor bursts from suspending or causing OOM.
+fun <T> Flow<T>.prepareSensorStream(): Flow<T> = this
+    .flowOn(Dispatchers.IO)
+    .buffer(
+        capacity = 32,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+```
+
+<Callout type="interview" title="30-Second Spoken Answers (Q17 & Q19)">
+- **Q17**: "`collect` processes every value sequentially from start to finish, while `collectLatest` cancels the previous slow collector coroutine cooperatively whenever a newer value arrives—ideal for replaceable UI previews, never for non-interruptible writes."
+- **Q19**: "`flowOn` moves upstream operators to another dispatcher without affecting downstream; `buffer` decouples fast producers and slow consumers with a `Channel` keeping all items; `conflate` drops stale unread middle values so slow collectors always jump to the latest item."
+</Callout>
+
+## Quick revision
+- `flowOn` = changes context **upstream only** (`FusibleFlow` fuses adjacent `flowOn`/`buffer`).
+- `buffer()` = keep all items concurrently across a `Channel`.
+- `conflate()` = finish active item, skip stale unread middle items (`DROP_OLDEST`).
+- `collectLatest` = cancel unfinished collector block on new emission (`StateFlow.collectLatest` returns `Nothing` in 1.10+).
+
+<QuickCheck
+  question={'A flow executes `flow { emit(dbRead()) }.map { parse(it) }.flowOn(Dispatchers.Default).map { formatUi(it) }.collect { render(it) }` from Dispatchers.Main. Which parts run on Dispatchers.Default?'}
+  options={[
+    'Only render(it)',
+    'parse(it) AND formatUi(it)',
+    'dbRead() AND parse(it) (everything strictly ABOVE flowOn(Dispatchers.Default))',
+    'All 4 steps run on Dispatchers.Default'
+  ]}
+  correctIndex={2}
+  explanation="flowOn shifts only operators upstream (above it) until another flowOn or source. formatUi and render stay on the collector's Dispatchers.Main."
+/>
+
+## References
+- [Flow Context & flowOn (Kotlin Docs)](https://kotlinlang.org/docs/flow.html#flowon-operator)
+- [Buffering, Conflation & collectLatest](https://kotlinlang.org/docs/flow.html#buffering)
+- [FusibleFlow & buffer API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/buffer.html)

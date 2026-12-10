@@ -1,0 +1,136 @@
+export const meta = {
+  slug: 'security-apk-interview-prep',
+  title: 'Security, R8, NDK & APK Optimization Interview Playbook',
+  module: '10-5-security-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 12,
+  tags: [
+    'security-checklist',
+    'threat-matrix',
+    'proguard-pitfalls',
+    'ndk-flashcards',
+    'aab-audit',
+    'interview-prep',
+  ],
+  prerequisites: [
+    'security-keystore-tink-ssl-owasp',
+    'r8-proguard-shrinking-obfuscation-rules',
+    'android-ndk-jni-native-bridges',
+    'apk-aab-optimization-size-reduction',
+  ],
+  related: ['perf-app-startup-baseline-profiles', 'android-services-broadcast-provider-intents'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 10',
+  guideTopic: '10.5',
+  order: 1,
+}
+
+# Security, R8, NDK & APK Optimization Interview Playbook
+
+## Concept
+Senior and Lead Android interviews connect **security hardening**, **R8 binary optimization**, **NDK/JNI safety**, and **AAB size budgets** into real production tradeoffs rather than isolated textbook facts. This revision playbook organizes Group 10 into four fast-recall frameworks: a threat mitigation matrix, R8 Full Mode pitfalls, NDK/JNI flashcards, and an AAB release audit checklist.
+
+<Callout type="memory" title="Group 10 Cross-Cutting Anchors">
+- **Security rule (`Q56`):** Never rely on client obfuscation or C++ `.so` binaries to protect secrets—encrypt locally with **DataStore + Tink + Keystore**, verify integrity server-side (**Play Integrity**), and keep business/auth authority on the backend.
+- **R8 Full Mode rule:** Codegen serialization (Kotlinx Serialization / Moshi KSP) beats reflection rules; archive `mapping.txt` per `versionCode` for `retrace`.
+- **NDK rule:** `JNIEnv*` belongs to one thread; direct `ByteBuffer` avoids array copies; NDK `r28+` ensures Android 15+ 16 KB alignment.
+- **Size rule (`Q55`):** Inspect release AAB splits with `bundletool get-size total` and audit `assets/`, `lib/`, and transitive dependencies in CI.
+</Callout>
+
+## Why
+When an interviewer pivots from "How do you protect user tokens?" (`Q56`) to "What if someone unpacks your APK with Jadx or hooks your JNI function with Frida?" or "How did you drop AAB download size by 30% without crashing release builds?" (`Q55`), having a connected mental map prevents contradictions—like suggesting storing an API key in C++ right after admitting attackers inspect `.so` files, or forgetting that aggressive shrinking can break Retrofit/Gson at runtime.
+
+## How it works
+
+### 1. Android Security Threat Matrix (`Q56`, `Q49` Auth, `Q84` AI Data Hygiene)
+Use this threat-to-defense lookup whenever designing sensitive features or reviewing PRs:
+
+| Attack / Threat Vector | Common Broken Pattern | Production Senior Fix |
+| :--- | :--- | :--- |
+| **Rooted Device / Storage Dump** | Plain `SharedPreferences`, SQLite, or deprecated `EncryptedSharedPreferences` | **Jetpack DataStore + Google Tink (`AeadSerializer`)** wrapped by **Android Keystore (TEE/StrongBox)** + exclude auth files from backup (`dataExtractionRules`). |
+| **MitM Proxy / Rogue CA** | HTTP fallback (`usesCleartextTraffic="true"`) or single leaf pin with no backup | Enforce HTTPS TLS 1.3 + `network_security_config.xml` **SPKI SHA-256 pinning** with **backup pin + expiration** (or dynamic rotation). |
+| **Deep Link / Component Hijacking** | `android:exported="true"` with unvalidated extras or `FLAG_MUTABLE` `PendingIntent` | Default `exported="false"`, verify **App Links** (`assetlinks.json`), validate/allowlist URI inputs, always use `FLAG_IMMUTABLE`. |
+| **Log / Crash Telemetry Leakage** | `HttpLoggingInterceptor.Level.BODY` or raw exceptions containing JWTs/PII | Disable body logging in release; redact `Authorization`, `Cookie`, OTPs, and PII before Crashlytics/analytics ingestion (also applies to AI coding prompts—never paste production secrets or PII into external AI tools, `Q84`). |
+| **Tampered APK / Client Spoofing** | Relying on `BuildConfig` secrets, C++ XOR keys, or client-only `su` checks | Keep secrets on backend/BFF; use **Play Integrity API** (Standard/Classic) verified **server-side** alongside OAuth2 refresh-token rotation (`Q49`). |
+
+### 2. ProGuard & R8 Keep Rule Pitfalls (AGP 8+ Full Mode)
+Review these high-frequency release regressions before flipping `isMinifyEnabled = true`:
+- **Pitfall 1 — Gson + Kotlin non-null defaults:** Under R8 Full Mode, uncalled constructors are stripped and DTO fields are renamed. Gson falls back to `sun.misc.Unsafe`, leaving non-null Kotlin properties with default values set to `null` until a `NullPointerException` fires. **Fix:** Migrate to **Kotlinx Serialization** or **Moshi KSP codegen**, or retain `@SerializedName` DTO constructors/fields explicitly.
+- **Pitfall 2 — Blanket `-keep` rules inside `proguard-rules.pro` or library `consumer-rules.pro`:** Rules like `-keep class com.app.** { *; }` or `-dontobfuscate` inside a dependency AAR wipe out shrinking and obfuscation silently. **Fix:** Inspect `app/build/outputs/mapping/release/configuration.txt` to catch rogue rules from third-party SDKs.
+- **Pitfall 3 — Missing Retrofit / Kotlin metadata attributes:** Stripping `Signature`, `InnerClasses`, or `EnclosingMethod` breaks Retrofit's runtime parsing of `Call<T>` / `Response<T>`.
+- **Pitfall 4 — Lost `mapping.txt`:** Every release build overwrites `mapping.txt`. Without archiving the exact build artifact (or auto-uploading via Play AAB / Crashlytics plugin), `retrace` cannot decode obfuscated stack traces.
+
+### 3. NDK & JNI Flashcards
+Rapid-fire architectural checks for native Android integrations:
+- **Thread safety:** `JavaVM*` is process-global; `JNIEnv*` is thread-local. Background native threads must `AttachCurrentThread` before calling back into Kotlin and `DetachCurrentThread` before terminating.
+- **Reference leaks:** ART's Local Reference Table holds ~512–832 slots; release temporary `jstring`/`jobject` items inside loops (`DeleteLocalRef` / `PushLocalFrame`). Pair `NewGlobalRef` with `DeleteGlobalRef`.
+- **Zero-copy IPC:** Prefer `ByteBuffer.allocateDirect()` + `GetDirectBufferAddress` for camera/audio buffers instead of `GetByteArrayElements` copies.
+- **STL rule:** Use `c++_shared` whenever shipping multiple `.so` libraries so allocators and RTTI stay consistent.
+- **Android 15+ 16 KB page alignment:** Compile with **NDK r28+** and **AGP 8.5.1+**, set `useLegacyPackaging = false`, and verify no vendor SDK ships 4 KB-aligned `.so` binaries (`Q55`).
+- **Sanitizers & symbols:** Test memory corruption with **HWASan/ASan** and upload `FULL` native debug symbols to Play Console for `ndk-stack` symbolication.
+
+### 4. AAB Size Audit Checklist (`Q55`)
+Run this sequence whenever an AAB grows unexpectedly or before launching a major optimization sprint:
+1. **Generate a real release bundle:** `./gradlew :app:bundleRelease` (never inspect `debug`).
+2. **Measure device-specific split size:** Run `bundletool build-apks` and `bundletool get-size total` to record real Min/Max **Download Size** across ABIs and densities.
+3. **Break down top culprits in APK Analyzer:**
+   - **`lib/`:** Confirm `x86`/`x86_64` are excluded or split, and verify all `.so` files are 16 KB-aligned (`bundletool dump config`).
+   - **`classes*.dex`:** Confirm `isMinifyEnabled = true`, `proguard-android-optimize.txt`, `android.r8.optimizedResourceShrinking=true`, and inspect `./gradlew :app:dependencies` for duplicate JSON/HTTP/Guava dependencies.
+   - **`res/` & `resources.arsc`:** Confirm `isShrinkResources = true`, `localeFilters`, `VectorDrawable` usage, and WebP/AVIF asset conversion.
+   - **`assets/`:** Audit manually for stale models, fonts, JSON fixtures, or embedded media that belong on a CDN or **Dynamic Feature Module** (`SplitInstallManager`).
+4. **Automate a CI regression gate:** Compare PR `bundletool` size against `main` so accidental multi-megabyte bloat is caught before merge.
+
+## Code example
+```bash
+# Release verification workflow covering mapping files, R8 merged config, AAB size, and 16 KB check
+
+# 1. Build release AAB (runs R8 Full Mode + unified resource shrinking + bundles mapping.txt)
+./gradlew :app:bundleRelease
+
+# 2. Audit merged ProGuard rules to verify no SDK injected -dontobfuscate or broad -keep
+grep -E "dontobfuscate|dontshrink|-keep class \*" app/build/outputs/mapping/release/configuration.txt
+
+# 3. Retrace an obfuscated production stack trace locally
+"$ANDROID_HOME/cmdline-tools/latest/bin/retrace" \
+  app/build/outputs/mapping/release/mapping.txt \
+  crash_stacktrace.txt
+
+# 4. Generate split APKs from AAB & verify device download size + 16 KB ELF config
+bundletool build-apks --bundle=app/build/outputs/bundle/release/app-release.aab --output=release.apks
+bundletool get-size total --apks=release.apks
+bundletool dump config --bundle=app/build/outputs/bundle/release/app-release.aab
+```
+
+## Common mistakes & Best practices
+- **Treating security and size optimizations as one-time launch checklists:** Dependencies, new SDKs, and feature modules introduce new permissions, `exported` components, unaligned `.so`s, and unshrunk assets continuously—enforce CI checks (`Lint`, `bundletool` size gates, `configuration.txt` audits).
+- **Testing only debug builds before rollout:** Always run smoke tests and Macrobenchmark on a **release-minified** build (`minifyRelease` / `nonMinifiedRelease` vs `release`) to catch missing R8 keep rules, SSL pinning mismatches, or native symbol loading issues before users do.
+- **Forgetting the interaction between `proguard-rules.pro` and JNI/Dynamic Features:** Both `external fun` JNI signatures and dynamically loaded feature entry points need accurate rules/SplitCompat setup so R8 doesn't strip or rename dynamically resolved symbols.
+
+## Internals & performance
+- **Why security, shrinking, and startup speed reinforce each other:** Removing unused transitive libraries and flattening single-implementation hierarchies via R8 Full Mode shrinks `.dex` files (size win), narrows the attack surface of reachable reflection/IPC classes (security win), and cuts ART class verification and disk page faults on launch (cold-start win). Similarly, `useLegacyPackaging = false` with 16 KB alignment saves flash disk copy size while accelerating `.so` `mmap` loading.
+
+## Quick revision
+- **Security Matrix (`Q56`):** DataStore + Tink AEAD + Hardware Keystore (not `EncryptedSharedPreferences`), SPKI SSL pinning + backup pin, immutable `PendingIntent`s, redacted logs, and server-verified Play Integrity.
+- **R8 Pitfalls:** Beware Gson + R8 Full Mode null defaults, rogue SDK `consumer-rules.pro` inside `configuration.txt`, and missing `mapping.txt` archives.
+- **NDK/JNI:** Thread-local `JNIEnv*`, bounded LocalRef table, zero-copy direct `ByteBuffer`, `c++_shared`, NDK `r28+` 16 KB alignment, and never store secrets in `.so`.
+- **AAB Audit (`Q55`):** Measure with `bundletool get-size total`, verify `assets/`, `lib/`, `res/`, and `classes*.dex`, and enforce CI size gates.
+
+<QuickCheck
+  question={'During release verification, you notice the app APK grew by 6 MB and Jadx still shows unobfuscated third-party package names despite isMinifyEnabled = true. Which generated R8 artifact immediately tells you which library injected a blanket -dontobfuscate or -keep rule?'}
+  options={[
+    "seeds.txt",
+    "app/build/outputs/mapping/release/configuration.txt",
+    "AndroidManifest.xml in debug/",
+    "local.properties"
+  ]}
+  correctIndex={1}
+  explanation={'R8 writes the complete merged ProGuard configuration from your app and every library consumer-rules.pro file into app/build/outputs/mapping/<variant>/configuration.txt, letting you pinpoint the exact dependency injecting -dontobfuscate or overly broad -keep rules.'}
+/>
+
+## References
+- [Android Security Best Practices](https://developer.android.com/privacy-and-security/security-tips)
+- [Troubleshoot R8 & Inspect configuration.txt](https://developer.android.com/build/shrink-code#troubleshoot)
+- [Android NDK & JNI Performance Tips](https://developer.android.com/training/articles/perf-jni)
+- [Reduce App Size & bundletool CLI](https://developer.android.com/topic/performance/reduce-apk-size)

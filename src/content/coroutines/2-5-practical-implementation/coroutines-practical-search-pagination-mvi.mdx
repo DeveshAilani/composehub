@@ -1,0 +1,171 @@
+export const meta = {
+  slug: 'coroutines-practical-search-pagination-mvi',
+  title: 'Search Debounce, Flow Pagination, StateFlow MVI & SharedFlow Events',
+  module: '2-5-practical-implementation',
+  difficulty: 'advanced',
+  estimatedMinutes: 12,
+  tags: ['search-debounce', 'pagination', 'stateflow', 'sharedflow', 'channel', 'mvi', 'android'],
+  prerequisites: ['coroutines-stateflow-sharedflow-channels', 'coroutines-practical-api-concurrency'],
+  related: ['coroutines-flow-coding-problems', 'coroutines-testing-backgroundscope', 'error-handling'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.5',
+  order: 2,
+}
+
+# Search Debounce, Flow Pagination, `StateFlow` MVI & `SharedFlow` Events
+
+## Concept
+Modern Android ViewModels rely on **four reactive Coroutines + Flow architectures**: **Search Debounce** (`debounce` + `distinctUntilChanged` + `flatMapLatest`), **`Mutex`-guarded Pagination** (or Paging 3 `cachedIn`), **Unidirectional `StateFlow` MVI State**, and **Rotation-Safe One-Off Events** avoiding dropped or replayed notifications.
+
+<Callout type="memory" title="Memory Hook: Android ViewModel Reactive Patterns">
+- **Search**: `MutableStateFlow` -> `.debounce { ... }` -> `.distinctUntilChanged()` -> `.flatMapLatest { ... }` (with `.catch` **inside**).
+- **Pagination**: Protect page cursor transitions with **`Mutex.withLock`** (prevents duplicate `page=2` calls).
+- **UI State**: **`StateFlow`** mutated via `_uiState.update { ... }` and collected via `collectAsStateWithLifecycle()`.
+- **One-Off Events**: Prefer **event-in-`UiState`** or **`Channel(BUFFERED).receiveAsFlow()`** over `SharedFlow(replay = 0)`.
+</Callout>
+
+## Why
+Real production bugs cluster right around these boundaries: scrolling rapidly triggers `page=2` twice without a `Mutex` guard; an error snackbar disappears permanently during a configuration-change `STOPPED` window on `SharedFlow(replay = 0)`; and placing `.catch` outside `flatMapLatest` permanently breaks a search box after one offline blip.
+
+## How it works
+1. **Production Search Pipeline**:
+   - Store the query in `_query = MutableStateFlow("")` (survives rotation).
+   - Transform with `.map { it.trim() }`, `.debounce { if (it.isEmpty()) 0L else 300L }` (instant reset on clear!), `.distinctUntilChanged()`, and `.flatMapLatest { ... }` (aborts stale requests on new keystrokes), exposed via `.stateIn(viewModelScope, WhileSubscribed(5_000), Idle)`.
+2. **Thread-Safe Infinite Scroll Pagination**:
+   - Rapid UI scroll events can enter `loadNextPage()` twice within one frame before `isLoading = true` propagates.
+   - Guard cursor/loading checks inside **`Mutex.withLock`** (or use Jetpack Paging 3 `pager.flow.cachedIn(viewModelScope)`). On pull-to-refresh, reset page cursors atomically under the same lock or cancel the paging `Job` with `cancelAndJoin()`.
+3. **MVI State Management**:
+   - `combine` repository flows and local UI filter flows into a single immutable `StateFlow<ScreenUiState>` rendered via `collectAsStateWithLifecycle()`.
+4. **One-Off UI Events (`SharedFlow` vs `Channel` vs Event-in-State)**:
+   - **`SharedFlow(replay = 0)`** drops events emitted while UI is `STOPPED` during rotation; `replay = 1` replays stale toasts on every rotation.
+   - **`Channel<Effect>(Channel.BUFFERED)` + `receiveAsFlow()`** queues events until one collector returns (pair with `Dispatchers.Main.immediate`).
+   - **Android Official Event-in-State**: Store `val userMessage: UiMessage? = null` directly inside `UiState` and clear via `onMessageShown(id)`—deterministic, multi-subscriber safe, and testable.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+sealed interface SearchResultState {
+    data object Idle : SearchResultState
+    data object Loading : SearchResultState
+    data class Content(val query: String, val frames: List<String>) : SearchResultState
+    data class Error(val message: String) : SearchResultState
+}
+
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+class CatalogSearchViewModel(
+    private val searchApi: suspend (String) -> List<String>,
+    private val pageApi: suspend (Int) -> List<String>,
+    scope: CoroutineScope
+) {
+    private val queryFlow = MutableStateFlow("")
+
+    val searchState: StateFlow<SearchResultState> = queryFlow
+        .map { it.trim() }
+        .debounce { q -> if (q.isEmpty()) 0L else 300L }
+        .distinctUntilChanged()
+        .flatMapLatest { q ->
+            if (q.isEmpty()) {
+                flowOf(SearchResultState.Idle)
+            } else {
+                flow {
+                    emit(SearchResultState.Loading)
+                    emit(SearchResultState.Content(q, searchApi(q)))
+                }.catch { err ->
+                    // Inner catch keeps queryFlow alive after transient search failures
+                    emit(SearchResultState.Error(err.message ?: "Search failed"))
+                }
+            }
+        }
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), SearchResultState.Idle)
+
+    fun onQueryChanged(newQuery: String) {
+        queryFlow.value = newQuery
+    }
+
+    // Mutex-guarded pagination prevents duplicate page requests
+    private val pagingMutex = Mutex()
+    private var currentPage = 1
+    private var endReached = false
+    private val _feed = MutableStateFlow<List<String>>(emptyList())
+    val feed: StateFlow<List<String>> = _feed.asStateFlow()
+
+    private val _effects = Channel<String>(Channel.BUFFERED)
+    val effects: Flow<String> = _effects.receiveAsFlow()
+
+    suspend fun loadNextPage() = pagingMutex.withLock {
+        if (endReached) return@withLock
+        try {
+            val nextItems = pageApi(currentPage)
+            if (nextItems.isEmpty()) {
+                endReached = true
+            } else {
+                currentPage++
+                _feed.update { existing -> existing + nextItems }
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            _effects.send("Failed loading page $currentPage")
+        }
+    }
+}
+```
+
+## Real-world Android scenario
+In a live catalog search + infinite scroll screen, typing `"blue light"` debounces 300 ms, clears immediately on `""`, cancels intermediate requests with `flatMapLatest`, and keeps `.catch {}` inside `flatMapLatest` so a brief offline error never breaks subsequent searches.
+
+## Common mistakes & best practices
+- **Placing `.catch {}` outside `flatMapLatest`**: Terminates `queryFlow` collection on the very first error so all future typing stops working.
+- **Not resetting pagination cursors atomically on pull-to-refresh**: If page 3 finishes after pull-to-refresh resets `currentPage = 1`, stale page 3 items append onto page 1! Protect refresh and `loadNextPage` with the same `Mutex` or track a generation counter.
+- **Collecting `Channel` events on non-immediate `Main` during quick navigation**: Use `Dispatchers.Main.immediate` or model transient UI messages inside `UiState`.
+
+## Internals & performance
+`debounce { query -> if (query.isEmpty()) 0L else 300L }` uses dynamic per-item timeout lambdas in `kotlinx.coroutines.flow`, avoiding artificial UI lag when users clear search fields while still debouncing typing bursts.
+
+## Quick revision
+- Search: `debounce { if (empty) 0 else 300 }` + `distinctUntilChanged` + `flatMapLatest` (**`.catch` inside**).
+- Pagination: `Mutex.withLock` prevents concurrent duplicate page fetches.
+- State: `StateFlow` + `.update {}` CAS + `collectAsStateWithLifecycle()`.
+- Events: `UiState` field / `Channel(BUFFERED)` beats `SharedFlow(replay = 0)` across rotations.
+
+<QuickCheck
+  question={'In a `flatMapLatest` Flow search pipeline, what breaks if you place `.catch { emit(ErrorState) }` OUTSIDE `.flatMapLatest { ... }` instead of inside the inner flow?'}
+  options={[
+    'The compiler forbids calling .catch outside flatMapLatest',
+    'The first network exception terminates the entire outer Flow subscription cleanly, making future keystrokes unresponsive',
+    'It retries the query infinitely without delay',
+    'It converts Cold Flow into a SharedFlow'
+  ]}
+  correctIndex={1}
+  explanation="Exceptions cancel and terminate the stream up to the .catch operator. Catching outside flatMapLatest unsubscribes from queryFlow forever after a single error."
+/>
+
+## References
+- [flatMapLatest API Reference](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/flat-map-latest.html)
+- [UI Events in Android Architecture](https://developer.android.com/topic/architecture/ui-layer/events)
+- [Consuming Flows Safely in Compose](https://developer.android.com/jetpack/compose/side-effects#collectAsStateWithLifecycle)

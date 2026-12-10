@@ -1,0 +1,258 @@
+export const meta = {
+  slug: 'patterns-fundamentals-categories',
+  title: 'Design Pattern Fundamentals & The Three GoF Categories',
+  module: '5-2-design-patterns',
+  difficulty: 'beginner',
+  estimatedMinutes: 10,
+  tags: ['design-patterns', 'creational', 'structural', 'behavioral', 'gof', 'architecture', 'Q105', 'Q106'],
+  prerequisites: ['arch-solid-design-principles'],
+  related: ['patterns-factory-deep-dive', 'patterns-creational-singleton-builder', 'patterns-structural-adapter-decorator-facade-proxy', 'patterns-behavioral-strategy-observer-state-command-chain-repo'],
+  isImportant: true,
+  interviewQuestions: ['Q105', 'Q106'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 05',
+  guideTopic: '5.2',
+  order: 1,
+}
+
+# Design Pattern Fundamentals & The Three GoF Categories
+
+## Concept
+A **design pattern** is not a library or a snippet you copy verbatim—it is a **named, repeatable design shape** that solves a recurring object-oriented problem. The classic Gang of Four (GoF) catalog groups patterns into three buckets based on what problem they solve: **Creational** (how objects are built), **Structural** (how objects are wired together), and **Behavioral** (how objects talk and vary behavior).
+
+<Callout type="memory" title="Memory Hook: Build, Wire, Talk">
+- **Creational** = How objects are **built** (Factory, Builder, Singleton).
+- **Structural** = How objects are **wired** (Adapter, Decorator, Facade, Proxy).
+- **Behavioral** = How objects **talk & decide** (Strategy, Observer, State, Command, Chain of Responsibility).
+</Callout>
+
+## Why
+Without shared patterns, teams invent ad-hoc workarounds for recurring Android problems: wrapping third-party SDKs, composing caching around network calls, selecting pricing rules, or handling screen state transitions. Design patterns give senior engineers a **precise vocabulary** in code reviews and system design ("wrap that SDK behind an Adapter and inject it into a Factory") and prevent coupling from spreading across features.
+
+## How it works
+
+### 1. The Three GoF Categories at a Glance
+
+| Category | Core Intent | Classic GoF Examples | Real Android Equivalents |
+| --- | --- | --- | --- |
+| **Creational** | Control how and when objects are instantiated | Factory Method, Abstract Factory, Builder, Singleton | `ViewModelProvider.Factory`, `Retrofit.Builder`, Hilt `@Singleton` |
+| **Structural** | Compose classes and objects into clean boundaries | Adapter, Decorator, Facade, Proxy | `RecyclerView.Adapter`, `BufferedInputStream`, Retrofit `Proxy.newProxyInstance` |
+| **Behavioral** | Manage algorithms, state transitions, and communication | Strategy, Observer, State, Command, Chain of Responsibility | `StateFlow` observers, OkHttp `Interceptor` chain, `Comparator` strategies |
+
+### 2. Patterns Beyond the Original GoF Catalog
+Senior Android architecture also leans heavily on **architectural and enterprise patterns** outside the 1994 GoF book:
+- **Repository**: Abstracts local Room + remote Retrofit behind one domain-facing API.
+- **MVVM / MVI**: Coordinates screen state, lifecycle retention, and unidirectional rendering.
+- **Dependency Injection (DI)**: Supplies dependencies and manages lifetimes (`SingletonComponent`, `ViewModelComponent`) externally.
+
+### 3. How Kotlin Simplifies Classic GoF Patterns
+In Java 1995, many GoF patterns required heavy boilerplate. Kotlin features simplify or absorb several of them natively:
+- **Singleton**: `object AppConfig` replaces verbose double-checked locking boilerplate.
+- **Strategy**: Higher-order functions (`(Money) -> Money`) replace single-method strategy classes when no extra state is needed.
+- **Decorator**: Interface delegation (`class LoggingRepo(private val base: Repo) : Repo by base`) removes forwarding boilerplate.
+- **Builder**: Named and default parameters (`SearchRequest(query = "frames", page = 2)`) eliminate builders for plain immutable data.
+
+## Code example
+```kotlin
+// Seeing all 3 categories collaborate cleanly in one small checkout slice
+
+data class Order(val id: String, val subtotalPaise: Long)
+
+// 1. Creational (Builder-style validation) or Kotlin default args
+data class InvoiceConfig(
+    val includeTaxBreakdown: Boolean = true,
+    val currencyCode: String = "INR"
+)
+
+// 2. Behavioral (Strategy): interchangeable discount policy
+fun interface DiscountPolicy {
+    fun discountFor(subtotalPaise: Long): Long
+}
+
+// 3. Structural (Adapter): isolates external analytics SDK signature
+interface CheckoutTracker {
+    fun trackOrderPlaced(orderId: String, finalPaise: Long)
+}
+
+class LegacySdkTrackerAdapter(
+    private val legacySdk: ThirdPartyAnalyticsSdk
+) : CheckoutTracker {
+    override fun trackOrderPlaced(orderId: String, finalPaise: Long) {
+        legacySdk.logEvent("order_placed", mapOf("id" to orderId, "amount" to finalPaise))
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Pattern-first engineering**: Starting a feature by asking "Which GoF patterns can I fit here?" creates unnecessary interfaces and indirection. Start with simple functions and data classes; introduce a pattern when **variation, isolation, or lifecycle complexity** demands it.
+- **Forcing Java-style boilerplate into Kotlin**: Writing a 40-line `Builder` for a 4-field `data class` ignores Kotlin's named parameters and `require(...)` inside `init`.
+- **Confusing GoF patterns with architectural layers**: Repository and MVVM are architectural patterns, not GoF patterns—mention that distinction clearly in senior interviews.
+
+## Internals & performance
+- **Allocation vs abstraction**: Each extra wrapper class (Adapter, Decorator, Command object) allocates a small heap instance. For per-screen wiring (`ViewModel`, `Repository`) this cost is negligible; inside `RecyclerView`/`LazyColumn` item binders or tight loops, prefer stateless functions, `value class`, or reused adapters to minimize GC pressure.
+
+## Interview Q&A
+
+### Q105. What are design patterns, and why do we use them?
+**Design patterns** are proven, reusable solutions to recurring software design problems—not ready-made libraries or mandatory rules. We use them for three practical reasons:
+1. **Shared engineering vocabulary**: Saying "use a Decorator for caching" or "put an Adapter around the payment SDK" communicates structure immediately in code reviews and system design.
+2. **Localized change and decoupling**: Patterns isolate volatile areas (object creation, third-party APIs, branching rules) behind clean seams so new requirements don't cause ripple edits across screens.
+3. **Predictable testability**: Patterns like Strategy, Factory, and Repository make dependencies explicit and trivial to swap with fast unit-test fakes.
+
+**Trade-off:** Every pattern adds indirection. At a Senior/Lead level, you don't apply patterns to look clever—you apply them when concrete pain exists (growing `when` chains, leaking SDK types, or tangled state transitions) and skip them when straightforward Kotlin functions are clearer.
+
+#### Simple Example
+```kotlin
+// Problem: repeated tax calculation logic coupled to UI formatting
+// Pattern solution: Strategy encapsulates the varying pricing rule behind one function type
+typealias TaxStrategy = (amountPaise: Long) -> Long
+
+val indiaGst: TaxStrategy = { amount -> (amount * 18) / 100 }
+val zeroTax: TaxStrategy = { 0L }
+
+fun totalWithTax(subtotal: Long, taxStrategy: TaxStrategy): Long =
+    subtotal + taxStrategy(subtotal)
+```
+
+#### Mid-Level Example
+```kotlin
+// Android ViewModel using Observer (StateFlow) + Repository without UI knowing data sources
+interface CartRepository {
+    fun observeItemCount(): kotlinx.coroutines.flow.Flow<Int>
+}
+
+class HeaderViewModel(cartRepository: CartRepository) {
+    // ViewModel exposes an observable stream; header UI decouples from Room/network details
+    val itemCountFlow = cartRepository.observeItemCount()
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Combining Factory + Adapter + Decorator in a production pricing/payment engine
+interface RateProvider {
+    suspend fun fetchRate(currency: String): Double
+}
+
+// Structural Adapter around a third-party HTTP/SDK client
+class VendorRateAdapter(private val sdk: ExternalFxClient) : RateProvider {
+    override suspend fun fetchRate(currency: String): Double = sdk.quote(currency).rate
+}
+
+// Structural Decorator adding thread-safe in-memory TTL caching without changing callers
+class CachingRateDecorator(
+    private val delegate: RateProvider,
+    private val ttlMillis: Long = 60_000L,
+    private val clock: () -> Long = System::currentTimeMillis
+) : RateProvider {
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Double, Long>>()
+
+    override suspend fun fetchRate(currency: String): Double {
+        val now = clock()
+        val cached = cache[currency]
+        if (cached != null && now - cached.second < ttlMillis) return cached.first
+        return delegate.fetchRate(currency).also { fresh -> cache[currency] = fresh to now }
+    }
+}
+```
+
+### Q106. Explain the three categories of design patterns.
+The Gang of Four catalog organizes design patterns by their primary responsibility into **Creational**, **Structural**, and **Behavioral**:
+1. **Creational patterns** control **object instantiation**, decoupling callers from concrete constructors, initialization order, or instance lifetime. Examples: **Factory Method**, **Abstract Factory**, **Builder**, **Singleton** (and **Simple Factory** as a common idiom).
+2. **Structural patterns** organize **how classes and objects compose** into larger boundaries without breaking existing callers. Examples: **Adapter** (convert an incompatible SDK interface), **Decorator** (layer extra behavior like logging or caching), **Facade** (expose one clean entry point over multiple subsystems), and **Proxy** (control access or generate dynamic implementations like Retrofit).
+3. **Behavioral patterns** govern **object communication, responsibility delegation, and runtime behavior switching**. Examples: **Strategy** (swappable algorithms), **Observer** (reactive push updates like `StateFlow`), **State** (behavior/transitions bound to lifecycle states), **Command** (encapsulated queueable/undoable actions), and **Chain of Responsibility** (ordered middleware pipeline like OkHttp interceptors).
+
+Note that modern Android architecture also relies heavily on **Repository**, **MVVM/MVI**, and **Dependency Injection**—architectural patterns that complement the GoF catalog rather than belonging to the original 23.
+
+#### Simple Example
+```kotlin
+// Creational (Singleton), Structural (Adapter), Behavioral (Strategy) in miniature
+object AppMetadata { const val VERSION = "4.2.0" } // Creational: single global config
+
+interface Formatter { fun format(raw: String): String } // Behavioral: swappable algorithm
+class UppercaseStrategy : Formatter { override fun format(raw: String) = raw.uppercase() }
+
+class LegacyPrinterAdapter(private val legacy: LegacyPrinter) : Formatter { // Structural
+    override fun format(raw: String) = legacy.cleanPrint(raw)
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Android networking + UI pipeline showing all three categories working together
+// 1. Creational (Builder): configure client once with fluent validation
+val client = okhttp3.OkHttpClient.Builder()
+    .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+    .build()
+
+// 2. Behavioral (Chain of Responsibility): each interceptor processes or forwards the request
+class AuthHeaderInterceptor(private val tokenProvider: () -> String) : okhttp3.Interceptor {
+    override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
+        val req = chain.request().newBuilder()
+            .header("Authorization", "Bearer ${tokenProvider()}")
+            .build()
+        return chain.proceed(req)
+    }
+}
+
+// 3. Structural (Proxy): Retrofit uses java.lang.reflect.Proxy to turn an interface into HTTP calls
+interface ProductApi {
+    @retrofit2.http.GET("products")
+    suspend fun list(): List<String>
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production order pipeline demonstrating category boundaries across modules
+// Creational: Factory picks payment implementation dynamically
+// Structural: Facade coordinates Inventory + Pricing + Payment behind one use case
+// Behavioral: State + Command model safe checkout execution and retryable queue items
+
+sealed interface CheckoutStep {
+    data object Ready : CheckoutStep
+    data class Processing(val attemptId: String) : CheckoutStep
+    data class Completed(val receiptId: String) : CheckoutStep
+}
+
+fun interface SubmitOrderCommand {
+    suspend fun execute(): Result<String>
+}
+
+class CheckoutFacade(
+    private val validator: CartValidator,
+    private val paymentFactory: (String) -> PaymentProcessor
+) {
+    fun buildCommand(orderId: String, method: String): SubmitOrderCommand = SubmitOrderCommand {
+        if (!validator.isValid(orderId)) return@SubmitOrderCommand Result.failure(IllegalStateException("Invalid cart"))
+        Result.success(paymentFactory(method).charge(orderId))
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Q105 & Q106">
+"Design patterns are reusable blueprints for solving recurring coupling problems and giving teams a shared vocabulary. GoF splits them into three categories: Creational for controlling instantiation like Factory, Builder, and Singleton; Structural for composing boundaries like Adapter, Decorator, Facade, and Proxy; and Behavioral for coordinating behavior like Strategy, Observer, State, Command, and Chain of Responsibility. In Android, we combine them with architectural patterns like Repository, MVVM, and DI—only adding abstractions where change or testability justifies them."
+</Callout>
+
+## Quick revision
+- Design patterns solve recurring coupling problems and provide a shared vocabulary; never apply them blindly.
+- **Creational**: Factory variants, Builder, Singleton.
+- **Structural**: Adapter, Decorator, Facade, Proxy.
+- **Behavioral**: Strategy, Observer, State, Command, Chain of Responsibility.
+- Architectural patterns (**Repository**, **MVVM/MVI**, **DI**) sit alongside GoF patterns in modern Android apps.
+
+<QuickCheck
+  question={'Which pairing correctly matches each GoF category to an Android example?'}
+  options={[
+    "Creational: Adapter | Structural: Strategy | Behavioral: Builder",
+    "Creational: Retrofit.Builder | Structural: OkHttp Logging Decorator | Behavioral: OkHttp Interceptor Chain",
+    "Creational: StateFlow | Structural: Singleton | Behavioral: RecyclerView.Adapter",
+    "Creational: Facade | Structural: Command | Behavioral: Abstract Factory"
+  ]}
+  correctIndex={1}
+  explanation="Builder is Creational (constructs complex objects), Decorator is Structural (wraps an existing interface with added behavior), and Chain of Responsibility (OkHttp interceptors) is Behavioral (passes requests through ordered handlers)."
+/>
+
+## References
+- [Refactoring Guru — Design Patterns Catalog](https://refactoring.guru/design-patterns/catalog)
+- [Guide to app architecture (Android Developers)](https://developer.android.com/topic/architecture)

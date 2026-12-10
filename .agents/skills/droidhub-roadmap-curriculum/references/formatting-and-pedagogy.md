@@ -9,23 +9,37 @@ Follow this guide on every new or upgraded DroidHub lesson generated with `droid
 Every lesson MUST teach the mental model before asking or answering interview questions:
 
 ```text
-1. export const meta = { ... }
+1. export const meta = {
+     ...,
+     isImportant: true,                 // true iff interviewQuestions is non-empty
+     interviewQuestions: ['Q1', 'Q2'],  // canonical IDs from docs/android-interview-topic-wise-guide.md
+     interviewCount: 2,                 // matches interviewQuestions.length
+     guideGroup: 'GROUP 01',
+     guideTopic: '1.1',
+   }
 2. # Clean Lesson Title
 3. ## Concept                 -> Plain-English 2-3 sentence summary + real-world analogy
 4. <Callout type="memory">    -> Short 2-4 bullet mental anchor (easy to recall)
 5. ## Why                     -> Real production problem solved (for 5–10 YOE engineers)
-6. ## How it works            -> Step-by-step fundamentals -> intermediate -> internals
+6. ## How it works            -> Step-by-step fundamentals -> intermediate -> internals (covering every guide subtopic)
 7. <SubjectDiagram />         -> Interactive visual if explaining a complex mechanism
-8. ## Code example            -> Realistic Kotlin/Android code (Bad vs Good where helpful)
-9. ## Real-world Android scenario -> Practical e-commerce/production app situation
-10. ## Best practices & Common mistakes -> Actionable engineering guardrails
-11. ## Internals & performance -> Memory, bytecode, ART/binder/threading/complexity impact
-12. ## Interview Q&A          -> Mapped Q#s + tiered Basic / Intermediate / Advanced / Scenario Q&As
-13. <Callout type="interview"> -> Crisp 30-second spoken answer script
-14. ## Quick revision         -> Short 4-5 bullet recap
-15. <QuickCheck />            -> Interactive quiz testing true comprehension
-16. ## References             -> Official verified URLs
+8. ## Code example            -> Realistic Kotlin/Android code
+9. ## Common mistakes & Best practices -> Actionable engineering guardrails
+10. ## Internals & performance -> Memory, bytecode, ART/binder/threading/complexity impact
+11. ## Interview Q&A          -> ONLY if isImportant === true! Strictly mapped Guide Q#s with Simple, Mid & Complex examples each. Omit entirely when interviewQuestions is empty!
+12. <Callout type="interview"> -> Crisp 30-second spoken answer script (for ★ lessons)
+13. ## Quick revision         -> Short 4-5 bullet recap
+14. <QuickCheck />            -> Interactive quiz testing true comprehension
+15. ## References             -> Official verified URLs
 ```
+
+### Strict Guide Question Scope & 3-Example Rule
+- **Zero off-guide Q&As:** Remove any question under `## Interview Q&A` that is not mapped from `docs/android-interview-topic-wise-guide.md` (`Q1–Q127`, `MC-1..5`, `DSA-1..12`). Non-star foundational lessons (`interviewQuestions: []`) have `interviewCount: 0` and omit `## Interview Q&A`.
+- **Three Examples Per Star (`★`) Question:** Under `## Interview Q&A`, every mapped question (`### Q#. Question Title`) MUST include:
+  - Crisp, improved Senior/Lead answer (why, internals, failure modes, trade-offs) in easy English
+  - **Simple Example:** minimal 4–12 line snippet illustrating the baseline concept
+  - **Mid-Level Example:** practical Android UI / ViewModel / Repository / Network usage
+  - **Complex / Production Example:** Senior/Lead edge case (concurrency race, process death, memory/bytecode, multi-SDK, or scaling pitfall)
 
 ### Content Preservation & Zero Unnecessary Repetition
 - Before adding content to an existing topic, read the existing `.mdx` file completely.

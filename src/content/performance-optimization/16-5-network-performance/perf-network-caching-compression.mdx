@@ -1,0 +1,149 @@
+export const meta = {
+  slug: 'perf-network-caching-compression',
+  title: 'Network Performance: Caching, Connection Reuse, Compression & Monitoring',
+  module: '16-5-network-performance',
+  difficulty: 'intermediate',
+  estimatedMinutes: 12,
+  tags: ['networking', 'http-cache', 'gzip', 'brotli', 'protobuf', 'http2', 'okhttp', 'network-inspector'],
+  prerequisites: ['networking-retrofit-coil', 'room-datastore-persistence'],
+  related: ['perf-battery-wakelocks-doze', 'perf-profiler-perfetto-benchmarks'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 16',
+  guideTopic: '16.5',
+  order: 1,
+}
+
+# Network Performance: Caching, Connection Reuse, Compression & Monitoring
+
+## Concept
+Mobile network performance directly controls perceived speed, cellular data cost, and battery life. Because every cold radio wakeup burns high power during DNS lookup, TCP/TLS handshakes, and the radio **tail-energy state**, optimizing Android networking relies on **eliminating redundant requests (caching)**, **reusing sockets (HTTP/2 & `ConnectionPool`)**, **batching chatty calls**, and **shrinking payloads (Gzip, Brotli, WebP/AVIF, Protobuf)**.
+
+<Callout type="memory">
+- **Single `OkHttpClient`:** Always share one `OkHttpClient` singleton (using `.newBuilder()` for per-feature tweaks) so `ConnectionPool`, TLS sessions, and `Dispatcher` thread pools stay warm.
+- **Radio Tail Effect:** Cellular modems stay in high-power active state for **5–15 seconds** after even a tiny 1 KB ping—batch analytics instead of sending per-tap requests.
+- **Compression stack:** OkHttp handles **Gzip** transparently via `BridgeInterceptor`; add `BrotliInterceptor` for extra ~15–25% text/JSON savings; use **Protobuf** for binary schemas.
+- **Images on the wire:** Serve **WebP / AVIF** at server-resized DPR dimensions rather than downloading raw 4K JPEGs.
+</Callout>
+
+## Why
+On 3G/4G networks with 100–250 ms round-trip times (RTT), a fresh HTTPS connection requires TCP + TLS handshakes totaling 2–3 round trips (~500 ms) before a single byte of JSON leaves the server. Sending uncompressed 400 KB payloads or polling every 10 seconds drains battery rapidly and stalls TTFD on launch screens.
+
+## How it works
+
+### 1. API Caching (HTTP Cache + Conditional `ETag` + Room SSOT)
+- **OkHttp Disk `Cache`:** Configure `Cache(File(context.cacheDir, "http_cache"), 50L * 1024 * 1024)` so responses carrying `Cache-Control: max-age=300` serve instantly from disk with zero network radio wakeups.
+- **Conditional Validation (`ETag` / `304 Not Modified`):** Even when cached data expires, sending `If-None-Match` lets the backend reply with a tiny header-only `304` instead of re-transmitting a 200 KB JSON body.
+- **`stale-while-revalidate` & Room SSOT:** For business catalogs or feeds, render locally persisted Room data immediately (see [Room & DataStore](/topics/room-datastore-persistence)) while fetching deltas in the background.
+
+### 2. Connection Reuse (HTTP/1.1 Keep-Alive, HTTP/2, QUIC / HTTP/3)
+- **Singleton `OkHttpClient` `ConnectionPool`:** By default, OkHttp keeps up to 5 idle connections alive for 5 minutes. Creating a new `OkHttpClient()` per Retrofit call destroys socket reuse and forces repeated TLS handshakes!
+- **HTTP/2 Multiplexing:** Over one persistent TLS socket, HTTP/2 interleaves dozens of concurrent API requests and image downloads simultaneously without head-of-line HTTP blocking and compresses headers via **HPACK**.
+- **HTTP/3 / QUIC (Cronet):** On lossy mobile networks switching between Wi-Fi and LTE, Google's **Cronet** (via `CronetEngine` or `cronet-okhttp` bridge) supports QUIC over UDP, enabling **0-RTT** connection resumption and avoiding TCP head-of-line stalls.
+
+<AndroidGuideDiagram
+  type="okhttp-interceptor-chain"
+  caption="OkHttp RealInterceptorChain showing CacheInterceptor, BridgeInterceptor (Gzip), and ConnectInterceptor (ConnectionPool)."
+/>
+
+### 3. Request Batching & Radio Power Efficiency
+Every isolated HTTP request powers up the cellular radio (`DCH` / `RRC Connected`), transmits for 100 ms, and then lingers in a high-power **tail state** for seconds before returning to idle.
+- **Coalesce telemetry:** Buffer analytics events in Room or memory and flush in batches (every 30–60 seconds or on app background via `WorkManager`) rather than firing an API call on every button click.
+- **Prefetch intentionally:** Prefetch only high-probability next screens on unmetered Wi-Fi; avoid speculative downloads on metered cellular links (`ConnectivityManager.isActiveNetworkMetered`).
+
+### 4. Image Optimization
+- **Modern formats:** Prefer **WebP** (25–35% smaller than JPEG/PNG with alpha support) or **AVIF** (Android 12+ native decoding, even higher compression).
+- **Responsive CDN URLs:** Pass target width/density (`?w=480&fm=webp&q=80`) in Coil/Glide `Interceptor`s so the server sends exact display pixels instead of giant original files.
+
+### 5. Payload Compression (Gzip, Brotli, Protobuf)
+- **Gzip (Automatic in OkHttp):** `BridgeInterceptor` automatically appends `Accept-Encoding: gzip` and decompresses responses unless you manually override `Accept-Encoding`. Note: request *bodies* (large `POST` uploads) are not compressed automatically—add a custom `GzipRequestInterceptor` when uploading big JSON logs.
+- **Brotli (`com.squareup.okhttp3:okhttp-brotli`):** Adding `BrotliInterceptor` advertises `Accept-Encoding: br, gzip`, typically shaving another **15–25%** off JSON/JS/GraphQL payload sizes.
+- **Protobuf (`Wire` / `protobuf-kotlin-lite`):** Binary schema encoding eliminates repeated JSON field keys, reduces payload size by 30–60%, and parses **3x–5x faster** on CPU with lower GC allocation pressure.
+
+### 6. Network Monitoring
+- **Local debugging:** Inspect live headers, payload compression, and timelines in **Android Studio Network Inspector**, or via **Chucker** (debug-only builds).
+- **Production telemetry (`OkHttp EventListener`):** Subclass `okhttp3.EventListener` to measure exact DNS time, TCP connect time, TLS handshake time, TTFB (Time To First Byte), and response body transfer duration per endpoint without allocating interceptor wrappers.
+
+## Code example
+```kotlin
+// Production OkHttpClient with Disk Cache, Brotli, ConnectionPool & Timing EventListener
+fun provideOptimizedOkHttpClient(
+    context: Context,
+    metricsReporter: NetworkMetricsReporter
+): OkHttpClient {
+    val cacheDir = File(context.cacheDir, "okhttp_cache")
+    val diskCache = Cache(cacheDir, maxSize = 50L * 1024 * 1024) // 50 MB LRU
+
+    return OkHttpClient.Builder()
+        .cache(diskCache)
+        .connectionPool(ConnectionPool(maxIdleConnections = 8, keepAliveDuration = 5, TimeUnit.MINUTES))
+        .addInterceptor(BrotliInterceptor) // Negotiates 'br' and 'gzip' seamlessly
+        .eventListenerFactory { call -> TimingEventListener(call, metricsReporter) }
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+}
+
+private class TimingEventListener(
+    private val call: Call,
+    private val reporter: NetworkMetricsReporter
+) : EventListener() {
+    private var callStartNanos = 0L
+    private var secureConnectStartNanos = 0L
+    private var tlsDurationMs = 0L
+
+    override fun callStart(call: Call) {
+        callStartNanos = System.nanoTime()
+    }
+
+    override fun secureConnectStart(call: Call) {
+        secureConnectStartNanos = System.nanoTime()
+    }
+
+    override fun secureConnectEnd(call: Call, handshake: Handshake?) {
+        tlsDurationMs = (System.nanoTime() - secureConnectStartNanos) / 1_000_000L
+    }
+
+    override fun callEnd(call: Call) {
+        val totalMs = (System.nanoTime() - callStartNanos) / 1_000_000L
+        reporter.recordSuccess(
+            host = call.request().url.host,
+            totalMs = totalMs,
+            tlsHandshakeMs = tlsDurationMs // Zero when ConnectionPool reused an HTTP/2 socket!
+        )
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Manually setting `Accept-Encoding: gzip` in an application interceptor:** Doing so disables OkHttp's automatic transparent `GzipSource` unwrapping inside `BridgeInterceptor`, leaving your Retrofit converter trying to parse raw compressed binary bytes!
+- **Instantiating `OkHttpClient()` per repository or request:** Every new instance spins up an isolated `ConnectionPool` and `Dispatcher` thread pool, leaking file descriptors and forcing cold TCP + TLS handshakes on every API call.
+- **Unbounded `HttpLoggingInterceptor.Level.BODY` in release builds:** Buffering multi-megabyte JSON/binary payloads into `String` logs causes massive heap churn, GC pauses, and leaks sensitive tokens—always gate `BODY` logging behind `BuildConfig.DEBUG`.
+
+## Internals & performance
+- **Why `ConnectionPool` + HTTP/2 cuts TLS overhead to ~0 ms:** Once an HTTPS socket negotiates TLS 1.3 via ALPN (`h2`), subsequent requests to the same host multiplex onto existing streams immediately (`tlsHandshakeMs == 0`), avoiding fresh ECDHE cryptographic operations on mobile CPUs.
+- **Zero-copy `Okio` buffering:** Both OkHttp and Moshi/Wire/Protobuf operate directly over `okio.BufferedSource` / `BufferedSink` byte segments, minimizing intermediate `ByteArray` and `String` allocations during JSON/binary parsing.
+
+## Quick revision
+- Share a single **`OkHttpClient`** (`ConnectionPool` + HTTP/2 multiplexing) and configure a bounded disk **`Cache`** (`ETag` / `Cache-Control`).
+- **Batch** chatty analytics/sync requests to minimize cellular radio tail-energy drain.
+- Serve **WebP/AVIF** resized images and compress API bodies via **Gzip**, **Brotli (`BrotliInterceptor`)**, or **Protobuf**.
+- Monitor DNS/TLS/TTFB breakdowns in production using **`EventListener`** and inspect locally in **Network Inspector**.
+
+<QuickCheck
+  question={'Why does creating a new OkHttpClient instance for each Repository hurt both latency and battery life?'}
+  options={[
+    "OkHttpClient cannot parse JSON unless there is only one instance",
+    "Each OkHttpClient allocates its own isolated ConnectionPool and Dispatcher, losing HTTP/2 socket reuse and forcing repeated TCP + TLS handshakes and radio wakeups",
+    "Android kills apps that construct more than two OkHttpClient objects",
+    "Disk Cache throws IOException if two clients read from different directories"
+  ]}
+  correctIndex={1}
+  explanation="Reusing a single OkHttpClient (or deriving variants via client.newBuilder()) shares the underlying ConnectionPool and thread Dispatcher, allowing HTTP/2 multiplexing over warm TLS sockets instead of paying full TCP/TLS handshake latency and radio power on every request."
+/>
+
+## References
+- [Optimize network usage & radio battery](https://developer.android.com/topic/performance/network)
+- [OkHttp Caching, Interceptors & Events](https://square.github.io/okhttp/features/events/)
+- [Android Studio Network Inspector](https://developer.android.com/studio/debug/network-inspector)

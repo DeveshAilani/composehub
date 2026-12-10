@@ -1,0 +1,177 @@
+export const meta = {
+  slug: 'kotlin-memory-hooks-cheatsheet',
+  title: 'Kotlin Interview Cheat Sheet: Memory Hooks, Comparison Matrix & Tiered Prep',
+  module: '1-6-kotlin-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 12,
+  tags: ['interview', 'cheatsheet', 'memory-hooks', 'tricky-questions', 'kotlin-summary', 'revision'],
+  prerequisites: ['inline-noinline-crossinline', 'generics-variance-projections', 'kotlin-suspend-compilation-internals'],
+  related: ['kotlin-coding-problems-senior', 'kotlin-output-tricky-questions', 'kotlin-basics-variables'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.6',
+  order: 1,
+}
+
+# Kotlin Interview Cheat Sheet: Memory Hooks, Comparison Matrix & Tiered Prep
+
+## Concept
+This capstone revision sheet distills **all high-frequency Kotlin fundamentals and internals** from Group 01 into:
+1. A **Rapid-Fire Comparison Matrix** for fast 60-second recall.
+2. **Six Classic Tricky Patterns** that catch engineers off guard in live code reviews.
+3. A **Tiered Prep Map (Basic, Intermediate, Advanced)** pointing directly to the canonical `Q1–Q8` lessons where full multi-level answers and code examples live.
+
+<Callout type="memory" title="Memory Hook: The 3-Level Answer Pattern">
+When explaining any Kotlin topic in a Senior or Lead interview, structure your answer in three beats: **(1) crisp definition**, **(2) bytecode or runtime mechanics** (e.g., static dispatch, `ContinuationImpl`, `Ref.*Ref`, JVM `<clinit>`), and **(3) real production trade-offs or failure modes**.
+</Callout>
+
+## Why
+Under interview pressure, engineers rarely fail on syntax—they stumble on subtle **bytecode semantics and edge cases** (like assuming `val` means deep immutability, forgetting that extensions dispatch statically, or calling `Enum.values()` inside hot Compose loops). Consolidating every core contrast in one revision guide locks in crisp mental hooks before your interview.
+
+## How it works
+
+### 1. Master Comparison Matrix (60-Second Recall)
+
+| Pair | Key Difference & Easy Rule |
+|---|---|
+| **`val` vs `const val`** | `val` = runtime read-only reference (`get()`); `const val` = compile-time primitive/`String` inlined into callers (`public static final`). |
+| **`==` vs `===`** | `==` = null-safe structural equality (`equals()`); `===` = referential heap identity (watch `Int?` `-128..127` cache and array `.contentEquals()`). |
+| **`Any` vs `Unit` vs `Nothing`** | `Any` = non-null root (`Object`); `Unit` = 1-instance `void` replacement; `Nothing` = 0-instance bottom type (`throw`/`return`). |
+| **`lateinit` vs `by lazy`** | `lateinit var` = pushed externally later, no primitives/nullables (`::p.isInitialized`); `by lazy` = `val` pulled once on first read. |
+| **`apply`, `also`, `let`, `run`, `with`** | **AA = Context Object** (`apply`=`this`, `also`=`it`); **LRW = Lambda Result** (`let`=`it`, `run`=`this`, `with(x)`=`this`). |
+| **`enum` vs `sealed interface` vs `interface`** | `enum` = fixed singleton constants (`Enum.entries`); `sealed interface` = distinct per-state payloads + exhaustive `when`; `interface` = open extensible contract. |
+| **`typealias` vs `@JvmInline value class`** | `typealias` = zero-safety alias (nestable in Kotlin 2.3); `value class` = distinct compile-time wrapper unboxed to raw primitive. |
+| **`Iterable` vs `Sequence`** | `Iterable` = eager vertical (temp lists, `inline` ops); `Sequence` = lazy horizontal (0 temp lists, short-circuits on `first`/`take`). |
+| **`out` vs `in` (PECS)** | `out T` = covariant Producer (`? extends T`, read-only); `in T` = contravariant Consumer (`? super T`, write-only). |
+| **`inline`, `noinline`, `crossinline`, `reified`** | `inline` = paste bytecode; `noinline` = keep object; `crossinline` = allow inlining in `Runnable` without bare `return`; `reified` = preserve `<T>`. |
+| **`Job` vs `SupervisorJob`** | `Job` = 1 child failure cancels parent and siblings; `SupervisorJob` = isolates child failure so siblings keep running. |
+| **`StateFlow` vs `SharedFlow` vs `Channel`** | `StateFlow` = hot UI state (`replay = 1` + initial value + distinct); `SharedFlow` = broadcast events; `Channel` = 1-to-1 queue. |
+
+### 2. Six High-Frequency Tricky Patterns
+
+#### Pattern 1: Static Dispatch of Extension Functions
+```kotlin
+open class Shape
+class Circle : Shape()
+
+fun Shape.label() = "Shape"
+fun Circle.label() = "Circle"
+
+fun main() {
+    val s: Shape = Circle()
+    println(s.label()) // Prints "Shape", NOT "Circle"
+}
+```
+Extension functions compile to static methods (`ShapeKt.label(Shape)`) resolved at compile time by the **declared variable type (`Shape`)**, never by runtime polymorphism.
+
+#### Pattern 2: `data class` Body Property Exclusion
+```kotlin
+data class User(val id: Int) {
+    var score: Int = 0
+}
+fun main() {
+    val u1 = User(1).apply { score = 10 }
+    val u2 = User(1).apply { score = 99 }
+    println(u1 == u2) // Prints true!
+}
+```
+`data class` synthesizes `equals()`, `hashCode()`, `toString()`, `copy()`, and `componentN()` solely from **primary constructor** properties (`id`).
+
+#### Pattern 3: `init` & Constructor Execution Order
+```kotlin
+class Box(x: Int) {
+    val a = println("1. a=$x")
+    init { println("2. init1") }
+    val b = println("3. b")
+    constructor() : this(5) { println("4. secondary") }
+}
+fun main() { Box() } // Prints 1 -> 2 -> 3 -> 4
+```
+Delegation `: this(5)` executes the primary constructor, top-to-bottom properties and `init` blocks first, then the secondary constructor body very last.
+
+#### Pattern 4: Non-Local Return Inside `forEach`
+```kotlin
+fun findThree() {
+    listOf(1, 2, 3, 4).forEach {
+        if (it == 3) return // Exits findThree() completely!
+        print("$it ")
+    }
+    print("Done")
+}
+```
+Because `forEach` is `inline`, bare `return` exits **`findThree()`**, printing only `1 2 ` without `"Done"`. Use `return@forEach` or a `for` loop (plus Kotlin 2.2 non-local `break`/`continue` in inline lambdas inside loops).
+
+#### Pattern 5: `?.let { } ?: fallback` When Lambda Returns `null`
+```kotlin
+val input: String? = "Kotlin"
+val out = input?.let { null } ?: "Empty"
+println(out) // Prints "Empty"
+```
+`let` evaluates to its lambda's last expression (`null`), triggering `?: "Empty"` even though `input` was non-null.
+
+#### Pattern 6: Coroutine `runCatching` Swallowing Cancellation
+```kotlin
+suspend fun load() = runCatching {
+    kotlinx.coroutines.delay(5000)
+    "Data"
+}
+```
+If the caller cancels the coroutine, `runCatching` catches `CancellationException` and returns `Result.failure(CancellationException)` instead of letting structured cancellation propagate. Always rethrow `CancellationException`.
+
+### 3. Tiered Revision Roadmap (Canonical `Q1–Q8` Topics)
+Review the full Simple, Mid-Level, and Production examples directly inside each canonical `★` lesson:
+- **Basic Kotlin Topics**:
+  - `val`, `var`, `const val` (`Q1`) and `==` vs `===` (`Q2`) → `kotlin-basics-variables`
+  - Scope functions `let`, `run`, `with`, `apply`, `also` (`Q5`) → `scope-functions`
+  - Extension functions & member precedence (`Q6`) → `extension-functions-properties`
+  - `lateinit` vs `by lazy` (`Q7`) → `lateinit-vs-lazy`
+- **Intermediate Kotlin Topics**:
+  - `sealed class` vs `enum class` vs regular `interface` (`Q4`) → `data-enum-sealed`
+  - Class and property delegates `by` (`Q8`) → `delegation-by`
+- **Advanced Kotlin Topics**:
+  - `inline`, `noinline`, `crossinline`, and `reified` (`Q3`) → `inline-noinline-crossinline` (plus `reified-type-parameters`)
+  - Kotlin Internals (`1.5`): JVM/ART memory, `data class` `copy$default`, `@ConsistentCopyVisibility`, `suspend` CPS state machines, K2 FIR/IR, and Kotlin 2.1–2.3 updates (`jvm-art-memory-allocation`, `data-class-equals-hashcode-internals`, `kotlin-suspend-compilation-internals`).
+
+## Spoken Explanation Frameworks
+
+<Callout type="takeaway" title="Script 1: Inline + Reified (20 Seconds)">
+"Passing a lambda normally allocates an anonymous `Function` object on the heap, and JVM type erasure strips `<T>` at runtime. Marking a small function `inline` pastes both the function and lambda bytecode straight into every call site—eliminating allocations—and because the concrete type is known at each call site, adding `reified` lets the compiler substitute `T::class.java` directly."
+</Callout>
+
+<Callout type="takeaway" title="Script 2: Collections vs Sequences (20 Seconds)">
+"Standard `List` operators run eagerly: each step allocates an intermediate `ArrayList` across all items before starting the next step. Calling `asSequence()` switches to lazy per-element execution: each item flows horizontally through the entire chain only when a terminal operator like `first()` or `toList()` pulls it—skipping temporary allocations and short-circuiting immediately."
+</Callout>
+
+<Callout type="takeaway" title="Script 3: Coroutines & Main-Safety (20 Seconds)">
+"`suspend` does not switch threads automatically—it compiles a function into a non-blocking Continuation-Passing Style state machine. To make `suspend` functions main-safe, switch inside them with `withContext(Dispatchers.IO)` or `Dispatchers.Default`, and use `supervisorScope` when parallel child tasks should fail independently."
+</Callout>
+
+## Common mistakes & Best practices
+- **Memorizing definitions without tracing bytecode**: Always verify assumptions about `val`, `inline`, `$default`, and `value class` boxing using Android Studio's **Show Kotlin Bytecode → Decompile**.
+- **Ignoring Kotlin 2.1–2.3 language updates**: Know multi-dollar strings (`$$"""..."""`), guard conditions in `when`, non-local `break`/`continue` in inline loop lambdas, Kotlin 2.2 JVM default interface methods, Context Parameters preview, Kotlin 2.3 nested type aliases, data-flow exhaustiveness checks, and the experimental unused return value checker.
+
+## Internals & performance
+- Keep a final checklist handy before interviews: draw `Any? → Any → Nothing? → Nothing`, explain `AA = Object` / `LRW = Result`, explain `out = read` / `in = write`, and spot `IntArray` vs `Array<Int>`, `Enum.entries` vs `values()`, and `object` `<clinit>` thread safety.
+
+## Quick revision
+- Revisit all 7 `★` lessons (`Q1–Q8`) for Simple, Mid-Level, and Production code walkthroughs.
+- Pair this cheat sheet with the 12 Output Traps (`kotlin-output-tricky-questions`) and 6 Senior Coding Problems (`kotlin-coding-problems-senior`).
+
+<QuickCheck
+  question={'In a senior code review, you see `val a: List<Int> = listOf(1, 2); val b: Any = a; println(b is List<String>)`. What happens?'}
+  options={[
+    "Prints false at runtime",
+    "Prints true at runtime",
+    "Compile error: Cannot check for instance of erased type: List<String> (must use List<*>)",
+    "Throws ClassCastException"
+  ]}
+  correctIndex={2}
+  explanation="Due to JVM type erasure, parameterized generic type checks (`is List<String>`) are rejected at compile time. Only star projections (`is List<*>`) are allowed at runtime."
+/>
+
+## References
+- [Official Kotlin Documentation](https://kotlinlang.org/docs/home.html)
+- [Kotlin Coding Conventions & Idioms](https://kotlinlang.org/docs/idioms.html)
+- [Android Developers: Kotlin for Android](https://developer.android.com/kotlin)

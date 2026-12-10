@@ -1,0 +1,128 @@
+export const meta = {
+  slug: 'functions-lambdas-hof',
+  title: 'Functions, Default Args, Lambdas, SAM & Unused Return Checker',
+  module: '1-3-functional-programming',
+  difficulty: 'beginner',
+  estimatedMinutes: 9,
+  tags: ['functions', 'lambdas', 'higher-order', 'sam', 'fun-interface', 'closures', 'infix'],
+  prerequisites: ['kotlin-basics-variables'],
+  related: ['scope-functions', 'inline-noinline-crossinline', 'local-anonymous-references-closures'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.3',
+  order: 1,
+}
+
+# Functions, Default Args, Lambdas, SAM & Unused Return Checker
+
+## Concept
+Kotlin treats functions as **first-class values**: you can assign them to variables, pass them as arguments, return them, and move a trailing lambda outside parentheses (`list.filter { ... }`). Default and named arguments eliminate Java's builder and method-overloading clutter, while **`fun interface`** adds Single Abstract Method (SAM) lambda ergonomics.
+
+<Callout type="memory" title="Memory Hook: SAM vs Function Type">
+- **`(Product) -> Unit`**: Pure Kotlin function type (ideal for lambdas and Compose UI callbacks).
+- **`fun interface OnSelectListener`**: Kotlin **SAM** interface—gives callers lambda syntax in Kotlin plus a clean named interface for Java callers.
+</Callout>
+
+## Why
+In Java, configuring an operation with five optional parameters forced telescoping overloads or verbose Builders, and event callbacks required anonymous classes (`new View.OnClickListener() { ... }`). Kotlin solves both with default/named arguments and clean lambda syntax.
+
+## How it works
+
+### 1. Default & Named Arguments
+Declare `fun load(page: Int = 1, limit: Int = 20)` and invoke `load(limit = 50)`. Remember that Java callers cannot see default values unless you add `@JvmOverloads`.
+
+### 2. Function Types, Trailing Lambdas & Implicit `it`
+When a parameter has function type `(Int) -> String` (implemented on JVM via `Function0..Function22` / `FunctionN`), passing it as the last argument lets you move `{ ... }` outside parentheses, and single-parameter lambdas expose `it` automatically.
+
+### 3. Higher-Order Functions & Returns Inside Lambdas
+An unqualified `return` inside a **non-inline** lambda is forbidden at compile time. Use a labeled return (`return@forEach`) to exit only the lambda, or mark the higher-order function `inline` to enable non-local returns.
+
+### 4. SAM Conversions (`fun interface`)
+Marking a single-abstract-method interface as `fun interface` lets callers pass `{ ... }` directly instead of `object : Listener { ... }`.
+
+### 5. `infix`, `tailrec` & Unused Return Value Checker (Kotlin 2.3)
+- **`infix`**: Member or extension function with exactly one non-vararg, non-default parameter (`"id" to 42`).
+- **`tailrec`**: Compiles tail-recursive calls (where the recursive call is the very last operation) into an iterative `while` loop with zero `StackOverflowError` risk.
+- **Experimental Unused Return Value Checker (Kotlin 2.3)**: In Kotlin 2.3, enabling `-Xreturn-value-checker` warns whenever a non-`Unit`, non-`Nothing` return value is silently dropped—catching classic bugs like calling `text.trim()` or `list + item` without assigning the returned copy!
+
+## Code example
+```kotlin
+// 1. Default + Named arguments + Single-expression body
+fun formatPrice(
+    amount: Int,
+    currency: String = "₹",
+    showDecimal: Boolean = false
+): String = if (showDecimal) "$currency$amount.00" else "$currency$amount"
+
+// 2. SAM interface (`fun interface`)
+fun interface PriceFormatter {
+    fun format(amount: Int): String
+}
+
+// 3. Higher-order function with trailing lambda
+fun renderProducts(
+    prices: List<Int>,
+    formatter: PriceFormatter = PriceFormatter { "₹$it" },
+    onEachFormatted: (String) -> Unit
+) {
+    prices.forEach { price ->
+        if (price <= 0) return@forEach // Labeled return skips this item only
+        onEachFormatted(formatter.format(price))
+    }
+}
+
+// 4. Tail-recursive function compiled into an iterative loop
+data class Category(val name: String, val parent: Category?)
+
+tailrec fun findRootCategory(cat: Category): Category =
+    if (cat.parent == null) cat else findRootCategory(cat.parent)
+
+// 5. Bug caught by Kotlin 2.3's experimental unused return value checker:
+fun normalizeInput(raw: String): String {
+    raw.trim() // Bug: ignores the trimmed String! Should be `return raw.trim()`
+    return raw
+}
+```
+
+## Real-world Compose & repository usage
+In Jetpack Compose screens, `ProductCard(product, onClick = { ... }, onWishlistToggle = { ... })` uses trailing-lambda and named-argument ergonomics, while `fun interface FilterRule { fun matches(frame: Frame): Boolean }` allows filter policies to be authored either as one-line lambdas or injectable rule objects.
+
+<Callout type="takeaway" title="Key Summary: Functions, Lambdas & Mutated Locals">
+Kotlin lambdas can read and mutate outer local `var` variables because the compiler boxes mutated locals into `kotlin.jvm.internal.Ref$IntRef` / `ObjectRef` heap containers whose reference stays `final` on the JVM while `.element` updates. Passing lambdas to `inline` functions eliminates both `FunctionN` and `Ref` allocations.
+</Callout>
+
+## Common mistakes & Best practices
+- **Writing bare `return` inside `forEach`**: Because `forEach` is `inline`, bare `return` inside `list.forEach { return }` exits the **entire enclosing function**, not just the loop! Use `return@forEach` or a `for` loop when you want `continue`/`break`.
+- **Adding `@JvmOverloads` blindly on Android `View` constructors**: Defaulting `defStyleAttr: Int = 0` strips theme attributes from `EditText` and `MaterialButton`.
+- **Ignoring pure return values**: Calling `list + item` or `str.replace(...)` without assigning the result silently discards the new value (flagged by Kotlin 2.3's unused return value checker).
+
+## Internals & performance
+- Non-capturing lambdas compile to **reused static singletons** (`INSTANCE`). Capturing lambdas passed to non-inline functions allocate a fresh `FunctionN` object per invocation.
+- Calling `inline` standard library functions (`let`, `apply`, `forEach`, `filter` on `Iterable`) avoids allocating `FunctionN` objects and `Ref` wrappers altogether.
+
+## Quick revision
+- Default + named arguments replace telescoping overloads (add `@JvmOverloads` for Java).
+- Non-capturing lambda = singleton; capturing non-inline lambda = new allocation; mutated local `var` = `Ref.*Ref`.
+- `fun interface` gives SAM lambda syntax for single-method interfaces.
+- Beware bare `return` inside `forEach` (exits the outer function).
+- Kotlin 2.3 adds an experimental unused return value checker to catch ignored non-`Unit` results.
+
+<QuickCheck
+  question={'What does Kotlin generate in JVM bytecode when a non-inline lambda increments an outer local `var count = 0`?'}
+  options={[
+    "It refuses to compile unless count is val",
+    "It automatically makes count atomic using AtomicInteger",
+    "It wraps count inside a Ref.IntRef heap object so the wrapper reference stays final while .element mutates",
+    "It copies count by value and discards changes after the lambda finishes"
+  ]}
+  correctIndex={2}
+  explanation="The JVM only permits final variables to be captured by lambda classes, so Kotlin wraps mutated local vars in a final `Ref.IntRef` container whose `.element` field mutates safely."
+/>
+
+## References
+- [Functions & parameters](https://kotlinlang.org/docs/functions.html)
+- [Higher-order functions and lambdas](https://kotlinlang.org/docs/lambdas.html)
+- [Functional (SAM) interfaces](https://kotlinlang.org/docs/fun-interfaces.html)
+- [What's new in Kotlin 2.3](https://kotlinlang.org/docs/whatsnew23.html)

@@ -1,0 +1,146 @@
+export const meta = {
+  slug: 'perf-interview-scenarios',
+  title: 'Production Performance Playbooks: Startup, ANR, Memory, UI & Battery Tuning',
+  module: '16-8-performance-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 14,
+  tags: ['performance-scenarios', 'anr-debugging', 'startup-optimization', 'memory-optimization', 'ui-performance', 'battery-optimization', 'vitals'],
+  prerequisites: ['perf-app-startup-baseline-profiles', 'perf-ui-jank-anr-rendering', 'perf-profiler-perfetto-benchmarks'],
+  related: ['perf-memory-gc-tuning', 'perf-battery-wakelocks-doze', 'performance-optimization'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 16',
+  guideTopic: '16.8',
+  order: 1,
+}
+
+# Production Performance Playbooks: Startup, ANR, Memory, UI & Battery Tuning
+
+## Concept
+Senior and Lead Android performance discussions center on **structured incident diagnosis**: taking a vague symptom ("the app feels slow on mid-tier phones" or "Play Vitals shows ANR spikes") and walking from field telemetry → reproducible trace → **root cause** → architectural fix → automated regression guard.
+
+<Callout type="memory">
+- **Never guess before measuring:** Follow the loop of baseline metric → profile (`Perfetto` / `HPROF` / `ApplicationExitInfo` / `batterystats`) → **targeted fix** → Macrobenchmark / Vitals verification.
+- **Know your canonical deep dives:** Group 16 ties directly into `Q52` (Startup), `Q27` (ANRs, Group 04), `Q39`/`Q45` (Compose Recomposition & Optimization, Group 09), and `Q53`/`Q54` (GC & Memory Investigation, Group 11).
+- **Guard every win in CI:** One-off manual fixes rot quickly—lock gains in place with Macrobenchmark thresholds, `StrictMode`, LeakCanary debug checks, and Play Vitals alerts.
+</Callout>
+
+## Why
+At 5–10 YOE, interviewers rarely ask textbook definitions alone. They present realistic production regressions—an ANR spike after an SDK upgrade, 120Hz scrolling stutter on a catalog screen, or OOM crashes on 3 GB RAM devices—and evaluate whether you know which tool isolates the root cause in minutes instead of days.
+
+## How it works
+
+### 1. Startup Optimization Scenarios (2.4s Cold Start → Under 750ms)
+- **Symptom:** Macrobenchmark (`CompilationMode.None()` / fresh install) reports TTID at 1,450 ms and TTFD at 2,400 ms on mid-tier Android devices.
+- **Diagnosis:** Capture a Perfetto startup trace (`StartupTimingMetric` + `ArtMetric`). Look at the Main Thread before `Activity.onCreate()`:
+  - Three third-party analytics/attribution SDK `<provider>` entries run synchronously for 480 ms.
+  - `Application.onCreate()` blocks 260 ms parsing XML `SharedPreferences` and initializing an eager DI singleton graph.
+  - `ArtMetric` reports high JIT compilation counts and unoptimized multi-DEX disk page faults.
+- **Fix & Verification:** Consolidate providers via **App Startup (`Initializer<T>`)**, migrate synchronous `SharedPreferences` reads off main thread (to **DataStore** or pre-warmed async read), defer non-critical SDKs until after frame 1, and ship **Baseline Profiles + Startup Profiles** (`Q52` covers full implementation details). Re-verify TTID/TTFD drop via Macrobenchmark `CompilationMode.Partial()`.
+
+### 2. ANR Debugging Scenarios (`ApplicationExitInfo` & Lock Contention)
+- **Symptom:** Play Vitals reports a surge in `Input dispatching timed out` ANRs (>5s) concentrated on Android 12+ devices.
+- **Diagnosis:** Pull `ApplicationExitInfo` (`REASON_ANR`) trace streams (`traceInputStream`) in production crash telemetry or `/data/anr/traces.txt` locally, and inspect the `"main"` thread stack:
+  - **Pattern A (Lock Inversion / Contention):** Main thread is `BLOCKED` waiting to acquire a `synchronized` lock or `QueuedWork.waitToFinish()` (classic `SharedPreferences.apply()` flush during `Activity.onPause()`/`onStop()`) held by an I/O thread doing slow flash writes.
+  - **Pattern B (Main-thread I/O / Binder stall):** Main thread waits on a synchronous `Binder` call (`getSystemService` / `PackageManager` IPC) or unbuffered SQLite query.
+- **Fix & Verification:** Replace `SharedPreferences` writes on lifecycle transitions with async **DataStore**, avoid holding locks across I/O boundaries, enable `StrictMode` in debug/dogfood builds, and wrap heavy `BroadcastReceiver` work with `goAsync()` or offload immediately to `WorkManager` (cross-reference `Q27` in Group 04 for detailed ANR trace walkthroughs).
+
+### 3. Memory Optimization Scenarios (Feed OOMs & GC Thrashing)
+- **Symptom:** Scrolling an infinite image-rich product feed causes choppy frames followed by `OutOfMemoryError` or frequent `lmkd` background kills on 4 GB RAM devices.
+- **Diagnosis:** Inspect **Memory Profiler Allocation Tracker** + **HPROF Dump** + **LeakCanary**:
+  - **Leaks:** A singleton image-analytics callback holds `this$0` or detached `Fragment` `ViewBinding` references, retaining entire View trees across rotations.
+  - **Bitmap & Allocation Bloat:** Full-resolution 4K images decode without `ImageDecoder`/`inSampleSize` bounds, and `onBindViewHolder` allocates `Regex` + `SimpleDateFormat` + boxed `HashMap<Int, T>` on every scroll tick.
+- **Fix & Verification:** Size `AsyncImage` / Glide targets cleanly, switch opaque/display bitmaps to `HARDWARE` or `RGB_565`, clear `Fragment` `ViewBinding` in `onDestroyView()`, use `applicationContext` in singletons, hoist formatters, and verify zero retained `Activity`/`Fragment` leaks in HPROF and LeakCanary (cross-reference `Q53` & `Q54` in Group 11).
+
+### 4. UI Performance Scenarios (120Hz Jank & Frozen Frames)
+- **Symptom:** Play Vitals flags 8% slow frames (>16 ms) and 0.6% frozen frames (>700 ms) on a flagship 120Hz product catalog (`8.3 ms` budget).
+- **Diagnosis:** Combine **JankStats** production breadcrumbs (`Screen=Catalog, Scroll=Dragging`), **Layout Inspector** recomposition counts, and **Perfetto `FrameTimeline`**:
+  - Unstable `:domain` list wrappers trigger full item recompositions per scroll frame, or `RecyclerView` runs synchronous `DiffUtil` on `Dispatchers.Main` and inflates nested `weight` XML cards (`4x` GPU overdraw).
+- **Fix & Verification:** Push Compose state reads to `Modifier.graphicsLayer { }` / `offset { }`, add `key` + `contentType`, move `DiffUtil` to `ListAdapter` / `Dispatchers.Default`, flatten XML layouts, remove redundant window/parent backgrounds, and verify `P90` frame duration drops under `7 ms` in Macrobenchmark `FrameTimingMetric` (cross-reference `Q39` & `Q45` in Group 09).
+
+### 5. Battery Optimization Scenarios (Wakeups & Stuck WakeLocks)
+- **Symptom:** Play Vitals reports **excessive background wakeups** and **stuck partial WakeLocks**, and users complain about overnight battery drain.
+- **Diagnosis:** Run `adb shell dumpsys batterystats` and inspect **Perfetto Power Profiler** alongside `UsageStatsManager.getAppStandbyBucket()`:
+  - A background telemetry uploader acquires a `PARTIAL_WAKE_LOCK` without a timeout during transient network errors, and a legacy `AlarmManager.setRepeating()` loop fires every 15 minutes even when offline.
+- **Fix & Verification:** Delete manual `WakeLock`s and repeating timers, migrate periodic syncs to **`WorkManager`** with `NetworkType.CONNECTED`/`UNMETERED` + `BATTERY_NOT_LOW` constraints, batch analytics payloads to avoid radio tail drain, and verify behavior under `adb shell dumpsys deviceidle force-idle`.
+
+### 6. Production Performance Issues (Continuous Regression Guardrails)
+Shipping fast code once is easy; keeping it fast across 30 engineers shipping weekly features requires system-level guardrails:
+
+| Layer | Production / CI Signal | Threshold / Guardrail Action |
+| :--- | :--- | :--- |
+| **Pre-merge CI** | Macrobenchmark (`StartupTimingMetric`, `FrameTimingMetric`, `ArtMetric`) | Fail PR or alert when Cold Start P50 or Frame P90 regresses > 10% |
+| **Dogfood / Debug** | `StrictMode`, LeakCanary, Compose Compiler Metrics | Catch main-thread disk reads, leaked screens, and unstable UI models before release |
+| **Production Telemetry** | Android Vitals, `ApplicationExitInfo`, `JankStats`, OkHttp `EventListener` | Correlate ANRs, frozen frames, and P95 TLS/TTFB latency by OS version, device RAM, and screen |
+
+## Code example
+```kotlin
+// Production ANR & Startup Diagnostics helper (API 30+ ApplicationExitInfo + StrictMode setup)
+object ProductionDiagnostics {
+
+    fun installDebugStrictMode(isDebugBuild: Boolean) {
+        if (!isDebugBuild) return
+        StrictMode.setThreadPolicy(
+            StrictMode.ThreadPolicy.Builder()
+                .detectDiskReads()
+                .detectDiskWrites()
+                .detectNetwork()
+                .penaltyLog()
+                .build()
+        )
+        StrictMode.setVmPolicy(
+            StrictMode.VmPolicy.Builder()
+                .detectLeakedClosableObjects()
+                .detectActivityLeaks()
+                .penaltyLog()
+                .build()
+        )
+    }
+
+    fun inspectRecentAnrTraces(context: Context): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val am = context.getSystemService(ActivityManager::class.java) ?: return null
+        val lastAnr = am.getHistoricalProcessExitReasons(context.packageName, 0, 5)
+            .firstOrNull { it.reason == ApplicationExitInfo.REASON_ANR }
+            ?: return null
+
+        // Upload traceInputStream snippet + description to crash telemetry on next cold start
+        return lastAnr.traceInputStream?.bufferedReader()?.use { reader ->
+            reader.lineSequence().take(60).joinToString("\n")
+        }
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Optimizing prematurely without a reproducible trace:** Rewriting a data mapper in assembly-like Kotlin loops saves 0.2 ms when 400 ms is actually spent blocked on `QueuedWork.waitToFinish()` or uncached TLS handshakes. Always follow the trace.
+- **Fixing local flagship performance while ignoring 3–4 GB RAM mid-tier devices:** Emulators and flagship Pixel/Samsung devices mask `lmkd` pressure, slow flash page faults, and JIT starvation—keep a physical mid-tier test device in your QA loop.
+- **Ignoring `ApplicationExitInfo` on API 30+:** Relying only on uncaught Java exception handlers misses native crashes, `lmkd` OOM kills (`REASON_LOW_MEMORY`), and field ANRs (`REASON_ANR`) that kill the process silently.
+
+## Internals & performance
+- **Correlating field metrics cleanly:** Tag `JankStats` reports, `ApplicationExitInfo` uploads, and OkHttp `EventListener` spans with **App Version**, **Baseline Profile compilation status**, **RAM tier**, and **Active Screen** (`PerformanceMetricsState`). That single step turns vague "slowness reports" into surgical fixes targeting the exact offending screen or OS build.
+
+## Quick revision
+- **Startup:** Perfetto + `StartupTimingMetric` + `ArtMetric` → cut `ContentProvider`s/sync disk I/O → App Startup + Baseline/Startup Profiles (`Q52`).
+- **ANR:** `ApplicationExitInfo` (`REASON_ANR`) + `StrictMode` → remove `SharedPreferences.apply()` lock contention & main-thread Binder/I/O (`Q27`).
+- **Memory & UI:** HPROF/LeakCanary + `FrameTimeline` + `JankStats` → downsample Bitmaps, clear `Fragment` bindings, defer Compose animations to `graphicsLayer`, offload `DiffUtil` (`Q39`, `Q45`, `Q53`, `Q54`).
+- **Battery:** `batterystats` + Power Profiler → replace manual WakeLocks/polling with constrained `WorkManager`, batched network requests, and FCM.
+
+<QuickCheck
+  question={'After shipping an update, Play Vitals reports a sharp spike in ANRs during Activity transitions on Android 12+ devices, and traces show the Main Thread stuck inside QueuedWork.waitToFinish(). What is the root cause and clean fix?'}
+  options={[
+    "Baseline Profiles corrupted the main DEX file",
+    "Pending asynchronous SharedPreferences.apply() writes are flushed synchronously on the main thread during Activity/Service pause-stop lifecycle transitions; migrating to Jetpack DataStore eliminates this main-thread fsync stall",
+    "Hardware Bitmaps blocked the Choreographer Vsync pulse",
+    "WorkManager exceeded its App Standby bucket quota"
+  ]}
+  correctIndex={1}
+  explanation="SharedPreferences.apply() queues disk writes on a background thread, but Android's ActivityThread calls QueuedWork.waitToFinish() synchronously on the Main Thread during lifecycle transitions (onPause/onStop/Service stop), causing frequent ANRs under slow flash I/O. Migrating preferences to asynchronous Jetpack DataStore prevents main-thread blocking."
+/>
+
+## References
+- [Android Vitals Overview](https://developer.android.com/topic/performance/vitals)
+- [Diagnose ANRs with ApplicationExitInfo](https://developer.android.com/topic/performance/vitals/anr)
+- [Testing & Automating Performance in CI](https://developer.android.com/topic/performance/benchmarking/macrobenchmark-overview)
+- [App Startup & Q52 Deep Dive](/topics/perf-app-startup-baseline-profiles)

@@ -1,0 +1,210 @@
+export const meta = {
+  slug: 'android-ndk-jni-native-bridges',
+  title: 'Android NDK, JNI Bridges, CMake & Native Memory Safety',
+  module: '10-3-ndk-jni',
+  difficulty: 'advanced',
+  estimatedMinutes: 14,
+  tags: [
+    'ndk',
+    'jni',
+    'cmake',
+    'cpp',
+    'native-libraries',
+    'abi',
+    'asan',
+    'hwasan',
+    'bytebuffer',
+  ],
+  prerequisites: ['android-os-art-zygote'],
+  related: [
+    'security-keystore-tink-ssl-owasp',
+    'apk-aab-optimization-size-reduction',
+    'security-apk-interview-prep',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 10',
+  guideTopic: '10.3',
+  order: 1,
+}
+
+# Android NDK, JNI Bridges, CMake & Native Memory Safety
+
+## Concept
+The **Android NDK (Native Development Kit)** lets your app compile C, C++, or Rust code into shared `.so` libraries loaded directly into the Android process, while **JNI (Java Native Interface)** is the two-way FFI bridge connecting Kotlin/ART bytecode to those native functions. Native code excels at heavy CPU loops and shared C++ engines, yet carries JNI crossing overhead, manual memory safety risks, and zero protection against binary disassembly.
+
+<Callout type="memory" title="NDK & JNI Mental Anchors">
+- **`JavaVM*` vs `JNIEnv*`:** `JavaVM*` is process-wide (used to attach native threads); `JNIEnv*` is **strictly thread-local** and must never be cached across threads.
+- **Local reference limit:** ART caps JNI local references (~512–832 slots); loops creating Java/Kotlin objects in C++ must call `DeleteLocalRef` or `PushLocalFrame`/`PopLocalFrame`.
+- **JNI is not free:** Tiny frequent calls across JNI cost more than running pure Kotlin in ART AOT/JIT—cross the boundary once with a **direct `ByteBuffer`**.
+- **`.so` files are NOT a secret vault:** `strings`, Ghidra, and IDA Pro extract hardcoded API keys from C++ binaries in seconds.
+</Callout>
+
+## Why
+Senior Android engineers encounter NDK/JNI when maintaining video/audio pipelines (Oboe, FFmpeg), cross-platform C++ cores, ML inference engines, or debugging native `SIGSEGV` tombstones in Play Vitals. Knowing how JNI references leak or overflow ART tables, why C++ STL mismatches (`c++_static` vs `c++_shared`) corrupt heaps, and why Android 15+ demands 16 KB ELF page alignment prevents subtle crashes and multi-megabyte APK bloat.
+
+## How it works
+
+### 1. Native Development Kit (NDK) & C/C++ Integration (`CMakeLists.txt`)
+The NDK provides Clang/LLVM compilers, C/C++ standard libraries, and platform headers targeting specific Android API levels and CPU architectures.
+- **Gradle + CMake wiring:** Configure `externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }` in your module's `build.gradle.kts` and pin `ndkVersion` (use **NDK r28+** so shared libraries automatically compile with **16 KB ELF segment alignment** for Android 15+).
+- **C++ STL choice (`c++_shared` vs `c++_static`):** If your app ships **more than one `.so`** (for example, your own `libaudio.so` plus a third-party C++ SDK), link against `c++_shared` (`-DANDROID_STL=c++_shared`). Shipping two `.so` files each statically linked with `c++_static` duplicates STL globals and allocators, causing crashes when passing `std::string` or exceptions across library boundaries.
+
+### 2. Native Libraries (`.so` Packaging & ABI Targets)
+Compiled libraries sit inside `lib/<abi>/libname.so` inside the APK:
+- **Primary ABIs:** `arm64-v8a` (mandatory for all 64-bit Play Store devices), `armeabi-v7a` (legacy 32-bit ARM), and `x86_64` / `x86` (emulators/ChromeOS—filter out of release APKs or split via AAB).
+- **Direct APK mmap (`useLegacyPackaging = false`):** Modern AGP stores `.so` files **uncompressed and page-aligned** inside the APK (`android:extractNativeLibs="false"`), allowing Android's dynamic linker (`linker64`) to `mmap` executable pages straight from the APK without copying gigabytes of duplicate `.so` bytes to `/data/app/.../lib/`.
+
+### 3. JNI Fundamentals (`JavaVM*`, `JNIEnv*` & Method Registration)
+Every JNI call receives two foundational pointers:
+- **`JNIEnv*`:** The thread-local interface table providing functions like `NewStringUTF`, `GetByteArrayElements`, and `CallVoidMethod`. **Never store `JNIEnv*` in a global variable**—using a UI thread's `JNIEnv*` from a background C++ `std::thread` immediately crashes ART (`JNI DETECTED ERROR IN APPLICATION: thread using JNIEnv* from another thread`).
+- **`JavaVM*`:** Process-wide singleton pointer obtained in `JNI_OnLoad(JavaVM* vm, void*)`. Background C++ threads call `vm->AttachCurrentThread(&env, nullptr)` before touching Kotlin objects and `vm->DetachCurrentThread()` before exiting.
+- **Static vs Dynamic (`RegisterNatives`) binding:** Static lookup relies on mangled C symbols (`Java_com_example_AudioEngine_processFrame`), which break easily if you refactor Kotlin packages or forget R8 keep rules. `RegisterNatives` inside `JNI_OnLoad` maps Kotlin `external fun` signatures to C++ function pointers once at load time, speeding up first invocation and hiding internal C symbol names.
+
+### 4. Kotlin & Native Communication (`external fun` & Zero-Copy Buffers)
+In Kotlin, declare native entry points using `external fun` and load the shared object once in a companion `init` block:
+- **`System.loadLibrary("audio_engine")`:** Looks up `libaudio_engine.so` for the active device ABI (`dlopen` + runs `JNI_OnLoad`).
+- **R8 caveat:** R8 treats `external fun` methods referenced by JNI carefully, **only** if their names/classes aren't obfuscated away when `RegisterNatives` looks them up—add `-keepclasseswithmembernames,includedescriptorclasses class * { native <methods>; }` so R8 doesn't break native resolution.
+- **Zero-copy `ByteBuffer.allocateDirect()`:** Passing `ByteArray` across JNI may pin or copy memory on ART's moving garbage collector (`GetByteArrayElements`). Allocating a **direct `ByteBuffer`** exposes a contiguous off-heap native address (`GetDirectBufferAddress(buf)`), letting Kotlin and C++ share camera frames or PCM audio buffers with zero copies.
+
+### 5. Native Memory Management & Sanitizer Tools
+Unlike Kotlin objects managed by ART's tracing GC, C++ heap allocations (`malloc`/`new`) and JNI references require strict lifetime discipline:
+- **Local vs Global vs Weak Global JNI References:**
+  - **Local references** (`jstring`, `jobject` returned by JNI calls) live only for the duration of the native frame and sit in a fixed-size ART table (~512–832 slots). Creating local refs inside a `10,000`-iteration C++ loop without `env->DeleteLocalRef(obj)` or `PushLocalFrame(64)`/`PopLocalFrame(nullptr)` overflows the table and aborts the app.
+  - **Global references** (`env->NewGlobalRef(obj)`) pin a Kotlin object across JNI calls and threads until explicitly freed via `env->DeleteGlobalRef(obj)`—forgetting to release them leaks entire `Activity` or callback graphs permanently!
+- **Memory safety sanitizers:** Native buffer overflows, use-after-free bugs, and uninitialized reads crash silently or corrupt heap metadata (`SIGSEGV`/`SIGABRT`). Enable **HWASan** (Hardware-assisted AddressSanitizer on ARM64 Android 10+ devices with minimal overhead) or **ASan** in debug builds, and symbolicate native crash tombstones using **`ndk-stack -sym <unstripped_obj_dir>`** alongside Play Console native debug symbol uploads (`.sym.zip`).
+
+### 6. Native vs Kotlin Performance & The Security Myth
+- **When Kotlin beats C++:** ART's AOT + Baseline Profile JIT compiles tight Kotlin math, array loops, and inline classes into optimized ARM64 machine code. Calling a tiny C++ helper 60,000 times per second (e.g., `nativeAdd(a, b)`) is **slower** than pure Kotlin because every JNI call transitions ART thread state (`kRunnable` -> `kNative`), checks exceptions, and prevents JIT inlining.
+- **When NDK wins:** Coarse-grained calls operating on large native buffers (NEON SIMD pixel filters, audio DSP mixing, physics simulation, custom codecs) where milliseconds of uninterrupted C++ work easily amortize a microsecond JNI crossing.
+- **Debunking the "hide secrets in C++" myth:** Moving an API key, client secret, or XOR-decoded string into `native-lib.cpp` does **not** secure it. Any reverse engineer can run `strings libnative.so` or decompile the function in **Ghidra** / **IDA Pro** / **Frida** (`Interceptor.attach` hooking the return value) within minutes. Keep secrets off the device (`Q56`).
+
+## Code example
+```kotlin
+// Kotlin bridge loading native library & sharing zero-copy direct ByteBuffer
+class AudioDspBridge : AutoCloseable {
+
+    private var nativeHandle: Long = 0L
+
+    init {
+        nativeHandle = nativeCreate(sampleRate = 48_000)
+    }
+
+    fun processPcmFrame(directBuffer: ByteBuffer, sampleCount: Int): Int {
+        require(directBuffer.isDirect) { "Use ByteBuffer.allocateDirect() for zero-copy JNI" }
+        check(nativeHandle != 0L) { "AudioDspBridge already closed" }
+        return nativeProcess(nativeHandle, directBuffer, sampleCount)
+    }
+
+    override fun close() {
+        if (nativeHandle != 0L) {
+            nativeDestroy(nativeHandle)
+            nativeHandle = 0L
+        }
+    }
+
+    private external fun nativeCreate(sampleRate: Int): Long
+    private external fun nativeProcess(handle: Long, buffer: ByteBuffer, samples: Int): Int
+    private external fun nativeDestroy(handle: Long)
+
+    companion object {
+        init {
+            System.loadLibrary("audio_dsp")
+        }
+    }
+}
+```
+
+```cpp
+// src/main/cpp/audio_dsp.cpp (RAII + Direct ByteBuffer + RegisterNatives)
+#include <jni.h>
+#include <cstdint>
+#include <memory>
+
+struct DspEngine {
+    int sampleRate;
+    explicit DspEngine(int rate) : sampleRate(rate) {}
+};
+
+static jlong nativeCreate(JNIEnv* /*env*/, jobject /*thiz*/, jint sampleRate) {
+    auto* engine = new DspEngine(sampleRate);
+    return reinterpret_cast<jlong>(engine);
+}
+
+static jint nativeProcess(JNIEnv* env, jobject /*thiz*/, jlong handle, jobject byteBuf, jint samples) {
+    auto* engine = reinterpret_cast<DspEngine*>(handle);
+    auto* pcm = static_cast<int16_t*>(env->GetDirectBufferAddress(byteBuf));
+    if (!engine || !pcm) return -1;
+
+    for (int i = 0; i < samples; ++i) {
+        pcm[i] = static_cast<int16_t>(pcm[i] / 2); // Example in-place DSP gain attenuation
+    }
+    return samples;
+}
+
+static void nativeDestroy(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
+    delete reinterpret_cast<DspEngine*>(handle);
+}
+
+JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
+
+    jclass cls = env->FindClass("com/example/audio/AudioDspBridge");
+    if (!cls) return JNI_ERR;
+
+    static const JNINativeMethod methods[] = {
+        {"nativeCreate", "(I)J", reinterpret_cast<void*>(nativeCreate)},
+        {"nativeProcess", "(JLjava/nio/ByteBuffer;I)I", reinterpret_cast<void*>(nativeProcess)},
+        {"nativeDestroy", "(J)V", reinterpret_cast<void*>(nativeDestroy)},
+    };
+    if (env->RegisterNatives(cls, methods, 3) < 0) return JNI_ERR;
+    env->DeleteLocalRef(cls);
+    return JNI_VERSION_1_6;
+}
+```
+
+```cmake
+# src/main/cpp/CMakeLists.txt
+cmake_minimum_required(VERSION 3.22.1)
+project("audio_dsp")
+
+add_library(audio_dsp SHARED audio_dsp.cpp)
+find_library(log-lib log)
+target_link_libraries(audio_dsp ${log-lib})
+```
+
+## Common mistakes & Best practices
+- **Caching `JNIEnv*` across threads:** Always cache `JavaVM*` instead and attach/detach native threads cleanly (`AttachCurrentThread` / `DetachCurrentThread`), or use RAII thread-attachment guards.
+- **Leaking local or global JNI references:** Call `DeleteLocalRef` inside loops creating temporary `jstring`/`jobject` handles, and pair `NewGlobalRef` with `DeleteGlobalRef` on teardown.
+- **Uploading stripped `.so` binaries without native debug symbols:** Play Console shows unreadable raw hex offsets on native crashes unless you upload unstripped `.dbg` symbol bundles (`android.buildTypes.release.ndk.debugSymbolLevel = "FULL"`).
+- **Hiding secrets inside C++ `std::string`:** Treat native libraries as readable client code; enforce authentication and secrets server-side.
+
+## Internals & performance
+- **Why JNI boundary transitions cost nanoseconds-to-microseconds:** ART executes Kotlin inside managed frames tracked by GC safepoints. Entering JNI requires toggling the thread state flag so ART's concurrent compacting GC (`CMC` / `CC`) knows it must not move pinned object references while native code inspects raw pointers (`GetByteArrayElements` may copy entire arrays under moving GC!). Direct `ByteBuffer` avoids both GC pinning and buffer copies.
+- **Why `extractNativeLibs="false"` + 16 KB alignment matters:** Uncompressed, page-aligned `.so` segments map straight from the APK file descriptor via `mmap`, reducing install disk footprint, speeding up cold library loading, and satisfying Android 15+ 16 KB page kernels (`Q55`).
+
+## Quick revision
+- **NDK/CMake:** Wire `CMakeLists.txt` via `externalNativeBuild`, prefer `NDK r28+` for automatic 16 KB alignment, and use `c++_shared` across multi-`.so` builds.
+- **JNI Rules:** `JavaVM*` is global; `JNIEnv*` is thread-local. Prefer `RegisterNatives` in `JNI_OnLoad` and zero-copy `ByteBuffer.allocateDirect()`.
+- **Memory & Safety:** Free local refs in loops (`DeleteLocalRef`), pair `NewGlobalRef`/`DeleteGlobalRef`, and debug native bugs with **HWASan/ASan** and `ndk-stack`.
+- **Performance & Security:** Batch work to amortize JNI transitions, and never store API secrets in C++ `.so` binaries.
+
+<QuickCheck
+  question={'Why does a C++ loop allocating 2,000 temporary jstring objects via env->NewStringUTF(...) without freeing them crash on Android?'}
+  options={[
+    "JNI cannot encode UTF-8 strings longer than 16 bytes",
+    "ART maintains a bounded Local Reference Table (~512–832 slots); failing to call DeleteLocalRef or PushLocalFrame/PopLocalFrame overflows the table and aborts the process",
+    "C++ std::string cannot exist alongside Kotlin",
+    "JavaVM automatically garbage collects JNIEnv every 100 iterations"
+  ]}
+  correctIndex={1}
+  explanation={'ART stores JNI local references in a fixed-capacity per-frame table until the native method returns. Tight loops allocating Java/Kotlin objects must explicitly call env->DeleteLocalRef() or wrap batches in PushLocalFrame/PopLocalFrame.'}
+/>
+
+## References
+- [Android NDK Getting Started & CMake Guide](https://developer.android.com/ndk/guides)
+- [JNI Tips (Performance, References, Threads)](https://developer.android.com/training/articles/perf-jni)
+- [Hardware-assisted AddressSanitizer (HWASan)](https://developer.android.com/ndk/guides/hwasan)
+- [Support 16 KB Page Sizes in NDK](https://developer.android.com/guide/practices/page-sizes)

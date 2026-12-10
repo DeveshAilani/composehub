@@ -1,0 +1,235 @@
+export const meta = {
+  slug: 'clean-architecture-layers-usecases',
+  title: 'Clean Architecture: Layers, Use Cases, Dependency Rule & Result Wrappers',
+  module: '5-5-clean-architecture',
+  difficulty: 'intermediate',
+  estimatedMinutes: 15,
+  tags: ['clean-architecture', 'dependency-rule', 'use-cases', 'domain-layer', 'dto', 'result-wrapper', 'Q32'],
+  prerequisites: ['arch-solid-design-principles', 'mvvm-viewmodel'],
+  related: ['multi-module-architecture', 'repository-di', 'error-handling', 'architecture-practical-blueprints'],
+  isImportant: true,
+  interviewQuestions: ['Q32'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 05',
+  guideTopic: '5.5',
+  order: 1,
+}
+
+# Clean Architecture: Layers, Use Cases, Dependency Rule & Result Wrappers
+
+## Concept
+**Clean Architecture** structures an Android app into concentric layers—**Presentation**, **Domain**, and **Data**—governed by one non-negotiable rule: **source code dependencies must always point inward** toward stable business policies. Your **Domain layer** owns pure Kotlin models, Use Cases, and repository interfaces without importing Retrofit, Room, or Android `Context`, while the **Data layer** implements those interfaces and maps external schemas across the boundary.
+
+<Callout type="memory" title="Memory Hook: Domain Knows Nothing About Retrofit or Room">
+Think of Domain as a **Kotlin-only island**. Presentation calls into Domain, and Data implements Domain's interfaces (via **Dependency Inversion**)—so swapping a network library or local DB never breaks business rules.
+</Callout>
+
+## Why
+Without clear layer boundaries, Retrofit `@SerializedName` models and Room `@Entity` tables leak straight into Compose screens. Changing one backend JSON key or database migration triggers compile errors across 20 UI files, and testing checkout logic requires mocking Android framework classes or database cursors. Clean Architecture isolates volatile infrastructure behind domain contracts.
+
+## How it works
+
+### 1. The Three Layers & Their Responsibilities
+- **Presentation Layer (`:feature:*`)**: Composables, Activities/Fragments, `ViewModel`s, and immutable UI state models. Converts Domain outcomes into display-friendly UI states.
+- **Domain Layer (`:core:domain` or feature domain — optional for trivial CRUD)**: Pure Kotlin business models, **Repository interfaces**, and **Use Cases** (`operator fun invoke(...)`) that encapsulate reusable or multi-step business logic (e.g., `PlaceOrderUseCase`, `CalculateCartDiscountUseCase`).
+- **Data Layer (`:core:data`)**: `RepositoryImpl` classes, **Remote Data Sources** (Retrofit/Ktor), **Local Data Sources** (Room/DataStore), and **Mappers** translating between DTOs, DB Entities, and Domain models.
+
+<AndroidGuideDiagram
+  type="clean-arch-dependency-rule"
+  caption="Click each layer to inspect Clean Architecture's inward Dependency Rule."
+/>
+
+### 2. DTO vs Entity vs Domain Model
+
+| Model Type | Lives In | Annotations / Framework Imports | Why Keep Separate? |
+| --- | --- | --- | --- |
+| **DTO** (`ProductDto`) | Data (Remote) | `@Serializable` / `@SerializedName` | Matches backend JSON (`snake_case`, nullable wire fields) |
+| **Entity** (`ProductEntity`) | Data (Local) | Room `@Entity`, `@PrimaryKey`, SQL column types | Matches SQLite schema, indices, foreign keys |
+| **Domain Model** (`Product`) | Domain | Zero framework annotations (pure Kotlin) | Stable business invariants (`Money`, non-null IDs, clean types) |
+
+### 3. Dependency Inversion & Result Wrappers / Error Handling
+- **Dependency Rule in practice**: `PlaceOrderUseCase` (Domain) depends on `OrderRepository` (interface in Domain). `OrderRepositoryImpl` (Data) depends on Domain and implements `OrderRepository`, wired at runtime by Hilt `@Binds`.
+- **Typed Error Handling & Result Wrappers**: Prefer a sealed `AppResult<out T, out E>` or domain error sealed hierarchy over raw unchecked exceptions or swallowing `CancellationException`.
+
+### 4. Pragmatic Architecture Trade-Offs (Senior Lens)
+Official Google architecture guidance emphasizes that the **Domain layer is optional**. Never create empty pass-through UseCases (`GetUserUseCase` doing nothing except `return repo.getUser()`) or triple-map identical models across simple CRUD screens. Add UseCases and extra model separation where you genuinely get **shared multi-screen logic, complex invariants, independent unit testing, or vendor isolation**.
+
+## Code example
+```kotlin
+// 1. DOMAIN LAYER (pure Kotlin — zero Retrofit/Room/Android imports)
+@JvmInline
+value class Paise(val amount: Long)
+
+data class CartItem(val sku: String, val quantity: Int, val unitPrice: Paise)
+
+sealed interface CheckoutError {
+    data object EmptyCart : CheckoutError
+    data object OutOfStock : CheckoutError
+    data class NetworkUnavailable(val retryable: Boolean) : CheckoutError
+}
+
+sealed interface AppResult<out T, out E> {
+    data class Ok<T>(val value: T) : AppResult<T, Nothing>
+    data class Err<E>(val error: E) : AppResult<Nothing, E>
+}
+
+interface CheckoutRepository {
+    suspend fun submitOrder(items: List<CartItem>, idempotencyKey: String): AppResult<String, CheckoutError>
+}
+
+class PlaceOrderUseCase(
+    private val repository: CheckoutRepository
+) {
+    suspend operator fun invoke(
+        items: List<CartItem>,
+        idempotencyKey: String
+    ): AppResult<String, CheckoutError> {
+        if (items.isEmpty()) return AppResult.Err(CheckoutError.EmptyCart)
+        val normalized = items.filter { it.quantity > 0 }
+        if (normalized.isEmpty()) return AppResult.Err(CheckoutError.EmptyCart)
+        return repository.submitOrder(normalized, idempotencyKey)
+    }
+}
+
+// 2. DATA LAYER (implements Domain interface & maps DTOs safely)
+data class OrderItemDto(val sku: String, val qty: Int, val price_paise: Long)
+
+fun CartItem.toDto(): OrderItemDto = OrderItemDto(
+    sku = sku,
+    qty = quantity,
+    price_paise = unitPrice.amount
+)
+
+class CheckoutRepositoryImpl(
+    private val remoteSource: OrderRemoteDataSource
+) : CheckoutRepository {
+    override suspend fun submitOrder(
+        items: List<CartItem>,
+        idempotencyKey: String
+    ): AppResult<String, CheckoutError> = try {
+        val orderId = remoteSource.postOrder(items.map { it.toDto() }, idempotencyKey)
+        AppResult.Ok(orderId)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e // Never catch CancellationException!
+    } catch (e: java.io.IOException) {
+        AppResult.Err(CheckoutError.NetworkUnavailable(retryable = true))
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Swallowing `CancellationException` inside `runCatching` or `catch (e: Exception)`**: Cancels coroutine navigation exit silently and treats cancellation as a network failure. Always rethrow `CancellationException`.
+- **Pass-through UseCase bloat**: A UseCase with a single 1-line `repo.getProfile()` delegation adds boilerplate without value—let `ViewModel` call `ProfileRepository` directly until real orchestration or shared domain rules emerge.
+- **Letting Domain import `android.*` or `androidx.*`**: Even `android.util.Log` or `@Parcelize` breaks pure JVM tests and multiplatform readiness. Keep Domain strictly pure Kotlin.
+
+## Internals & performance
+- **Allocation cost of triple mapping**: Converting `DTO -> Entity -> Domain -> UiModel` allocates intermediate objects. For typical lists (10–200 items), ART's bump-pointer TLAB allocation handles this effortlessly; for massive datasets (10k+ items in local search/paging), map lazily inside `PagingSource` or `Flow.map` on `Dispatchers.Default` and avoid allocating new mappers per row.
+- **Build speed win**: Keeping `:domain` as a pure `kotlin("jvm")` Gradle module avoids Android resource processing and AGP overhead—domain unit tests run in milliseconds!
+
+## Interview Q&A
+
+### Q32. Explain Clean Architecture and its dependency rule.
+**Clean Architecture** organizes code into concentric layers—typically **Presentation** (UI, ViewModels, UI state), **Domain** (business policies, UseCases, repository interfaces), and **Data** (Repository implementations, Room/Retrofit data sources, DTO/Entity mappers).
+
+Its core **Dependency Rule** states that **dependencies point strictly inward**: outer frameworks and infrastructure depend on inner business abstractions, never the reverse. Using **Dependency Inversion**, the Domain layer defines a `PaymentRepository` interface, while the Data layer provides `PaymentRepositoryImpl` backed by Retrofit, Room, or a payment SDK. Neither Domain nor Presentation breaks if you swap network clients or database engines.
+
+**Trade-off:** I avoid mechanically adding UseCases and three separate model mappings for every trivial CRUD screen. I introduce explicit Domain UseCases and boundary mappers where they isolate non-trivial business rules, enable shared reuse across ViewModels, or simplify JVM unit testing.
+
+#### Simple Example
+```kotlin
+// Dependency Rule in 10 lines: Domain owns the interface; Data implements it
+interface GreetingRepository { fun fetchGreeting(): String } // Domain
+
+class GetUpperGreetingUseCase(private val repo: GreetingRepository) { // Domain
+    operator fun invoke(): String = repo.fetchGreeting().uppercase()
+}
+
+class LocalGreetingRepository : GreetingRepository { // Data depends inward on Domain
+    override fun fetchGreeting() = "hello clean arch"
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Clean separation across Data (DTO + DataSource + RepoImpl) and Domain (Model + Interface + UseCase)
+data class FrameDto(val id: String, val price_cents: Long, val title: String?)
+data class EyeglassFrame(val id: String, val title: String, val pricePaise: Long) // Domain Model
+
+interface FrameRepository {
+    suspend fun getInStockFrames(): List<EyeglassFrame>
+}
+
+class GetDiscountedFramesUseCase(private val repo: FrameRepository) {
+    suspend operator fun invoke(minPricePaise: Long): List<EyeglassFrame> =
+        repo.getInStockFrames().filter { it.pricePaise >= minPricePaise }
+}
+
+class FrameRepositoryImpl(private val api: FrameApi) : FrameRepository {
+    override suspend fun getInStockFrames(): List<EyeglassFrame> =
+        api.fetchFrames().mapNotNull { dto ->
+            val safeTitle = dto.title?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            EyeglassFrame(dto.id, safeTitle, dto.price_cents)
+        }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Multi-source UseCase combining CartRepository + CouponPolicy + PaymentRepository with typed errors
+sealed interface CheckoutFailure {
+    data object EmptyCart : CheckoutFailure
+    data class InvalidCoupon(val code: String) : CheckoutFailure
+    data class GatewayDeclined(val reason: String) : CheckoutFailure
+}
+
+sealed interface DomainOutcome<out T> {
+    data class Success<T>(val data: T) : DomainOutcome<T>
+    data class Failure(val error: CheckoutFailure) : DomainOutcome<Nothing>
+}
+
+class ExecuteCheckoutUseCase(
+    private val cartRepo: CartRepository,
+    private val couponRepo: CouponRepository,
+    private val paymentRepo: PaymentRepository
+) {
+    suspend operator fun invoke(couponCode: String?, idempotencyKey: String): DomainOutcome<String> {
+        val cart = cartRepo.currentSnapshot()
+        if (cart.items.isEmpty()) return DomainOutcome.Failure(CheckoutFailure.EmptyCart)
+
+        val discountPaise = if (couponCode.isNullOrBlank()) 0L else {
+            val discount = couponRepo.validateAndCompute(couponCode, cart.subtotalPaise)
+                ?: return DomainOutcome.Failure(CheckoutFailure.InvalidCoupon(couponCode))
+            discount
+        }
+
+        val finalAmount = (cart.subtotalPaise - discountPaise).coerceAtLeast(0L)
+        return paymentRepo.charge(cart.orderId, finalAmount, idempotencyKey)
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Q32">
+"Clean Architecture separates code into Presentation, Domain, and Data layers around one rule: dependencies always point inward toward stable business rules. The Domain layer is pure Kotlin—containing models, UseCases, and repository interfaces—while the Data layer implements those interfaces via Dependency Inversion and maps DTOs and Room entities at the boundary. Pragmatically, the Domain layer is optional for trivial screens; I add UseCases and strict boundaries wherever business rules, shared reuse, or SDK isolation justify them."
+</Callout>
+
+## Quick revision
+- **Layers**: Presentation (UI + ViewModel) -> Domain (UseCases + Repo interfaces) &lt;- Data (RepoImpl + DataSources + Mappers).
+- **Dependency Rule**: Outer layers depend inward; Domain never imports Android/Room/Retrofit.
+- **Models**: Separate DTO (wire), Entity (SQLite), and Domain Model (pure invariants) when schemas evolve independently.
+- **Error Handling**: Rethrow `CancellationException` and return sealed `AppResult` / `DomainOutcome` types
+
+<QuickCheck
+  question={'Under Clean Architecture Dependency Rule, which dependency direction is valid?'}
+  options={[
+    "Domain UseCase imports Retrofit Response<ProductDto> directly",
+    "Domain defines a ProductRepository interface, and Data layer implements it while mapping ProductDto to Product",
+    "Room @Entity class imports Jetpack Compose @Immutable",
+    "Presentation ViewModel queries SQLite Cursor directly to skip Domain"
+  ]}
+  correctIndex={1}
+  explanation="The Dependency Rule requires outer Data/Presentation layers to depend inward on Domain abstractions, using Dependency Inversion so Domain stays pure Kotlin."
+/>
+
+## References
+- [Guide to app architecture — Domain layer](https://developer.android.com/topic/architecture/domain-layer)
+- [Recommendations for Android architecture](https://developer.android.com/topic/architecture/recommendations)

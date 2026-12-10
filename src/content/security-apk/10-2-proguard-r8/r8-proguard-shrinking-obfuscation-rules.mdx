@@ -1,0 +1,194 @@
+export const meta = {
+  slug: 'r8-proguard-shrinking-obfuscation-rules',
+  title: 'ProGuard & R8: Shrinking, Obfuscation, Full Mode & Keep Rules',
+  module: '10-2-proguard-r8',
+  difficulty: 'intermediate',
+  estimatedMinutes: 15,
+  tags: [
+    'r8',
+    'proguard',
+    'shrinking',
+    'obfuscation',
+    'full-mode',
+    'keep-rules',
+    'mapping',
+    'retrace',
+    'consumer-rules',
+  ],
+  prerequisites: ['android-os-art-zygote'],
+  related: [
+    'security-keystore-tink-ssl-owasp',
+    'apk-aab-optimization-size-reduction',
+    'security-apk-interview-prep',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 10',
+  guideTopic: '10.2',
+  order: 1,
+}
+
+# ProGuard & R8: Shrinking, Obfuscation, Full Mode & Keep Rules
+
+## Concept
+**R8** is Android's unified build-time shrinker, optimizer, obfuscator, and DEX compiler that replaced the older two-step ProGuard + DX toolchain. Starting from known entry points (like `Activity` declarations in `AndroidManifest.xml`), R8 builds a whole-program reachability graph, deletes dead classes and resources, inlines and merges survivors under **R8 Full Mode**, renames symbols into short identifiers, and outputs a `mapping.txt` translation key for release crash debugging.
+
+<Callout type="memory" title="R8 & ProGuard Mental Anchors">
+- **Four R8 stages in one pass:** Shrink (tree-shake unreachable code) -> Optimize (inline, fold branches, merge classes) -> Obfuscate (rename to `a.b.c`) -> Compile straight to `.dex`.
+- **AGP 8+ runs Full Mode by default:** Unused constructors, class signatures, and reflection-accessed members are stripped aggressively unless explicitly preserved.
+- **`-keep` vs `-keepclassmembers`:** `-keep` forces retention even if unused; `-keepclassmembers` only retains members *if* the owning class is actually reachable.
+- **Mapping files are build-specific:** Every release build overwrites `mapping.txt`; archive or auto-upload it for every `versionCode` so `retrace` can decode crashes.
+</Callout>
+
+## Why
+Without R8 shrinking, even a simple app ships millions of unused transitive library methods (Play Services, Guava, Apache/AndroidX internals), inflating DEX counts, hurting cold-start page faults, and exposing plaintext class/method names to anyone running `jadx` on your APK. Conversely, overly broad `-keep class com.company.** { *; }` rules disable optimization entirely, while missing consumer rules cause silent `NullPointerException`s or `NoSuchMethodException`s only in release builds.
+
+## How it works
+
+### 1. Code Shrinking (Reachability Graph & Tree Shaking)
+R8 starts from a set of **root entry points** generated automatically by AAPT2 and Android Gradle Plugin (AGP):
+- Components declared in `AndroidManifest.xml` (`Activity`, `Service`, `BroadcastReceiver`, `ContentProvider`, `Application`).
+- Custom `View` classes and `onClick` handlers referenced inside XML layouts.
+- Explicit `-keep` rules from your app (`proguard-rules.pro`) and dependencies (`consumer-rules.pro`).
+
+R8 traces every static call, field access, and type reference from those roots. Any class, method, or field not reachable from a root is pruned before generating `.dex` bytecode.
+
+### 2. Resource Shrinking (`isShrinkResources` & Safe vs Strict Mode)
+Code shrinking enables **resource shrinking** (`isShrinkResources = true`). Once R8 deletes dead code paths, Android drops drawables, layouts, and strings that no surviving code or XML references:
+- **Safe mode (`tools:shrinkMode="safe"`, default):** If code calls `resources.getIdentifier(name, "drawable", packageName)`, the shrinker conservatively retains resources matching dynamic string patterns.
+- **Strict mode (`tools:shrinkMode="strict"`):** Strips every resource lacking a direct static `R.*` or XML reference. You must explicitly whitelist dynamic IDs inside `res/raw/keep.xml` via `tools:keep`, or remove unwanted library assets via `tools:discard`.
+- **AGP 8.12+ Optimized Resource Shrinking:** Historically, AAPT2 emitted keep rules for code referenced by resources before R8 ran, locking dead code and dead resources together. Enabling `android.r8.optimizedResourceShrinking=true` in `gradle.properties` (default in AGP 9.0+) runs code and resource reachability in a **unified R8 graph**, removing both together.
+
+### 3. Obfuscation (`-repackageclasses` & String/Symbol Shrinkage)
+R8 renames surviving packages, classes, methods, and fields to minimal names (`a.a`, `b.a`), optionally flattening packages into a single package via `-repackageclasses 'o'`.
+- **Dual payoff:** Shorter class/method descriptors directly shrink `.dex` string tables, while stripping original names makes static analysis with `jadx` slower for attackers.
+- **Hard security limit:** Obfuscation does **not** encrypt constant string literals (like API URLs or keys) unless commercial string encryption is used—never rely on R8 to hide secrets (`Q56`).
+
+### 4. Optimization & R8 Full Mode (AGP 8+ Default)
+Use `getDefaultProguardFile("proguard-android-optimize.txt")` (the non-optimize variant disables optimizations). Starting in **AGP 8.0**, **R8 Full Mode** is enabled by default and goes far beyond legacy ProGuard compatibility mode:
+- **Method inlining & dead-branch elimination:** Calls where `BuildConfig.DEBUG` is `false` are removed completely (`if (BuildConfig.DEBUG) log(...)` vanishes along with its string arguments).
+- **Horizontal & vertical class merging:** Interfaces with a single implementation and stateless helper classes collapse together, cutting class-loading overhead during cold start.
+- **Full Mode strictness pitfalls:** Unlike compatibility mode, Full Mode drops **unused default constructors**, strips `Signature` / `InnerClasses` / `RuntimeVisibleAnnotations` attributes unless kept, and assumes reflection targets don't exist unless declared by rules.
+
+### 5. Keep Rules (`-keep`, `-keepclassmembers`, `@Keep`, `-assumenosideeffects`)
+Choose the narrowest rule that solves the reflection contract:
+
+| Rule / Annotation | What It Keeps | Typical Use Case |
+| :--- | :--- | :--- |
+| **`-keep class Foo { *; }`** | Keeps `Foo` and all members even if never instantiated | Entry points accessed only via `Class.forName(...)` |
+| **`-keepclassmembers class Foo { ... }`** | Keeps matching members **only if** `Foo` survives tree shaking | Serialized fields or methods called via JNI/reflection on used types |
+| **`-keepnames class Foo`** | Allows removal if unused; forbids renaming if kept | Stack-trace readability or JSON class-name checks |
+| **`-keepclassmembers,allowobfuscation`** | Allows renaming while blocking dead-code removal | Types with annotated fields kept without pinning names |
+| **`@Keep` (`androidx.annotation.Keep`)** | Marks a specific class, constructor, or method as kept | Small targeted exceptions without editing `.pro` files |
+| **`-assumenosideeffects`** | Instructs R8 a method call has no side effects and can vanish | Stripping `android.util.Log.v/d/i` calls in release builds |
+
+### 6. Mapping Files & Release Crash Debugging
+When R8 obfuscates a build, it writes diagnostic files to `app/build/outputs/mapping/<variant>/`:
+- **`mapping.txt`:** Exact translation table from obfuscated names and line numbers back to original Kotlin/Java files, including inlined call frames.
+- **`configuration.txt`:** The **final merged ProGuard rules** from your app plus every dependency—essential for finding which library injected an accidental `-dontobfuscate` or global `-keep`.
+- **`seeds.txt` & `usage.txt`:** Lists kept entry roots (`seeds.txt`) and everything deleted (`usage.txt`).
+
+**Debugging release crashes:**
+1. Every release build overwrites `mapping.txt`. Archive it in CI per `versionCode`, and let **App Bundle (`.aab`)** uploads include it automatically for Google Play Console plus Firebase Crashlytics / Sentry plugins.
+2. Decode local obfuscated traces via the Android SDK `retrace` tool:
+   `retrace app/build/outputs/mapping/release/mapping.txt crash_trace.txt`
+3. When release-only crashes happen (`NoSuchMethodException`, Gson deserializing fields as `null`, Retrofit failing to read `Call<User>` generic type arguments), inspect `configuration.txt` and test with `minifyRelease` before shipping.
+
+### 7. Consumer ProGuard Rules (`consumer-rules.pro`)
+Android library modules (`com.android.library`) must **not** enable `isMinifyEnabled = true` directly; shrinking runs once globally on the final `:app` graph. Instead, libraries ship `consumerProguardFiles("consumer-rules.pro")`:
+- **Good consumer rules:** Keep only the library's own reflection entry points, JNI signatures, or generic attributes (`-keepattributes Signature`) scoped strictly to your library package.
+- **Bad consumer rules:** Never ship `-dontobfuscate`, `-dontoptimize`, or wildcard `-keep class * { *; }` in a library AAR—that breaks shrinking and obfuscation for every downstream app!
+- **Common library caveats:** **Kotlinx Serialization** and **Moshi codegen** generate compile-time adapters (far cleaner under R8 Full Mode than reflection Gson); **Retrofit** still requires `-keepattributes Signature, InnerClasses, EnclosingMethod` and rules preserving interface methods; **Protobuf / Tink** need descriptor/generated-message consumer rules already bundled by recent versions.
+
+## Code example
+```kotlin
+// app/build.gradle.kts
+android {
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
+    }
+}
+
+// library-module/build.gradle.kts
+android {
+    defaultConfig {
+        consumerProguardFiles("consumer-rules.pro")
+    }
+}
+```
+
+```proguard
+# app/proguard-rules.pro
+
+# 1. Strip debug/verbose Log calls completely in release (including string concat args)
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
+
+# 2. Keep Retrofit generic signatures & service interfaces (needed in R8 Full Mode)
+-keepattributes Signature, InnerClasses, EnclosingMethod
+-keepclassmembers,allowshrinking,allowobfuscation interface * {
+    @retrofit2.http.* <methods>;
+}
+
+# 3. Prefer targeted classmembers keep for legacy reflective DTOs
+# (Better long-term fix: migrate from Gson reflection to Kotlinx Serialization or Moshi KSP)
+-keepclassmembers,allowobfuscation class com.shop.network.dto.** {
+    <init>(...);
+    <fields>;
+}
+```
+
+```xml
+<!-- res/raw/keep.xml -->
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:shrinkMode="strict"
+    tools:keep="@drawable/ic_dynamic_badge_*,@raw/onboarding_config"
+    tools:discard="@layout/unused_legacy_sdk_banner" />
+```
+
+## Common mistakes & Best practices
+- **Using `proguard-android.txt` instead of `proguard-android-optimize.txt`:** The non-optimize file disables R8 code optimizations, forfeiting dead-branch removal and class merging.
+- **Using blanket `-keep class com.myapp.** { *; }`:** Disables tree shaking and obfuscation for your entire codebase; target specific classes with `-keepclassmembers` or `@Keep`, or switch to compile-time codegen (KSP Moshi / Kotlinx Serialization) to eliminate reflection rules altogether.
+- **Using Gson reflection under R8 Full Mode without field/constructor rules:** Gson falls back to `sun.misc.Unsafe` when constructors are stripped, skipping Kotlin default property values (`val tags: List<String> = emptyList()` becomes `null` at runtime and throws a Kotlin NPE!).
+- **Shipping `consumer-rules.pro` with `-dontwarn` or broad `-keep`:** Broad rules silently bloat every app consuming your SDK.
+
+## Internals & performance
+- **Why R8 beats legacy ProGuard + DX:** Legacy builds ran `javac`/`kotlinc` -> ProGuard `.jar` -> DX `.dex`. R8 reads `.class` bytecode directly and emits `.dex` in one pipeline, using SSA (Static Single Assignment) intermediate representation to fold `if (false)` branches, unbox trivial wrappers, devirtualize interface calls when only one implementation exists, and combine with **Startup Profiles** to cluster startup classes sequentially in `classes.dex`.
+- **Why `retrace` recovers inlined frames:** Modern R8 writes `# {"id":"com.android.tools.r8.synthesized"}` and inline-frame metadata lines inside `mapping.txt`, allowing `retrace` to reconstruct the full logical call stack even when three helper functions were inlined into a single caller method.
+
+## Quick revision
+- **R8 Full Mode (AGP 8+):** Aggressively shrinks, inlines, merges classes, and strips uncalled constructors/signatures unless preserved by rules.
+- **Resource Shrinking:** `isShrinkResources = true` + `tools:shrinkMode="strict"` + `tools:keep`/`discard`; AGP 8.12+ merges code and resource graphs (`optimizedResourceShrinking`).
+- **Keep Rule Precision:** Prefer `@Keep` or `-keepclassmembers` over blanket `-keep`, and prefer KSP/compile-time serialization over reflection.
+- **Mapping & Consumer Rules:** Archive `mapping.txt` per release for `retrace`/Crashlytics; inspect `configuration.txt` for bad library rules shipped in `consumer-rules.pro`.
+
+<QuickCheck
+  question={'After upgrading to AGP 8+ (R8 Full Mode), a Gson-deserialized Kotlin data class starts throwing NullPointerException on a non-null property that had a default value in release builds only. What caused this?'}
+  options={[
+    "R8 encrypted all Kotlin strings inside resources.arsc",
+    "R8 Full Mode stripped the unused constructor and obfuscated/renamed field names without reflection rules, so Gson bypassed the constructor via Unsafe and left fields null or unmapped",
+    "isShrinkResources deleted the Retrofit interface",
+    "Play App Signing stripped the v2 signing block"
+  ]}
+  correctIndex={1}
+  explanation={'Under R8 Full Mode, constructors and generic type metadata not statically invoked are optimized away and field names are obfuscated. Without @SerializedName + keep rules (or migrating to Kotlinx Serialization / Moshi codegen), Gson uses Unsafe allocation and fails to populate Kotlin non-null fields.'}
+/>
+
+## References
+- [Shrink, obfuscate, and optimize your app (R8)](https://developer.android.com/build/shrink-code)
+- [R8 Full Mode migration & troubleshooting](https://developer.android.com/build/shrink-code#full-mode)
+- [Shrink your resources (safe vs strict mode)](https://developer.android.com/build/shrink-code#shrink-resources)
+- [Retrace obfuscated stack traces](https://developer.android.com/build/shrink-code#retrace)

@@ -1,0 +1,165 @@
+export const meta = {
+  slug: 'animatable',
+  title: 'Animatable & Custom Animations: Imperative Gesture Handoff',
+  module: '9-6-compose-animations',
+  difficulty: 'advanced',
+  estimatedMinutes: 9,
+  tags: ['animatable', 'custom-animations', 'twowayconverter', 'gestures', 'velocity', 'snapto', 'animateto'],
+  prerequisites: ['animations-gestures'],
+  related: ['modifier-internals', 'performance-optimization'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.6',
+  order: 2,
+}
+
+# `Animatable` & Custom Animations: Low-Level Gesture Control
+
+## Concept
+`Animatable` is Compose's **lowest-level coroutine animation API**—powering `animate*AsState` and `Transition` under the hood. It exposes imperative `suspend` control (`animateTo`, `animateDecay`, `snapTo`, `stop`, `updateBounds`) and supports **custom types** via `TwoWayConverter`, making it ideal for drag-to-dismiss cards, custom physics flings, and multi-stage choreographed sequences.
+
+## Why
+Declarative `animate*AsState` works only inside composition and offers no direct way to snap 1:1 with a user's finger during a drag or pass gesture release velocity (`VelocityTracker`) seamlessly into a spring animation. `Animatable` bridges gesture tracking and smooth physics animations.
+
+## How it works
+- **`Animatable(initialValue, typeConverter)`:** Stores value + `AnimationVector` (`1D`, `2D`, `3D`, `4D`) plus live `velocity`.
+- **`snapTo(targetValue)`:** Cancels any running animation immediately and sets `.value` on the current frame—used on every drag move event.
+- **`animateTo(targetValue, animationSpec, initialVelocity)`:** Suspends until the animation reaches `targetValue` or is cancelled, returning an `AnimationResult` (`Finished` vs `BoundReached`).
+- **`animateDecay(initialVelocity, animationSpec)`:** Coasting fling animation driven by friction (`exponentialDecay()` or `rememberSplineBasedDecay()`).
+- **`updateBounds(lowerBound, upperBound)`:** Clamps animation values automatically without manual `coerceIn` checks on every step.
+- **Custom Animations (`TwoWayConverter<T, V>`):** Converts any domain or custom layout value (e.g., `IntSize`, `Dp`, or custom `GaugeAngle`) into an `AnimationVector` (`AnimationVector1D..4D`) so Compose can interpolate it cleanly.
+
+<ComposeDiagram
+  type="animation-curves"
+  caption="Preview spring vs tween curves—Animatable supports any AnimationSpec plus initialVelocity handoff."
+/>
+
+## Code example
+```kotlin
+// 1. Gesture-driven swipe-to-dismiss with VelocityTracker + Animatable
+@Composable
+fun SwipeableCartRow(
+    itemId: Long,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val offsetX = remember(itemId) { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val velocityTracker = remember { VelocityTracker() }
+    val dismissThresholdPx = with(LocalDensity.current) { 140.dp.toPx() }
+
+    // Clamp swipe bounds cleanly without escaping left/right
+    LaunchedEffect(dismissThresholdPx) {
+        offsetX.updateBounds(lowerBound = -dismissThresholdPx * 1.5f, upperBound = 0f)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+            .pointerInput(itemId) {
+                detectHorizontalDragGestures(
+                    onDragStart = { velocityTracker.resetTracking() },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        scope.launch {
+                            offsetX.snapTo(offsetX.value + dragAmount)
+                        }
+                    },
+                    onDragEnd = {
+                        val vx = velocityTracker.calculateVelocity().x
+                        scope.launch {
+                            if (offsetX.value < -dismissThresholdPx / 2f || vx < -600f) {
+                                val result = offsetX.animateTo(
+                                    targetValue = -dismissThresholdPx * 1.5f,
+                                    animationSpec = tween(180),
+                                    initialVelocity = vx
+                                )
+                                if (result.endReason == AnimationEndReason.Finished) {
+                                    onDismiss()
+                                }
+                            } else {
+                                offsetX.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                    initialVelocity = vx
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+    ) {
+        content()
+    }
+}
+
+// 2. Custom Type Animation using TwoWayConverter + Animatable
+data class PolarPoint(val radiusPx: Float, val angleDeg: Float)
+
+val PolarPointConverter = TwoWayConverter<PolarPoint, AnimationVector2D>(
+    convertToVector = { point -> AnimationVector2D(point.radiusPx, point.angleDeg) },
+    convertFromVector = { vector -> PolarPoint(vector.v1, vector.v2) }
+)
+
+@Composable
+fun OrbitBadge(targetPoint: PolarPoint) {
+    val position = remember { Animatable(targetPoint, PolarPointConverter) }
+
+    LaunchedEffect(targetPoint) {
+        position.animateTo(targetPoint, spring(stiffness = Spring.StiffnessLow))
+    }
+
+    Box(
+        modifier = Modifier.offset {
+            val rad = Math.toRadians(position.value.angleDeg.toDouble())
+            IntOffset(
+                x = (position.value.radiusPx * kotlin.math.cos(rad)).roundToInt(),
+                y = (position.value.radiusPx * kotlin.math.sin(rad)).roundToInt()
+            )
+        }
+    ) {
+        Badge()
+    }
+}
+```
+
+## Lenskart-inspired scenario
+- **Cart swipe-to-remove:** `snapTo()` follows the shopper's finger 1:1 with zero lag; on release, `VelocityTracker` passes horizontal velocity into `animateTo(..., initialVelocity = vx)` so quick flicks feel crisp and responsive.
+- **Sequential onboarding showcase:** Inside one `LaunchedEffect`, sequential `animateTo()` calls run step-by-step (fade icon → bounce badge → slide headline) with pure Kotlin coroutine ordering instead of nested animator listeners.
+
+## Common mistakes
+- **Instantiating `Animatable` without `remember`:** Resets animation progress to `initialValue` on every recomposition.
+- **Reading `animatable.value` inside the composable body:** Triggers recomposition on every single frame (60–120 times per second!). Always read `animatable.value` inside `Modifier.offset { }`, `Modifier.graphicsLayer { }`, or `Canvas { }`.
+- **Calling `animateTo` during an active finger drag:** Creates sluggish lag as animations fight incoming pointer events. Always call `snapTo` during `onHorizontalDrag` and `animateTo` on `onDragEnd`.
+- **Using `Animatable` for simple color/boolean toggles:** Overkill—prefer `animateColorAsState` or `animateFloatAsState`.
+
+## Internals & performance
+- `Animatable` holds an internal `MutatorMutex` so concurrent `animateTo` / `snapTo` calls serialize cleanly—a newer animation automatically cancels an older one without racing on shared state.
+- Reading `.value` only in `graphicsLayer { }` or `offset { }` skips Composition completely, updating coordinates straight inside Layout or GPU Draw.
+
+## Quick revision
+- `Animatable` provides coroutine-driven `animateTo`, `animateDecay`, `snapTo`, `stop`, and `updateBounds`.
+- Always use `snapTo()` during active pointer drags and `animateTo(..., initialVelocity)` on release.
+- Read `animatable.value` inside `offset { }` or `graphicsLayer { }` to avoid per-frame recompositions.
+- Implement `TwoWayConverter<T, AnimationVector*>` to animate any custom domain or geometry type.
+
+<QuickCheck
+  question="During an active drag gesture, which Animatable method should you call on each pointer move event?"
+  options={[
+    "animateTo() with tween(300)",
+    "snapTo() inside a coroutine so the UI follows the finger instantaneously without lag",
+    "stop()",
+    "updateTransition()"
+  ]}
+  correctIndex={1}
+  explanation="snapTo() cancels any in-flight animation and sets the value immediately on the current frame so the card tracks the user's finger 1:1, then animateTo(..., initialVelocity) runs when the finger lifts."
+/>
+
+## References
+- [Animatable API reference](https://developer.android.com/reference/kotlin/androidx/compose/animation/core/Animatable)
+- [Customize animations (`TwoWayConverter`)](https://developer.android.com/develop/ui/compose/animation/customize)
+- [Graphics modifiers](https://developer.android.com/develop/ui/compose/graphics/draw/modifiers)

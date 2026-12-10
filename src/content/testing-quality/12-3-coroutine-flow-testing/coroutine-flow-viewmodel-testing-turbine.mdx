@@ -1,0 +1,405 @@
+export const meta = {
+  slug: 'coroutine-flow-viewmodel-testing-turbine',
+  title: 'Coroutine, Flow & ViewModel Testing: runTest, Dispatchers, backgroundScope & Turbine',
+  module: '12-3-coroutine-flow-testing',
+  difficulty: 'advanced',
+  estimatedMinutes: 16,
+  tags: [
+    'coroutines-testing',
+    'runtest',
+    'testdispatcher',
+    'standardtestdispatcher',
+    'unconfinedtestdispatcher',
+    'testscope',
+    'backgroundscope',
+    'stateflow',
+    'sharedflow',
+    'turbine',
+    'viewmodel-testing',
+    'Q57',
+  ],
+  prerequisites: [
+    'unit-testing-junit-mockk-test-doubles',
+    'coroutines-testing-scheduler',
+    'coroutines-testing-backgroundscope',
+  ],
+  related: [
+    'mvvm-viewmodel',
+    'coroutines-stateflow-sharedflow-channels',
+    'coroutines-flow-integration',
+    'testing-practical-projects-suite',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q57'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 12',
+  guideTopic: '12.3',
+  order: 1,
+}
+
+# Coroutine, Flow & ViewModel Testing: `runTest`, Dispatchers, `backgroundScope` & Turbine
+
+## Concept
+Testing reactive Android ViewModels requires controlling two things that break normal JVM tests: **time** (so `delay(5_000)` and `debounce(300)` finish in microseconds) and **infinite hot streams** (so `StateFlow` and `SharedFlow` collectors observe every transition without hanging the test runner forever). `kotlinx-coroutines-test` provides **`runTest`**, **`TestDispatcher`** (`StandardTestDispatcher` vs `UnconfinedTestDispatcher`), and **`backgroundScope`**, while **Turbine** gives crisp sequential assertions over `Flow` emissions.
+
+Think of `TestCoroutineScheduler` as a movie editor's timeline scrubber: instead of sitting in a chair for 5 real seconds watching a retry timer count down, you jump frame-by-frame (`runCurrent()`), fast-forward cleanly (`advanceTimeBy(5_000)`), and verify every state frame along the way.
+
+<Callout type="memory" title="Memory Hook: Control the Clock, Feed the Hot Stream">
+- **`MainDispatcherRule`**: Calls `Dispatchers.setMain(testDispatcher)` so `viewModelScope` runs on the JVM without `MainLooper`.
+- **`StandardTestDispatcher` (Default)**: Queues `launch` blocks until `runCurrent()` / `advanceUntilIdle()`—essential for asserting `Loading` before `Success`.
+- **`UnconfinedTestDispatcher`**: Runs `launch` eagerly until the first `suspend` point—ideal for starting `backgroundScope` collectors immediately.
+- **`SharedFlow` Trap**: `replay = 0` drops events emitted *before* you subscribe—always open Turbine `.test {}` or `backgroundScope.launch` first!
+</Callout>
+
+## Why
+Standard `runBlocking` breaks down quickly in Android ViewModel tests: `Dispatchers.Main` crashes with `Module with the Main dispatcher had failed to initialize` on the JVM, real `delay()` waits bloat CI suites, and collecting a `StateFlow` inside `launch { vm.uiState.collect {} }` hangs until timeout because `StateFlow` never completes. Worse, switching between a `Loading` state and `Success` state in the same synchronous call gets swallowed by `StateFlow` conflation unless you control suspension and scheduling deterministically.
+
+## How it works
+
+### 1. `runTest` & Virtual Time Skipping
+`runTest` (`kotlinx.coroutines.test`) creates a **`TestScope`** backed by a **`TestCoroutineScheduler`**:
+- **Auto-skipping `delay()`**: Any coroutine `delay()` scheduled on a `TestDispatcher` sharing that scheduler completes in ~0 ms of wall-clock time.
+- **Completion guarantee & `UncompletedCoroutinesError`**: Before `runTest` finishes, it runs `advanceUntilIdle()` and verifies all coroutines launched on its main `TestScope` finished. If an infinite `Flow` collector or background loop stays active, `runTest` fails with `UncompletedCoroutinesError` (default timeout: 60s, tunable via `runTest(timeout = 10.seconds)` or JVM flag `-Dkotlinx.coroutines.test.default_timeout=10s`).
+- **Real-thread limitation**: `TestCoroutineScheduler` **cannot** skip `Thread.sleep()` or hardcoded `Dispatchers.IO` inside production classes—always inject `CoroutineDispatcher`s!
+
+### 2. `TestDispatcher`: `StandardTestDispatcher` vs `UnconfinedTestDispatcher`
+Both `TestDispatcher` implementations share a `TestCoroutineScheduler`, differing in **when** newly launched coroutines start executing (see the interactive diagram in [Testing Coroutines & Scheduler](/topics/coroutines-testing-scheduler)):
+
+<CoroutinesDiagram
+  type="runtest-scheduler"
+  caption="StandardTestDispatcher queues tasks until runCurrent()/advanceUntilIdle(); UnconfinedTestDispatcher executes eagerly up to the first suspension point."
+/>
+
+- **`StandardTestDispatcher` (Default inside `runTest`)**:
+  - `launch { ... }` places work onto the scheduler queue without running it immediately.
+  - **`runCurrent()`**: Runs tasks scheduled at the *current* virtual timestamp.
+  - **`advanceTimeBy(ms)`**: Moves virtual clock forward and runs tasks strictly *before* `currentTime + ms`—call **`runCurrent()`** right after if a task (like `debounce(300)`) is scheduled *at exact `t + 300`*.
+  - **`advanceUntilIdle()`**: Drains every queued virtual-time task until idle.
+  - **Best for**: Asserting intermediate states (`Loading` -> `Success` or `debounce` cancellation races).
+- **`UnconfinedTestDispatcher`**:
+  - Executes `launch` blocks **eagerly on the current thread** up to the first suspension point.
+  - **Best for**: Simple one-shot state tests and launching **`backgroundScope`** collectors so subscription begins *before* the next line emits an event.
+
+### 3. `TestScope` & `MainDispatcherRule`
+Because `viewModelScope` internally binds to `Dispatchers.Main.immediate`, JVM unit tests require a JUnit rule (`TestWatcher` in JUnit 4 or JUnit 5 `BeforeEachCallback`/`AfterEachCallback`) calling `Dispatchers.setMain(testDispatcher)` and `Dispatchers.resetMain()`.
+- **One-Scheduler Rule**: When you set `Dispatchers.Main` to a `StandardTestDispatcher()`, `runTest` automatically detects and reuses its `TestCoroutineScheduler`. Never instantiate two separate unlinked `StandardTestDispatcher()` instances in the same test—their virtual clocks will diverge and deadlock or miss timers.
+
+### 4. `backgroundScope` & Testing `SharingStarted.WhileSubscribed(5_000)`
+Modern ViewModels expose `StateFlow` using `stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState.Loading)`:
+- With zero active collectors, `WhileSubscribed` **never starts the upstream Flow**.
+- Collecting with `launch { vm.uiState.collect() }` directly on `runTest` hangs the test forever because `StateFlow` never completes.
+- Launching **`backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect() }`** activates `WhileSubscribed` immediately, shares the exact virtual clock, and auto-cancels silently when `runTest` exits!
+- To test the 5-second stop timeout itself, cancel that collector job, call `advanceTimeBy(5_001); runCurrent()`, and assert your Fake repository's active collector count drops back to `0`.
+
+### 5. Testing `StateFlow` (Conflation vs Transition Order)
+Remember that **`StateFlow` conflates**: if a coroutine synchronously sets `_state.value = Loading` and immediately sets `_state.value = Success` without suspending, any collector only sees `Success`.
+- To reliably test the `Loading -> Success` transition, make your `FakeRepository` suspend cleanly using a **`CompletableDeferred`** (so the test asserts `Loading` while the deferred is incomplete, then calls `deferred.complete(items)` and asserts `Success`).
+
+### 6. Testing `SharedFlow` (Zero-Replay Race Condition)
+A `MutableSharedFlow<UiEvent>(replay = 0)` drops any `emit(event)` or `tryEmit(event)` executed when zero collectors are attached:
+- Calling `viewModel.onCheckoutClick()` *before* launching collection loses the event permanently!
+- Always start collection **first**—either via `backgroundScope.launch(UnconfinedTestDispatcher(testScheduler))` or inside **Turbine's `.test { ... }`** block—then trigger the action inside that scope.
+
+### 7. Turbine (`app.cash.turbine`)
+**Turbine** eliminates manual `List<T>` accumulator boilerplate and catches leaked or missing emissions automatically:
+- **`flow.test { ... }`**: Launches a background collector cleanly and fails if unconsumed events remain when the lambda ends unless you call `cancelAndIgnoreRemainingEvents()`.
+- Key primitives:
+  - `awaitItem()` — suspends until the next emission (with configurable timeout).
+  - `awaitComplete()` / `awaitError()` — verifies stream termination or error propagation.
+  - `expectNoEvents()` — asserts zero extra emissions occurred (great for testing `debounce` or `StateFlow` duplicate-skipping).
+  - **`turbineScope { ... }` + `testIn(backgroundScope)`**: Tests **two flows simultaneously** (such as `vm.uiState` alongside `vm.events: SharedFlow`) in one coordinated test!
+
+### 8. Testing Cancellation & Cleanup
+Testing cancellation verifies three production failure modes:
+1. **`flatMapLatest` / Search Debounce**: Typing `"gl"` then `"glasses"` within 300 ms cancels `"gl"` before the API runs, ensuring stale responses never overwrite newer results.
+2. **`ViewModel.onCleared()`**: Calling `ViewModelStore().apply { put("vm", vm); clear() }` triggers `viewModelScope.cancel()` without fragile reflection, letting you verify `FakeRepository.activeStreams == 0`.
+3. **No swallowed `CancellationException`**: Confirming an active request cancelled mid-flight leaves error state untouched and rethrows `CancellationException`.
+
+## Code example
+Below is a complete JVM unit test suite exercising `MainDispatcherRule`, `StandardTestDispatcher`, `CompletableDeferred` fake suspension, Turbine `testIn`, `StateFlow` transitions, `SharedFlow` events, and `WhileSubscribed(5_000)` cancellation.
+
+```kotlin
+import app.cash.turbine.test
+import app.cash.turbine.turbineScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainDispatcherRule(
+    val testDispatcher: TestDispatcher = StandardTestDispatcher(),
+) : TestWatcher() {
+    override fun starting(description: Description) = Dispatchers.setMain(testDispatcher)
+    override fun finished(description: Description) = Dispatchers.resetMain()
+}
+
+// Production ViewModel & Fake
+sealed interface ProfileUiState {
+    data object Loading : ProfileUiState
+    data class Content(val name: String) : ProfileUiState
+    data class Error(val message: String) : ProfileUiState
+}
+
+sealed interface ProfileEvent {
+    data class ShowToast(val text: String) : ProfileEvent
+}
+
+interface ProfileRepo {
+    fun observeProfile(refreshTrigger: Flow<Unit>): Flow<Result<String>>
+}
+
+class FakeProfileRepo : ProfileRepo {
+    var activeSubscriptions = 0
+        private set
+    private var nextResult = CompletableDeferred<Result<String>>()
+
+    fun resolveNext(result: Result<String>) {
+        nextResult.complete(result)
+    }
+
+    fun resetPending() {
+        nextResult = CompletableDeferred()
+    }
+
+    override fun observeProfile(refreshTrigger: Flow<Unit>): Flow<Result<String>> =
+        refreshTrigger
+            .onStart { activeSubscriptions++ }
+            .flatMapLatest { flow { emit(nextResult.await()) } }
+            .onCompletion { activeSubscriptions-- }
+}
+
+class ProfileViewModel(
+    private val repo: ProfileRepo,
+    scope: kotlinx.coroutines.CoroutineScope,
+) {
+    private val refreshTrigger = MutableSharedFlow<Unit>(replay = 1).apply { tryEmit(Unit) }
+    private val _events = MutableSharedFlow<ProfileEvent>()
+    val events: SharedFlow<ProfileEvent> = _events.asSharedFlow()
+
+    val uiState: StateFlow<ProfileUiState> = repo.observeProfile(refreshTrigger)
+        .let { upstream ->
+            kotlinx.coroutines.flow.flow {
+                upstream.collect { result ->
+                    emit(
+                        result.fold(
+                            onSuccess = { ProfileUiState.Content(it) },
+                            onFailure = {
+                                _events.emit(ProfileEvent.ShowToast("Sync failed"))
+                                ProfileUiState.Error(it.message ?: "Error")
+                            }
+                        )
+                    )
+                }
+            }
+        }
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), ProfileUiState.Loading)
+
+    fun retry() {
+        refreshTrigger.tryEmit(Unit)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ProfileViewModelTest {
+    @get:Rule
+    val mainRule = MainDispatcherRule()
+
+    @Test
+    fun `emits Loading then Content and fires toast event on retry error`() = runTest {
+        val fakeRepo = FakeProfileRepo()
+        val vm = ProfileViewModel(fakeRepo, backgroundScope)
+
+        turbineScope {
+            val stateTurbine = vm.uiState.testIn(backgroundScope)
+            val eventTurbine = vm.events.testIn(backgroundScope)
+
+            // Initial state while fakeRepo.nextResult is still suspended
+            assertEquals(ProfileUiState.Loading, stateTurbine.awaitItem())
+            assertEquals(1, fakeRepo.activeSubscriptions)
+
+            // Complete initial fetch
+            fakeRepo.resolveNext(Result.success("Devesh"))
+            assertEquals(ProfileUiState.Content("Devesh"), stateTurbine.awaitItem())
+
+            // Retry with failure -> updates StateFlow AND emits zero-replay SharedFlow event
+            fakeRepo.resetPending()
+            vm.retry()
+            fakeRepo.resolveNext(Result.failure(IllegalStateException("503 Offline")))
+
+            assertEquals(ProfileUiState.Error("503 Offline"), stateTurbine.awaitItem())
+            assertEquals(ProfileEvent.ShowToast("Sync failed"), eventTurbine.awaitItem())
+
+            stateTurbine.cancel()
+            eventTurbine.cancel()
+        }
+    }
+
+    @Test
+    fun `WhileSubscribed stops upstream 5000ms after last collector leaves`() = runTest {
+        val fakeRepo = FakeProfileRepo()
+        val vm = ProfileViewModel(fakeRepo, backgroundScope)
+
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect {}
+        }
+        assertEquals(1, fakeRepo.activeSubscriptions)
+
+        job.cancel()
+        advanceTimeBy(4_999)
+        runCurrent()
+        assertEquals(1, fakeRepo.activeSubscriptions) // Still alive inside 5s rotation window!
+
+        advanceTimeBy(2)
+        runCurrent()
+        assertEquals(0, fakeRepo.activeSubscriptions) // Stopped after exact 5000ms
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Creating a Separate `StandardTestDispatcher()` Inside Test Methods**: Passing `StandardTestDispatcher()` into a Repository while `MainDispatcherRule` holds a different `StandardTestDispatcher()` splits virtual clocks across two `TestCoroutineScheduler`s. Always pass `mainRule.testDispatcher` or `StandardTestDispatcher(testScheduler)`.
+- **Mistake — Calling `advanceTimeBy(5_000)` Without `runCurrent()`**: In `kotlinx-coroutines-test`, `advanceTimeBy(ms)` advances past `< currentTime + ms` and skips callbacks scheduled *at exact `t == currentTime + ms`* until `runCurrent()` executes.
+- **Mistake — Using `UnconfinedTestDispatcher` Everywhere**: Because it runs eagerly, it frequently skips over `Loading` states when Fakes complete synchronously, masking real loading-spinner bugs. Default to `StandardTestDispatcher` for ViewModel tests and use `UnconfinedTestDispatcher` specifically for `backgroundScope` collectors.
+- **Best Practice — Always Cancel or Clean Up Turbines**: Use `turbineScope { ... testIn(backgroundScope) }` when testing multiple flows together, and prefer `.test { ... }` for single-flow tests so unexpected extra emissions fail loudly.
+
+## Internals & performance
+- **Single-Threaded Scheduler Queue**: `TestCoroutineScheduler` stores pending delayed tasks in a synchronized min-heap ordered by virtual timestamp (`nanoTime` virtual counter + sequence tie-breaker). Every `runCurrent()`, `advanceTimeBy()`, and `advanceUntilIdle()` pops eligible tasks synchronously on the test thread—meaning thousands of `delay()` calls across hundreds of ViewModel tests execute with **zero OS thread context switches** and zero flakiness.
+- **Why `backgroundScope` Avoids Hangs**: `TestScope` tracks `backgroundScope` under a separate child `SupervisorJob` that `runTest` intentionally excludes from its post-test completion join; when the `runTest` block exits, it immediately cancels `backgroundScope` so `WhileSubscribed` and `StateFlow` loops shut down cleanly.
+
+## Interview Q&A
+
+### Q57. How do you unit-test a ViewModel using Coroutines and Flow?
+
+To unit-test a Coroutines + Flow `ViewModel` deterministically on the JVM:
+1. **Replace `Dispatchers.Main`**: Use a JUnit **`MainDispatcherRule`** calling `Dispatchers.setMain(testDispatcher)` / `resetMain()`, and share the **exact same `TestCoroutineScheduler`** with any injected dispatchers (`IoDispatcher`, `DefaultDispatcher`).
+2. **Use `runTest` + Controllable Fakes**: Swap production repositories with in-memory **Fakes** backed by `MutableStateFlow` or `CompletableDeferred` so the test controls suspension points rather than sleeping or over-mocking.
+3. **Choose the Right `TestDispatcher`**: Use **`StandardTestDispatcher`** (queued) when asserting `Loading -> Success -> Error` transitions or `debounce` timing; use **`UnconfinedTestDispatcher`** specifically when launching **`backgroundScope`** collectors for `SharingStarted.WhileSubscribed(5_000)` flows so subscription happens eagerly.
+4. **Test Both `StateFlow` and `SharedFlow` Safely**: Never collect an infinite `StateFlow` directly inside `runTest`'s main `launch` (which causes `UncompletedCoroutinesError`)—collect inside **`backgroundScope.launch`** or **Turbine (`.test {}` / `turbineScope`)**. Subscribe to zero-replay `SharedFlow` events *before* triggering ViewModel actions.
+5. **Cover Cancellation & Lifecycle Cleanup**: Verify `flatMapLatest` search cancellation, `WhileSubscribed(5_000)` timeout shutdown (`advanceTimeBy(5_001); runCurrent()`), and `ViewModelStore.clear()` cleanup.
+
+#### Simple Example
+```kotlin
+// Basic ViewModel test asserting final state with MainDispatcherRule + runTest
+@Test
+fun `loadProducts updates uiState to Success`() = runTest {
+    val fakeRepo = FakeCatalogRepository(items = listOf("Aviator"))
+    val viewModel = CatalogViewModel(fakeRepo)
+
+    viewModel.loadProducts()
+    advanceUntilIdle()
+
+    assertEquals(CatalogUiState.Success(listOf("Aviator")), viewModel.uiState.value)
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Asserting Loading -> Success transition using StandardTestDispatcher + CompletableDeferred + Turbine
+@Test
+fun `refresh emits Loading before Success`() = runTest {
+    val deferred = CompletableDeferred<List<String>>()
+    val fakeRepo = FakeCatalogRepository(onFetch = { deferred.await() })
+    val viewModel = CatalogViewModel(fakeRepo)
+
+    viewModel.uiState.test {
+        assertEquals(CatalogUiState.Idle, awaitItem())
+        viewModel.refresh()
+        assertEquals(CatalogUiState.Loading, awaitItem())
+
+        deferred.complete(listOf("Wayfarer"))
+        assertEquals(CatalogUiState.Success(listOf("Wayfarer")), awaitItem())
+        cancelAndIgnoreRemainingEvents()
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Testing debounced search + flatMapLatest cancellation + ViewModelStore.clear() upstream shutdown
+@Test
+fun `rapid search cancels stale request and ViewModel clear stops upstream`() = runTest {
+    val requestedQueries = mutableListOf<String>()
+    val fakeRepo = FakeSearchRepository(onSearch = { q ->
+        requestedQueries += q
+        delay(200)
+        listOf("Result:$q")
+    })
+    val viewModel = SearchViewModel(fakeRepo)
+
+    val collectorJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+        viewModel.uiState.collect {}
+    }
+
+    viewModel.onQueryChanged("g")
+    advanceTimeBy(150); runCurrent()
+    viewModel.onQueryChanged("glass") // Cancels pending 300ms debounce for "g"
+    advanceTimeBy(300); runCurrent() // Fires search("glass") at exact 300ms mark
+    advanceTimeBy(200); runCurrent() // Completes fakeRepo delay(200)
+
+    assertEquals(listOf("glass"), requestedQueries)
+    assertEquals(listOf("Result:glass"), viewModel.uiState.value.results)
+
+    // Verify WhileSubscribed(5_000) + ViewModel clearing releases active upstream flows cleanly
+    collectorJob.cancel()
+    val store = androidx.lifecycle.ViewModelStore().apply { put("search", viewModel) }
+    advanceTimeBy(5_001); runCurrent()
+    store.clear()
+    assertEquals(0, fakeRepo.activeCollectors)
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"To unit-test a Coroutines and Flow ViewModel, I swap Dispatchers.Main using a JUnit MainDispatcherRule wired to a single TestCoroutineScheduler so all delays run in virtual time inside runTest. I inject stateful Fakes with CompletableDeferred controls so I can assert intermediate Loading states under StandardTestDispatcher instead of having StateFlow conflate them, collect infinite StateFlows and WhileSubscribed streams inside backgroundScope or Turbine so runTest never hangs, subscribe before emitting on zero-replay SharedFlows, and verify cancellation on rapid search updates and ViewModel cleanup."
+</Callout>
+
+## Quick revision
+- **`runTest`** virtualizes coroutine `delay()` on `TestDispatcher`s sharing one **`TestCoroutineScheduler`**.
+- **`MainDispatcherRule`** swaps `Dispatchers.Main` on JVM tests; inject `CoroutineDispatcher`s into repositories too.
+- **`StandardTestDispatcher`** queues coroutines (`runCurrent()`, `advanceTimeBy()`, `advanceUntilIdle()`); **`UnconfinedTestDispatcher`** dispatches eagerly.
+- **`backgroundScope`** keeps infinite `StateFlow` / `WhileSubscribed` collectors alive without triggering `UncompletedCoroutinesError`.
+- **Turbine** (`test {}` / `turbineScope` / `testIn(backgroundScope)`) gives sequential assertions and multi-stream verification.
+
+<QuickCheck
+  question={'After calling advanceTimeBy(300) inside runTest with StandardTestDispatcher to trigger a debounce(300), your assertion fails because the debounced coroutine has not executed yet. What is the usual cause?'}
+  options={[
+    'debounce() cannot be tested inside runTest',
+    'advanceTimeBy(300) runs tasks scheduled strictly BEFORE 300ms; you must call runCurrent() right afterward to execute tasks scheduled AT exact t == 300ms',
+    'StandardTestDispatcher ignores advanceTimeBy() completely',
+    'You must replace debounce() with Thread.sleep(300)'
+  ]}
+  correctIndex={1}
+  explanation={'In kotlinx-coroutines-test, advanceTimeBy(300) moves the virtual clock to 300ms and executes tasks scheduled before 300ms, leaving tasks scheduled at exact t == 300ms queued until runCurrent() or advanceUntilIdle() runs.'}
+/>
+
+## References
+- [Testing Kotlin Coroutines on Android](https://developer.android.com/kotlin/coroutines/test)
+- [Testing Kotlin Flows on Android](https://developer.android.com/kotlin/flow/test)
+- [kotlinx-coroutines-test API Reference](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-test/)
+- [Cash App Turbine](https://github.com/cashapp/turbine)

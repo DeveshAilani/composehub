@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { BookOpen, Clock, CheckCircle2, ArrowRight, RotateCcw, Award } from 'lucide-react'
 import { SubjectIcon } from '../components/SubjectIcon'
+import { ImportantBadge } from '../components/ImportantBadge'
 import { useProgress } from '../contexts/ProgressContext'
 import {
   formatDurationHHMM,
@@ -10,6 +11,7 @@ import {
   getDifficultyBg,
   getDifficultyColor,
   getDifficultyLabel,
+  isTopicImportant,
 } from '../utils/content'
 import { getAllSubjectModules, getModulesBySubject, getTopicMetaMap } from '../utils/modules'
 import { ACTIVE_SUBJECTS, getSubjectBySlug, type ActiveSubjectSlug } from '../utils/subjects'
@@ -111,7 +113,7 @@ export default function ProgressPage() {
 
   const subjectSummaries = useMemo(() => {
     return ACTIVE_SUBJECTS.map((subj) => {
-      const mods = getModulesBySubject(subj.slug as ActiveSubjectSlug)
+      const mods = getModulesBySubject(subj.slug)
       const topics = mods.flatMap((m) => m.topics)
       const done = topics.filter((t) => completed.has(t.slug)).length
       const pct = topics.length > 0 ? Math.round((done / topics.length) * 100) : 0
@@ -121,7 +123,7 @@ export default function ProgressPage() {
         total: topics.length,
         percent: pct,
       }
-    })
+    }).filter((s) => s.total > 0)
   }, [completed])
 
   const moduleProgress = useMemo(() => {
@@ -163,43 +165,24 @@ export default function ProgressPage() {
             Learning Progress
           </h1>
           <p className="text-sm text-[var(--color-fg-muted)] mt-1">
-            Track your mastery across Kotlin, Jetpack Compose &amp; Coroutines tracks
+            Track your mastery across all 19 Android &amp; Senior Interview Topic Groups
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex flex-wrap items-center p-1 rounded-xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)] text-xs">
-            <button
-              type="button"
-              onClick={() => setSubjectFilter('all')}
-              className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
-                subjectFilter === 'all'
-                  ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]'
-                  : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
-              }`}
-            >
-              All
-            </button>
+          <select
+            value={subjectFilter}
+            onChange={(e) => setSubjectFilter(e.target.value as 'all' | ActiveSubjectSlug)}
+            aria-label="Filter progress by topic group"
+            className="px-3 py-1.5 rounded-xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-fg)] focus:outline-none focus:border-[var(--color-accent)]"
+          >
+            <option value="all">All 19 Topic Groups</option>
             {ACTIVE_SUBJECTS.map((subj) => (
-              <button
-                key={subj.slug}
-                type="button"
-                onClick={() => setSubjectFilter(subj.slug as ActiveSubjectSlug)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors ${
-                  subjectFilter === subj.slug
-                    ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]'
-                    : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
-                }`}
-              >
-                <SubjectIcon
-                  slug={subj.slug}
-                  size={13}
-                  variant={subjectFilter === subj.slug ? 'mono' : 'brand'}
-                />
-                <span>{subj.shortTitle}</span>
-              </button>
+              <option key={subj.slug} value={subj.slug}>
+                {String(subj.groupNumber).padStart(2, '0')} · {subj.title}
+              </option>
             ))}
-          </div>
+          </select>
 
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--color-accent-light)] border border-[var(--color-accent-ring)] text-xs font-semibold text-[var(--color-accent)]">
             <Award size={14} />
@@ -208,20 +191,22 @@ export default function ProgressPage() {
         </div>
       </header>
 
-      {/* Per-Subject Breakdown */}
+      {/* Per-Group Breakdown */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
         {subjectSummaries.map((subj) => (
           <Link
             key={subj.slug}
-            to={subj.route || `/subjects/${subj.slug}`}
+            to={subj.route}
             className="bg-[var(--color-bg-elevated)] border border-[var(--color-border)] hover:border-[var(--color-accent)] rounded-2xl p-4 shadow-[var(--shadow-sm)] transition-colors"
           >
             <div className="flex items-center justify-between gap-3 mb-2.5">
-              <span className="inline-flex items-center gap-2 text-sm font-bold text-[var(--color-fg)]">
+              <span className="inline-flex items-center gap-2 text-sm font-bold text-[var(--color-fg)] min-w-0">
                 <SubjectIcon slug={subj.slug} size={16} />
-                <span>{subj.title}</span>
+                <span className="truncate">
+                  {String(subj.groupNumber).padStart(2, '0')} · {subj.shortTitle}
+                </span>
               </span>
-              <span className="text-xs font-mono font-semibold text-[var(--color-accent)]">
+              <span className="text-xs font-mono font-semibold text-[var(--color-accent)] flex-shrink-0">
                 {subj.completed}/{subj.total} ({subj.percent}%)
               </span>
             </div>
@@ -240,7 +225,7 @@ export default function ProgressPage() {
         <StatCard
           icon={<BookOpen size={20} />}
           value={`${scopedCompletedCount}/${totalTopics}`}
-          label="Topics Completed"
+          label="Lessons Completed"
           color="var(--color-accent)"
         />
         <StatCard
@@ -267,7 +252,7 @@ export default function ProgressPage() {
 
       {/* Module Progress */}
       <section className="mb-10">
-        <h2 className="text-lg font-bold text-[var(--color-fg)] mb-4">Module Progress</h2>
+        <h2 className="text-lg font-bold text-[var(--color-fg)] mb-4">Topic Module Progress</h2>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
           {moduleProgress.map((module) => (
             <div
@@ -333,9 +318,14 @@ export default function ProgressPage() {
               >
                 <CheckCircle2 size={18} className="text-[var(--color-accent)] flex-shrink-0" />
                 <div className="flex-1 min-w-0">
-                  <h3 className="text-sm font-semibold text-[var(--color-fg)] group-hover:text-[var(--color-accent)] transition-colors truncate">
-                    {formatTitle(topic.title)}
-                  </h3>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-semibold text-[var(--color-fg)] group-hover:text-[var(--color-accent)] transition-colors truncate">
+                      {formatTitle(topic.title)}
+                    </h3>
+                    {isTopicImportant(topic) && (
+                      <ImportantBadge interviewQuestions={topic.interviewQuestions} compact />
+                    )}
+                  </div>
                   <div className="flex items-center gap-2.5 text-xs text-[var(--color-fg-muted)] mt-0.5">
                     <span className="inline-flex items-center gap-1">
                       <SubjectIcon slug={topic.subject} size={11} />
@@ -359,7 +349,7 @@ export default function ProgressPage() {
 
       {/* All Topics Checklist */}
       <section>
-        <h2 className="text-lg font-bold text-[var(--color-fg)] mb-4">All Topics Checklist</h2>
+        <h2 className="text-lg font-bold text-[var(--color-fg)] mb-4">All Lessons Checklist</h2>
         <div className="space-y-2.5">
           {scopedModules.map((module, idx) => {
             const doneCount = module.topics.filter((t) => completed.has(t.slug)).length
@@ -404,10 +394,13 @@ export default function ProgressPage() {
                               : 'text-[var(--color-border-strong)] flex-shrink-0'
                           }
                         />
-                        <div className="flex-1 min-w-0">
-                          <span className="text-sm font-medium text-[var(--color-fg)] truncate block">
+                        <div className="flex-1 min-w-0 flex items-center gap-2">
+                          <span className="text-sm font-medium text-[var(--color-fg)] truncate">
                             {formatTitle(topic.title)}
                           </span>
+                          {isTopicImportant(topic) && (
+                            <ImportantBadge interviewQuestions={topic.interviewQuestions} compact />
+                          )}
                         </div>
                         <span
                           className="px-2 py-0.5 text-[11px] font-medium rounded-full flex-shrink-0"

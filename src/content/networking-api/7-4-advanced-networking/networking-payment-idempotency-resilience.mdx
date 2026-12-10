@@ -1,0 +1,259 @@
+export const meta = {
+  slug: 'networking-payment-idempotency-resilience',
+  title: 'Advanced Networking: Payment Idempotency, Resilience, Pagination & Security',
+  module: '7-4-advanced-networking',
+  difficulty: 'advanced',
+  estimatedMinutes: 16,
+  tags: ['idempotency', 'payments', 'retry', 'pagination', 'connectivity', 'network-security', 'cancellation', 'Q51'],
+  prerequisites: ['okhttp-interceptors-pool-pinning', 'networking-token-refresh-oauth-pkce'],
+  related: ['process-death-restoration', 'error-handling', 'room-datastore-persistence'],
+  isImportant: true,
+  interviewQuestions: ['Q51'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 07',
+  guideTopic: '7.4',
+  order: 2,
+}
+
+# Advanced Networking: Payment Idempotency, Resilience, Pagination & Security
+
+## Concept
+Disabling a "Pay Now" button in Compose does not stop duplicate charges. If a cellular tunnel drops after the server charges a card—or if Android kills the app process right as the payment sheet returns—retrying with a new request ID charges the customer twice. Safe mobile payments require combining **UI guards**, a persisted **checkout state machine**, a server-enforced **`Idempotency-Key`**, and **authoritative status reconciliation** after ambiguous timeouts.
+
+<Callout type="memory" title="Memory Hook: Resilience & Payment Rules">
+- **Timeout != Failure:** A `SocketTimeoutException` on `POST /payments` means "unknown outcome"—query `/orders/{id}/status` instead of firing a second charge.
+- **One key per intent:** Generate and persist the `Idempotency-Key` (UUID) **before** the first network attempt and reuse it across retries and process death.
+- **Safe retry scope:** Exponential backoff with jitter applies to `GET`, `PUT`, `DELETE`, and explicitly idempotent endpoints—never raw `POST` mutations.
+- **Security defaults:** Disable cleartext HTTP (`usesCleartextTraffic="false"`), validate TLS 1.2/1.3, and monitor connectivity via `ConnectivityManager.NetworkCallback`.
+</Callout>
+
+## Why
+At 5–10 YOE, interviewers expect you to design API integrations that survive spotty 3G tunnels, rotation, background process death, and backend rate limits (`429`). Beyond payments, the same engineering discipline governs paginated feeds, request cancellation, prioritization, batching telemetry, and OS-level network security configuration.
+
+## How it works
+
+### 1. Payment Idempotency & Duplicate Request Prevention
+Exactly-once payment processing requires a client + server protocol:
+1. **UI & State Machine Guard:** Model checkout explicitly (`Idle -> Submitting -> PendingVerification -> Paid | Failed`). Lock repeated taps immediately on state transition.
+2. **Persist Intent Before Calling Network:** Generate a UUID `idempotencyKey` when the user creates a checkout attempt for `orderId` and persist `{orderId, idempotencyKey, status}` locally (Room / DataStore / `SavedStateHandle`) *before* invoking Retrofit or a payment SDK.
+3. **Send `Idempotency-Key` Header:** The backend stores the first processed response keyed by `(userId, idempotencyKey)` and replays the original result on retries rather than charging again.
+4. **Reconcile Ambiguous Timeouts:** When `SocketTimeoutException` or process death interrupts confirmation, transition to `PendingVerification` and poll an authoritative backend status endpoint (`GET /v1/payments/{orderId}`)—never assume a timeout failed.
+
+<AndroidGuideDiagram
+  type="checkout-state-machine"
+  caption="Payment State Machine: persisting intent, idempotency key, and timeout reconciliation across process death."
+/>
+
+### 2. API Error Handling & Safe Request Retry
+Translate raw transport failures into typed domain outcomes (`NetworkError.Unauthorized`, `NetworkError.RateLimited(retryAfterSec)`, `NetworkError.ServerUnavailable`, `NetworkError.Offline`):
+- Parse structured server error JSON (`errorCode`, `message`, `traceId`) from `HttpException.response()?.errorBody()`.
+- Apply **exponential backoff with full jitter** (`delay = random(0, min(cap, base * 2^attempt))`) *only* on transient `502`/`503`/`504`, `429` (honoring `Retry-After`), and idempotent `IOException`s—retrying non-idempotent failures without an idempotency key multiplies backend incidents.
+
+### 3. Request Cancellation & Prioritization
+- **Cancellation:** Structured concurrency (`viewModelScope`) automatically cancels Retrofit `suspend` calls on screen exit, propagating `RST_STREAM` over HTTP/2 immediately.
+- **Prioritization:** Do not let 20 background analytics or image prefetch calls starve an interactive `POST /checkout` call. Enforce a low-concurrency `Semaphore(2)` on background prefetch queues or isolate critical interactive calls via `Dispatcher` / priority queues.
+
+### 4. API Pagination (Cursor vs Page/Offset) & Request Batching
+- **Cursor-Based Pagination (Preferred for live feeds):** Sends `?cursor=opaque_token&limit=25`. Unlike `?page=3`, inserting or deleting items upstream never causes duplicate rows or skipped entries while scrolling. Integrate with Jetpack Paging 3 (`PagingSource` or `RemoteMediator` backed by Room).
+- **Request Batching:** Cellular modems linger in a high-power tail state for 5–15 seconds per isolated request. Buffer analytics, impression events, and offline mutations locally and flush in bounded batches.
+
+### 5. Network Monitoring (`ConnectivityManager`) & Network Security
+- **Network Monitoring:** Replace deprecated `NetworkInfo` polling with `ConnectivityManager.registerDefaultNetworkCallback(...)`. Check `NET_CAPABILITY_INTERNET` *and* `NET_CAPABILITY_VALIDATED` (confirms real upstream reachability beyond a captive hotel Wi-Fi portal) and check `NET_CAPABILITY_NOT_METERED` before background syncs.
+- **Network Security:** Set `android:usesCleartextTraffic="false"` in `AndroidManifest.xml` (Android 9+ disables cleartext by default), configure `network_security_config.xml` to restrict debug-only trust anchors (`<debug-overrides>`) and optional backup pins, and never ship custom `X509TrustManager` implementations that silently accept all certificates!
+
+## Code example
+```kotlin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.IOException
+import java.util.UUID
+import kotlin.math.min
+import kotlin.random.Random
+
+sealed interface CheckoutState {
+    data object Idle : CheckoutState
+    data class Processing(val orderId: String, val idempotencyKey: String) : CheckoutState
+    data class PendingVerification(val orderId: String, val idempotencyKey: String) : CheckoutState
+    data class Paid(val txnId: String) : CheckoutState
+    data class Failed(val reason: String) : CheckoutState
+}
+
+interface CheckoutStore {
+    suspend fun getOrCreateKey(orderId: String): String
+    suspend fun markPendingVerification(orderId: String)
+    suspend fun clearIntent(orderId: String)
+}
+
+interface PaymentApi {
+    suspend fun charge(orderId: String, idempotencyKey: String, amountPaise: Long): String
+    suspend fun fetchPaymentStatus(orderId: String): String? // Returns txnId if already captured
+}
+
+class ResilientCheckoutManager(
+    private val store: CheckoutStore,
+    private val api: PaymentApi
+) {
+    private val _state = MutableStateFlow<CheckoutState>(CheckoutState.Idle)
+    val state: StateFlow<CheckoutState> = _state.asStateFlow()
+
+    suspend fun submitPayment(orderId: String, amountPaise: Long) {
+        if (_state.value is CheckoutState.Processing) return // Guard duplicate rapid taps
+
+        val key = store.getOrCreateKey(orderId) // Persisted before network I/O
+        _state.value = CheckoutState.Processing(orderId, key)
+
+        try {
+            val txnId = api.charge(orderId, key, amountPaise)
+            store.clearIntent(orderId)
+            _state.value = CheckoutState.Paid(txnId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: IOException) {
+            // Timeout or socket drop: NEVER assume failure—reconcile with server!
+            store.markPendingVerification(orderId)
+            _state.value = CheckoutState.PendingVerification(orderId, key)
+            reconcileOrderStatus(orderId)
+        }
+    }
+
+    private suspend fun reconcileOrderStatus(orderId: String) {
+        repeat(3) { attempt ->
+            val capturedTxn = runCatching { api.fetchPaymentStatus(orderId) }.getOrNull()
+            if (capturedTxn != null) {
+                store.clearIntent(orderId)
+                _state.value = CheckoutState.Paid(capturedTxn)
+                return
+            }
+            val maxDelay = min(8_000L, 1_000L shl attempt)
+            delay(Random.nextLong(maxDelay / 2, maxDelay)) // Backoff with jitter
+        }
+        _state.value = CheckoutState.Failed("Awaiting bank confirmation; check Orders shortly.")
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Generating a fresh `UUID.randomUUID()` inside the retry loop or Retrofit interceptor:** Every retry generates a *different* key, defeating server-side idempotency and charging the user multiple times. Always generate the key once per user checkout intent and persist it locally until settled.
+- **Showing "Payment Failed, Try Again" on a `SocketTimeoutException`:** Encourages the user to tap Pay again while the first bank capture is still settling. Transition to `PendingVerification` and verify server status first.
+- **Shipping a permissive `TrustManager` or `HostnameVerifier { _, _ -> true }`:** Play Store rejects apps with insecure TLS overrides, and attackers can intercept tokens on public Wi-Fi. Put debug overrides solely inside `<debug-overrides>` in `network_security_config.xml`.
+- **Prefetching heavy media over metered cellular links:** Respect `ConnectivityManager.isActiveNetworkMetered` and `NET_CAPABILITY_VALIDATED` before starting non-essential background transfers.
+
+## Internals & performance
+- **Why jitter prevents thundering herds:** If 50,000 devices lose connectivity during a brief gateway outage and all retry at exact `2s -> 4s -> 8s` intervals, traffic spikes crash the recovering backend. Full jitter spreads retry bursts evenly across the backoff window.
+- **Server-side Idempotency Storage:** Payment gateways typically retain idempotency records for 24–72 hours in atomic transactions, verifying that both the key *and* request parameters (`amountPaise`, `orderId`) match before returning the cached confirmation.
+
+## Interview Q&A
+
+### Q51. How do you avoid duplicate payment requests?
+Preventing duplicate payments requires pairing **client-side state discipline** with **server-side idempotency guarantees**—disabling a UI button alone is never enough:
+1. **UI Debounce & Explicit State Machine:** Transition immediately from `Idle` to `Processing` so rapid taps or recompositions ignore repeat events.
+2. **Per-Intent `Idempotency-Key` Persisted Before Network Call:** Generate a UUID once when initiating checkout for an `orderId`, persist `{orderId, idempotencyKey, status}` locally (Room / DataStore), and attach it on every payment request or gateway session.
+3. **No Blind HTTP Retries:** Configure OkHttp interceptors *not* to auto-retry raw `POST /payments` timeouts without preserving the exact persisted idempotency key.
+4. **Process Death Recovery & Timeout Reconciliation:** On app restart or `SocketTimeoutException`, restore the pending intent and query the backend's authoritative status endpoint (`GET /orders/{id}/status`) instead of assuming failure and creating a second charge.
+
+#### Simple Example
+```kotlin
+// Guard rapid clicks via StateFlow and attach a stable Idempotency-Key header
+class SimplePaymentController(private val api: PaymentApi) {
+    private var inFlight = false
+
+    suspend fun payOnce(orderId: String, idempotencyKey: String, amountPaise: Long): Result<String> {
+        if (inFlight) return Result.failure(IllegalStateException("Payment already in progress"))
+        inFlight = true
+        return try {
+            Result.success(api.charge(orderId, idempotencyKey, amountPaise))
+        } finally {
+            inFlight = false
+        }
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// ViewModel persists orderId + idempotencyKey across rotation/process death via SavedStateHandle
+class CheckoutViewModel(
+    private val savedStateHandle: androidx.lifecycle.SavedStateHandle,
+    private val api: PaymentApi
+) : androidx.lifecycle.ViewModel() {
+
+    fun startCheckout(orderId: String, amountPaise: Long) {
+        val key = savedStateHandle.get<String>("idem_$orderId")
+            ?: UUID.randomUUID().toString().also { savedStateHandle["idem_$orderId"] = it }
+        // Same key survives configuration change and process death until cleared on final settlement
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production recovery on launch: restore incomplete Room payment intent after process death,
+// reconcile with authoritative backend before allowing user to initiate a new payment attempt.
+data class LocalPaymentIntent(val orderId: String, val idempotencyKey: String, val status: String)
+
+interface PaymentIntentDao {
+    suspend fun getPendingIntent(orderId: String): LocalPaymentIntent?
+    suspend fun upsertIntent(intent: LocalPaymentIntent)
+    suspend fun deleteIntent(orderId: String)
+}
+
+class ProductionPaymentCoordinator(
+    private val dao: PaymentIntentDao,
+    private val api: PaymentApi
+) {
+    suspend fun payOrReconcile(orderId: String, amountPaise: Long): CheckoutState {
+        val existing = dao.getPendingIntent(orderId)
+        if (existing != null && existing.status == "PENDING_VERIFICATION") {
+            val confirmedTxn = api.fetchPaymentStatus(orderId)
+            if (confirmedTxn != null) {
+                dao.deleteIntent(orderId)
+                return CheckoutState.Paid(confirmedTxn)
+            }
+        }
+
+        val key = existing?.idempotencyKey ?: UUID.randomUUID().toString().also {
+            dao.upsertIntent(LocalPaymentIntent(orderId, it, "PROCESSING"))
+        }
+
+        return try {
+            val txnId = api.charge(orderId, key, amountPaise)
+            dao.deleteIntent(orderId)
+            CheckoutState.Paid(txnId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: IOException) {
+            dao.upsertIntent(LocalPaymentIntent(orderId, key, "PENDING_VERIFICATION"))
+            CheckoutState.PendingVerification(orderId, key)
+        }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"Disabling the Pay button only stops double-taps, not double-charges from network timeouts or process death. I model checkout as an explicit state machine (`Idle -> Processing -> PendingVerification -> Paid`), generate and persist a UUID `Idempotency-Key` in Room or `SavedStateHandle` before calling the backend, and disable blind retries on `POST /payments`. If a `SocketTimeoutException` or process death occurs, I never assume the payment failed—on recovery I query the backend's authoritative order-status endpoint first using that persisted intent."
+</Callout>
+
+## Quick revision
+- **Duplicate payment protection:** Explicit state machine + locally persisted `Idempotency-Key` + authoritative timeout reconciliation.
+- **Retry rules:** Use exponential backoff + jitter *only* for idempotent requests or keys backed by backend idempotency.
+- **Pagination & batching:** Prefer cursor pagination over offset pages and batch telemetry to minimize radio tail energy.
+- **Connectivity & security:** Monitor validated networks via `ConnectivityManager.NetworkCallback` and enforce `usesCleartextTraffic="false"`.
+
+<QuickCheck
+  question={'A user taps Pay, and Retrofit throws SocketTimeoutException after 15 seconds. What is the safest next step?'}
+  options={[
+    "Immediately generate a new UUID and retry POST /payments automatically",
+    "Show Payment Failed and enable the Pay button without checking the server",
+    "Transition to PendingVerification using the persisted orderId/idempotencyKey and query the backend status endpoint to verify whether the charge succeeded",
+    "Clear the user's cart locally"
+  ]}
+  correctIndex={2}
+  explanation={'A socket timeout means the client lost the response, not that the server aborted the charge. Querying authoritative server status using the persisted transaction intent prevents double-charging.'}
+/>
+
+## References
+- [Stripe Engineering — Designing Robust Idempotent APIs](https://stripe.com/blog/idempotency)
+- [Android Network Security Configuration](https://developer.android.com/privacy-and-security/security-config)
+- [Monitor Connectivity Status (`ConnectivityManager`)](https://developer.android.com/training/monitoring-device-state/connectivity-status-type)

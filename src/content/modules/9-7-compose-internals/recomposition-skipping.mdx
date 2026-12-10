@@ -1,0 +1,214 @@
+export const meta = {
+  slug: 'recomposition-skipping',
+  title: 'Recomposition: Skipability, Stability & Strong Skipping',
+  module: '9-7-compose-internals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 11,
+  tags: ['recomposition', 'skipping', 'stability', 'immutable', 'stable', 'strong-skipping', 'q39'],
+  prerequisites: ['compose-basics', 'remember-mutablestate'],
+  related: ['compiler-stability-skipping', 'performance-optimization', 'snapshot-applier-composer'],
+  isImportant: true,
+  interviewQuestions: ['Q39'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.7',
+  order: 1,
+}
+
+# Recomposition: Skipability, Stability & Strong Skipping
+
+## Concept
+**Recomposition** is the process of re-executing `@Composable` functions whose observed Snapshot `State` reads or input parameters changed since the last frame. To keep updates fast, the Compose compiler wraps restartable composables in **skip checks** so unchanged subtrees are skipped completely instead of rebuilt.
+
+<Callout type="memory">
+- **Recomposition ≠ redrawing the whole screen:** Only invalidated restart scopes re-run.
+- **Stable params:** Compared with structural `.equals()`.
+- **Strong Skipping (Kotlin 2.0.20+ default):** Even composables with unstable params can skip by comparing unstable arguments using referential equality (`===`) and auto-remembering lambdas.
+</Callout>
+
+## Why
+Without smart skipping, incrementing a cart badge in a root screen would re-execute every card, button, and list item underneath it. Skipping lets Compose isolate work strictly to the nodes whose inputs actually changed.
+
+## How it works
+1. **Restartable groups:** The Compose compiler wraps `@Composable` functions in `startRestartGroup(key)` / `endRestartGroup()` calls.
+2. **State read tracking:** When a composable reads a Snapshot `State` (e.g., `count`), the `Composer` registers that nearest restart scope as a subscriber.
+3. **Parameter comparison (`$changed` bitmask):** When a parent recomposes and calls a child composable, the runtime checks whether the child's parameters changed:
+   - **Stable types** (primitives, `String`, immutable `data class`es, `@Immutable` / `@Stable` classes, `State<T>`): compared with structural `equals()`.
+   - **Unstable types** (`var` classes, standard Kotlin `List`/`Map` interfaces, external module classes without stability config): under **Strong Skipping Mode** (default since Kotlin 2.0.20), compared via **referential equality (`===`)** rather than blocking skipping completely.
+4. **Automatic lambda memoization:** Under Strong Skipping, lambdas like `onClick = { viewModel.select(item) }` are automatically wrapped in `remember(viewModel, item)` by the compiler.
+
+<ComposeDiagram
+  type="recomposition-tree"
+  caption="Click the buttons to see how smart recomposition only re-runs affected scopes while skipping unchanged ProductCards."
+/>
+
+## Code example
+```kotlin
+// Stable: immutable data class with val properties of stable types
+@Immutable
+data class Product(val id: Long, val name: String, val price: Int)
+
+// Unstable: mutable property (var)
+class MutableCartItem(var quantity: Int)
+
+// ✅ Skippable: all parameters are stable (compared via equals())
+@Composable
+fun ProductCard(product: Product, onClick: () -> Unit) {
+    Card(onClick = onClick) {
+        Text(product.name)
+        Text("₹${product.price}")
+    }
+}
+
+// ⚠️ Under Strong Skipping (Kotlin 2.0.20+), this is STILL skippable using ===,
+// BUT if MutableCartItem is mutated in place (same object reference), Compose will SKIP
+// the update and display stale UI!
+@Composable
+fun UnsafeCartRow(item: MutableCartItem) {
+    Text("Qty: ${item.quantity}")
+}
+```
+
+## Lenskart-inspired scenario
+A shopping cart screen displaying 50 eyewear frames while a `TopAppBar` badge shows `cartCount`:
+- If `CatalogScreen` reads `cartCount` at the top and passes unstable freshly mapped wrapper objects down every frame, work expands unnecessarily.
+- When `cartCount` is read strictly inside `TopAppBarCartBadge` and list items receive immutable `Product` models (`@Immutable` / `val`) with `key = { it.id }`, only the badge recomposes while all 50 cards skip cleanly.
+
+## Common mistakes
+- **Assuming every recomposition redraws the whole screen:** Recomposition only re-runs invalidated composable functions; Layout and Draw only update nodes that actually changed.
+- **Mutating unstable objects in place under Strong Skipping:** Because Strong Skipping compares unstable parameters with `===`, mutating `item.quantity++` on the same instance causes `old === new` (`true`) and **skips the UI update**! Always emit immutable copies (`copy(...)`) or Snapshot `State`.
+- **Relying blindly on Strong Skipping when creating new instances per frame:** If a ViewModel or mapper produces a brand-new `List` wrapper or unannotated DTO on every emission, `===` returns `false` and skips fail—use `@Immutable` or `stability_config.conf` so structural `equals()` applies.
+- **Wrapping `Row` / `Column` vs custom composables in `Box` unnecessarily:** Note that inline composables (`Column`, `Row`, `Box`) don't create restart scopes—writes inside them invalidate the nearest non-inline parent restart group!
+
+## Internals & performance
+- Strong Skipping Mode became default in **Kotlin 2.0.20** (Compose Compiler 2.0), turning almost all restartable composables skippable.
+- Always measure recompositions in **Layout Inspector** ("Show recomposition counts") or Compose Compiler Reports (`composeCompiler { reportsDestination = ... }`) rather than guessing.
+
+## Interview Q&A
+
+### Q39. What is recomposition? Is it expensive?
+
+**Recomposition** is the process of Compose re-executing `@Composable` functions when an observed Snapshot `State` or input parameter changes so the UI tree reflects the latest state.
+
+**No—recomposition itself is not inherently expensive.** Never say that every recomposition redraws the entire screen. Compose tracks state reads per restart scope, walks the slot table in `O(1)` amortized time across unchanged subtrees, and **skips** composables whose inputs haven't changed.
+
+Recomposition **becomes expensive** only when:
+1. State is read too high in the tree, invalidating large subtrees instead of leaf composables.
+2. Heavy work (sorting, filtering, regex, `SimpleDateFormat` creation) runs directly inside a composable body instead of a `ViewModel`, `remember`, or `derivedStateOf`.
+3. Unstable types create **new object instances** on every composition—because Strong Skipping Mode (default since Kotlin 2.0.20) compares unstable parameters by referential equality (`===`), fresh allocations defeat skipping unless you emit immutable/stable types (`@Immutable`, `kotlinx.collections.immutable`, or `stability_config.conf`).
+4. Frequently changing animations read state in Composition instead of deferring to Layout (`Modifier.offset { }`) or Draw (`Modifier.graphicsLayer { }`).
+
+#### Simple Example
+```kotlin
+@Composable
+fun ScopedCounterScreen() {
+    var count by remember { mutableIntStateOf(0) }
+
+    Column {
+        // Never reads `count` -> skipped when count changes!
+        StaticHeader(title = "Lenskart Store")
+
+        // Reads `count` inside its own scope -> only CounterText recomposes
+        CounterText(count = count)
+
+        Button(onClick = { count++ }) {
+            Text("Increment")
+        }
+    }
+}
+
+@Composable
+private fun StaticHeader(title: String) {
+    Text(text = title, style = MaterialTheme.typography.titleLarge)
+}
+
+@Composable
+private fun CounterText(count: Int) {
+    Text(text = "Items: $count")
+}
+```
+
+#### Mid-Level Example
+```kotlin
+@Immutable
+data class EyewearUiItem(val id: Long, val name: String, val priceInr: Int)
+
+@Composable
+fun CatalogScreen(
+    items: ImmutableList<EyewearUiItem>, // kotlinx.collections.immutable -> truly Stable!
+    cartCountState: State<Int>,           // Pass State<Int> or lambda { cartCount } to defer read
+    onAddToCart: (Long) -> Unit
+) {
+    Scaffold(
+        topBar = {
+            // Only TopCartBadge reads cartCountState.value; CatalogScreen & LazyColumn never recompose!
+            TopCartBadge(countProvider = { cartCountState.value })
+        }
+    ) { padding ->
+        LazyColumn(contentPadding = padding) {
+            items(items, key = { it.id }) { item ->
+                EyewearRow(item = item, onAdd = { onAddToCart(item.id) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopCartBadge(countProvider: () -> Int) {
+    Text("Cart (${countProvider()})")
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Senior/Lead pitfall under Strong Skipping (Kotlin 2.0.20+):
+// Suppose `ProductTags` wraps a regular Kotlin `List<String>` (unstable) without @Immutable
+// or kotlinx.collections.immutable / stability_config.conf.
+data class ProductDtoWrapper(val tags: List<String>) // Unstable! Compared via === under Strong Skipping
+
+@Composable
+fun ProductFeedContainer(products: List<Product>, filterTag: String) {
+    // ❌ BAD: Creating a fresh `ProductDtoWrapper(listOf(...))` on every parent recomposition
+    // gives a NEW object reference every time -> `old === new` is FALSE -> TagRow NEVER skips!
+    //
+    // ✅ FIX 1: Memoize derived allocations across recompositions (`remember` / `ViewModel`)
+    // ✅ FIX 2: Mark truly immutable domain/UI models with `@Immutable` or ImmutableList + `stability_config.conf`
+    // so the compiler checks structural `equals()` instead of failing on `===`.
+    val filtered = remember(products, filterTag) {
+        products.filter { filterTag in it.tags }
+    }
+
+    LazyColumn {
+        items(filtered, key = { it.id }) { product ->
+            ProductCard(product = product)
+        }
+    }
+}
+```
+
+<Callout type="interview">
+**30-second spoken script:** "Recomposition is re-executing only the `@Composable` restart scopes whose observed Snapshot `State` or parameters changed—it does not redraw the whole screen. It's usually cheap because unchanged scopes skip in `O(1)` via the slot table, and since Kotlin 2.0.20 Strong Skipping Mode makes even composables with unstable params skippable using `===` and auto-remembers lambdas. Recomposition only becomes costly when state is read too high in the tree, heavy allocations run inside composition, or unstable wrapper instances allocate every frame—which we diagnose with Layout Inspector and Compose Compiler Reports before optimizing."
+</Callout>
+
+## Quick revision
+- Recomposition re-runs only invalidated scopes, not the entire UI tree.
+- Strong Skipping (Kotlin 2.0.20+) compares stable params via `equals()`, unstable params via `===`, and auto-remembers lambdas.
+- Avoid in-place mutation of unstable objects (`old === new` hides changes) and avoid allocating fresh unstable objects in composition.
+- Scope state reads to leaf composables (`{ state.value }`) and keep heavy sorting/filtering in `ViewModel` or `remember`.
+
+<QuickCheck
+  question="Under Strong Skipping Mode (Kotlin 2.0.20+), how are unstable parameters compared when deciding whether to skip a composable?"
+  options={[
+    "They are never compared and always force recomposition",
+    "They are compared by structural equals()",
+    "They are compared by referential equality (===), while stable parameters use equals()",
+    "They are serialized to a Bundle first"
+  ]}
+  correctIndex={2}
+  explanation="Strong Skipping makes composables with unstable parameters skippable by checking referential equality (===) for unstable parameters and Object.equals() for stable parameters."
+/>
+
+## References
+- [Compose phases & recomposition](https://developer.android.com/develop/ui/compose/mental-model#recomposition)
+- [Strong skipping mode](https://developer.android.com/develop/ui/compose/performance/stability/strongskipping)
+- [Diagnose stability issues](https://developer.android.com/develop/ui/compose/performance/stability/diagnose)

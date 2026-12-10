@@ -1,0 +1,141 @@
+export const meta = {
+  slug: 'perf-profiler-perfetto-benchmarks',
+  title: 'Performance Profiling Tools: Studio Profilers, Perfetto, Benchmarks & Baseline Profiles',
+  module: '16-7-profiling-tools',
+  difficulty: 'advanced',
+  estimatedMinutes: 15,
+  tags: ['perfetto', 'macrobenchmark', 'microbenchmark', 'android-studio-profiler', 'layout-inspector', 'network-inspector', 'baseline-profiles'],
+  prerequisites: ['perf-app-startup-baseline-profiles', 'perf-ui-jank-anr-rendering'],
+  related: ['perf-memory-gc-tuning', 'perf-interview-scenarios', 'performance-optimization'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 16',
+  guideTopic: '16.7',
+  order: 1,
+}
+
+# Performance Profiling Tools: Studio Profilers, Perfetto, Benchmarks & Baseline Profiles
+
+## Concept
+Guessing where an app is slow wastes engineering weeks. Android provides a layered **measurement toolchain**: **Android Studio Profilers & Inspectors** (interactive local debugging), **Perfetto** (kernel-to-UI system traces), **Microbenchmark** (tight CPU/allocation timing of functions), and **Macrobenchmark + Baseline Profiles** (automated end-to-end startup, frame timing, ART, and power verification in CI).
+
+<Callout type="memory">
+- **Never profile Debug APKs:** Always test against a **`profileable`** release/minified APK (`<profileable android:shell="true" />` + `isMinifyEnabled = true`) so R8 and ART match real user devices.
+- **Trace vs Sample vs Instrument:** **System Trace / Perfetto** has tiny overhead and shows exact thread states & `Choreographer` frames; **Java/Kotlin Method Tracing** instruments every call and inflates execution times severely!
+- **Macro vs Micro:** **Macrobenchmark** runs in a separate process simulating real launches & scrolls (`StartupTimingMetric`, `FrameTimingMetric`, `ArtMetric`); **Microbenchmark** measures isolated hot Kotlin functions in-process (`BenchmarkRule`).
+</Callout>
+
+## Why
+A method that looks slow inside Debug Method Tracing may actually be instant in R8 Release code—or a screen that feels smooth on a flagship Snapdragon device may drop 30% of frames on a mid-tier device because of uncompiled Compose classes or binder contention. Using the right profiler for each question prevents optimizing the wrong code.
+
+## How it works
+
+### 1. Android Studio Profiler (Task-Based UX) & Inspectors
+Modern Android Studio organizes profiling around specific tasks—and requires a **Profileable** build (`benchmark` or `nonMinifiedRelease`) rather than debuggable mode for trustworthy CPU/memory numbers:
+- **CPU Profiler:** Offers three modes with vastly different overhead:
+  - **System Trace (Perfetto-backed):** Ultra-low overhead; reveals thread scheduling (`Running`, `Runnable`, `Sleeping`, `Uninterruptible Sleep / Disk I/O`), Vsync `FrameTimeline`, binder IPC, and custom `Trace.beginSection(...)` slices.
+  - **Callstack Sample (Simpleperf):** Periodically samples native + Kotlin/Java stacks via hardware counters—great for finding CPU hotspots with minimal slowdown.
+  - **Java/Kotlin Method Trace:** Records every method entry/exit—huge overhead! Useful only to trace exact call sequences, never for wall-clock timing.
+- **Memory Profiler:** Tracks live Java/Native/Graphics allocations, captures **HPROF** heap dumps, and highlights Retained Size and GC roots.
+- **Network Inspector:** Visualizes live OkHttp/`HttpURLConnection` requests, headers, payloads, compression ratios, and connection reuse timelines.
+- **Layout Inspector:** Renders a live 3D View hierarchy (catching hidden overdraw and redundant containers) and displays live **Jetpack Compose recomposition and skip counts** per composable.
+
+### 2. Perfetto System Tracing
+**Perfetto** (`ui.perfetto.dev` or embedded in Android Studio) is Android's unified system-wide tracer (API 29+ built-in, `.perfetto-trace` protobuf format):
+- **End-to-end visibility:** Unlike app-only profilers, Perfetto captures **system-wide timelines** combining CPU frequency scaling, thread contention, disk I/O waits, Binder transactions (`system_server` / `SurfaceFlinger`), `FrameTimeline` deadlines, and Compose `runtime-tracing` slices.
+- **Custom instrumentation:** Wrap critical initialization or pipeline stages with `androidx.tracing.trace("InitAnalytics") { ... }` so exact slices appear cleanly in Perfetto—and query regressions automatically across traces using **PerfettoSQL**.
+
+### 3. Jetpack Macrobenchmark (`MacrobenchmarkRule`)
+Macrobenchmark (`androidx.benchmark:benchmark-macro-junit4`) runs in a **separate instrumentation process** (`isSelfInstrumenting = true`) driving your target release APK via `UiAutomator`:
+- **`StartupTimingMetric`:** Measures **TTID** and **TTFD** (`reportFullyDrawn()`) across Cold/Warm/Hot starts.
+- **`FrameTimingMetric`:** Computes `frameDurationCpuMs` and `frameOverrunMs` percentiles (`P50`, `P90`, `P95`, `P99`) during list flings or animations.
+- **`ArtMetric`:** Counts runtime JIT compilations and class initializations—proving whether Baseline Profiles eliminated runtime compilation.
+- **`PowerMetric`:** Measures ODPM power rails and battery drain during benchmark runs on supported hardware.
+- **`CompilationMode` control:** Compare `CompilationMode.None()` (worst-case fresh install), `CompilationMode.Partial()` (with your Baseline Profile), and `CompilationMode.Full()` (fully AOT compiled) to quantify real optimization headroom.
+
+### 4. Jetpack Microbenchmark (`BenchmarkRule`)
+Microbenchmark (`androidx.benchmark:benchmark-junit4`) runs **inside** your app process via `BenchmarkRule.measureRepeated` to measure tight code paths (JSON/Protobuf parsing, `RecyclerView` binding, DiffUtil, sorting algorithms) in microseconds/nanoseconds:
+- Automatically executes warmup loops, locks CPU clocks on rooted/configured devices (or warns on emulator/thermal throttling), and outputs both **min/median time** and **heap allocation counts (`allocationCount`)**.
+- **Rule of thumb:** Never use Microbenchmark for app startup, disk sync, or full screen scrolling—use Macrobenchmark for anything involving IPC, Activity launches, or `RenderThread`.
+
+### 5. Baseline Profiles Tooling Integration
+Using the **`androidx.baselineprofile` Gradle plugin**, you keep a dedicated `:baselineprofile` module containing `BaselineProfileRule` tests (`generate()`). Running `./gradlew :app:generateReleaseBaselineProfile` executes your critical user journeys on a managed/connected device, extracts ART profile rules into `src/release/generated/baselineProfiles/baseline-prof.txt` (plus `startup-prof.txt`), and automatically verifies gains using Macrobenchmark.
+
+## Code example
+```kotlin
+// 1. Macrobenchmark comparing Cold Start & Scroll Frame Timing with Baseline Profiles
+@RunWith(AndroidJUnit4::class)
+@OptIn(ExperimentalMetricApi::class)
+class CatalogMacrobenchmark {
+    @get:Rule
+    val benchmarkRule = MacrobenchmarkRule()
+
+    @Test
+    fun measureFeedScrollWithBaselineProfile() = benchmarkRule.measureRepeated(
+        packageName = "com.shop.app",
+        metrics = listOf(FrameTimingMetric(), ArtMetric()),
+        compilationMode = CompilationMode.Partial(),
+        iterations = 5,
+        setupBlock = {
+            pressHome()
+            startActivityAndWait()
+        }
+    ) {
+        val list = device.findObject(By.res("catalog_feed"))
+        list.setGestureMargin(device.displayWidth / 5)
+        list.fling(Direction.DOWN)
+        device.waitForIdle()
+    }
+}
+
+// 2. Microbenchmark verifying zero-churn parser / mapper speed in nanoseconds
+@RunWith(AndroidJUnit4::class)
+class PriceFormatterMicrobenchmark {
+    @get:Rule
+    val benchmarkRule = BenchmarkRule()
+
+    @Test
+    fun formatCurrencyAllocationFree() {
+        benchmarkRule.measureRepeated {
+            formatPriceFast(cents = 149_99L, currencyCode = "INR")
+        }
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Making optimization decisions from Java/Kotlin Method Tracing timings:** Instrumentation hooks slow tiny Kotlin getters and lambdas by 10x–50x, misleading you into optimizing fast trivial code while missing Binder or I/O stalls. Always check **System Trace / Perfetto** or **Callstack Sample** first.
+- **Microbenchmarking UI inflation or full screens:** `BenchmarkRule` cannot accurately measure `RenderThread`, `SurfaceFlinger`, or process startup—use `MacrobenchmarkRule` whenever UI rendering or lifecycle transitions are involved.
+- **Missing `<profileable android:shell="true" />` in `AndroidManifest.xml`:** Without `profileable` (automatically added for Gradle `benchmark` build types), Android Studio Profilers and Perfetto cannot inspect release APK symbols or memory safely without making the app debuggable.
+
+## Internals & performance
+- **Why thread states in Perfetto unlock root causes immediately:**
+  - **Green (`Running`):** Thread is actively burning CPU cycles (optimize algorithms/Compose/layout).
+  - **Blue (`Runnable`):** Thread wants CPU but is waiting in the scheduler queue—indicates **thread-pool contention** (too many `Dispatchers.IO` or background threads starving Main Thread).
+  - **Orange (`Uninterruptible Sleep`):** Blocked in kernel waiting on **disk I/O or page faults**—indicates `SharedPreferences` reads, SQLite syncs, or missing Startup Profile DEX locality.
+  - **White (`Sleeping`):** Waiting on a lock, `Mutex`, `Binder` IPC reply, or idle `epoll_wait`—check lock owner slices!
+
+## Quick revision
+- Always profile in **`profileable` R8 Release/Benchmark** builds, never debug mode.
+- Choose the right tool: **Perfetto / System Trace** for thread/IO/Vsync root causes, **Layout Inspector** for overdraw & recomposition counts, **Memory Profiler** for HPROF leaks, **Network Inspector** for wire payloads.
+- **Macrobenchmark** tests real journeys (`StartupTimingMetric`, `FrameTimingMetric`, `ArtMetric`); **Microbenchmark** measures isolated hot Kotlin functions (`BenchmarkRule`).
+- Pair **`androidx.baselineprofile`** with CI Macrobenchmark gates to prevent regressions.
+
+<QuickCheck
+  question={'In a Perfetto System Trace, the Main Thread spends 180 ms in an orange "Uninterruptible Sleep (IO)" state during Cold Start. What does that indicate?'}
+  options={[
+    "The CPU is running a tight Kotlin sorting loop",
+    "The Main Thread is blocked in the kernel waiting on storage I/O or DEX/mmap page faults (e.g., disk reads or unoptimized multi-DEX loading)",
+    "The GPU RenderThread is running at 120 FPS",
+    "Jetpack Compose skipped too many recompositions"
+  ]}
+  correctIndex={1}
+  explanation="Orange Uninterruptible Sleep (D state) in Perfetto means the thread is blocked waiting on kernel disk I/O or flash storage page faults—common when reading SharedPreferences/SQLite on main thread or loading scattered DEX classes without a Startup Profile."
+/>
+
+## References
+- [Inspect app performance with Android Studio Profilers](https://developer.android.com/studio/profile)
+- [Perfetto System Tracing for Android](https://developer.android.com/topic/performance/tracing/on-device)
+- [Macrobenchmark & Microbenchmark Overview](https://developer.android.com/topic/performance/benchmarking/benchmarking-overview)
+- [Baseline Profiles Gradle Plugin](https://developer.android.com/topic/performance/baselineprofiles/create-baselineprofile)

@@ -1,0 +1,175 @@
+export const meta = {
+  slug: 'animations-gestures',
+  title: 'Animations & Gestures: animate*, Crossfade, Transition & pointerInput',
+  module: '9-6-compose-animations',
+  difficulty: 'intermediate',
+  estimatedMinutes: 11,
+  tags: ['animations', 'gestures', 'crossfade', 'infinitetransition', 'updatetransition', 'pointerinput', 'nestedscroll'],
+  prerequisites: ['layouts-scaffold', 'remember-mutablestate'],
+  related: ['animatable', 'modifier-internals'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.6',
+  order: 1,
+}
+
+# Animations & Gestures: `animate*AsState`, `Crossfade`, `Transition` & `pointerInput`
+
+## Concept
+Compose provides a layered animation system—ranging from state wrappers (`animate*AsState`, `AnimatedVisibility`, `Crossfade`, `AnimatedContent`) to coordinated **state transitions** (`updateTransition`), **looping effects** (`rememberInfiniteTransition`), and **gesture tracking** (`pointerInput`, `nestedScroll`).
+
+## Why
+Declarative animations automatically handle interruption, velocity reversal, and lifecycle cleanup when composables enter or leave composition—eliminating manual `ValueAnimator` listeners and memory leaks on screen exit.
+
+## How it works
+
+### High-Level & Coordinated Animation APIs
+- **`animate*AsState(targetValue, animationSpec)`:** Animates a single property (`Float`, `Dp`, `Color`, `IntOffset`) smoothly toward `targetValue` whenever state changes.
+- **`AnimatedVisibility(visible, enter, exit)`:** Animates appearance and removal of a subtree without abrupt layout pop-in; removes the child from composition once the exit animation finishes.
+- **`Crossfade(targetState, animationSpec)`:** Smoothly fades out the previous composable while fading in the new composable as `targetState` changes—ideal for simple tab or loading-to-content swaps.
+- **`AnimatedContent(targetState, transitionSpec)`:** Full replacement for `Crossfade` when you want directional slides, scales, or `SizeTransform` alongside fade transitions.
+- **`updateTransition(targetState, label)`:** Synchronizes multiple animated properties (`scale`, `cornerRadius`, `color`) driven by the same `targetState` on one clock.
+- **`rememberInfiniteTransition(label)` (`InfiniteTransition`):** Loops animations forever while in composition (`animateFloat` with `infiniteRepeatable`)—ideal for skeleton shimmers and pulsing live badges.
+- **`AnimationSpec`:** Choose `spring(dampingRatio, stiffness)` (physics-driven, natural interruption) over `tween(durationMillis, easing)` for responsive UI motion; use `keyframes` for multi-stage curves.
+
+### Gestures
+- **`Modifier.pointerInput(key) { detectTapGestures / detectHorizontalDragGestures }`:** Coroutine-based touch stream processing.
+- **`Modifier.transformable(state)`:** Multi-touch pinch zoom, pan, and rotation.
+- **`Modifier.nestedScroll(connection)`:** Coordinates scroll deltas (`onPreScroll` / `onPostScroll`) between collapsible toolbars and inner lazy lists.
+
+<ComposeDiagram
+  type="animation-curves"
+  caption="Click Animate to compare spring vs tween timing curves side-by-side."
+/>
+
+## Code example
+```kotlin
+// 1. Crossfade vs AnimatedContent for screen states
+@Composable
+fun FrameFeedHost(isLoading: Boolean, products: List<Product>) {
+    Crossfade(
+        targetState = isLoading,
+        animationSpec = tween(250),
+        label = "feed_crossfade"
+    ) { loading ->
+        if (loading) ShimmerSkeletonList() else ProductGrid(products)
+    }
+}
+
+// 2. InfiniteTransition for skeleton shimmer (skips looping in @Preview via LocalInspectionMode)
+@Composable
+fun ShimmerPulseBox(modifier: Modifier = Modifier) {
+    val isPreview = LocalInspectionMode.current
+    val alpha = if (isPreview) {
+        0.5f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "shimmer")
+        val animatedAlpha by infiniteTransition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 0.75f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "shimmer_alpha"
+        )
+        animatedAlpha
+    }
+
+    Box(
+        modifier = modifier
+            .graphicsLayer { this.alpha = alpha }
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
+    )
+}
+
+// 3. updateTransition coordinating multiple properties together
+@Composable
+fun ExpandableProductImage(imageUrl: String, expanded: Boolean) {
+    val transition = updateTransition(targetState = expanded, label = "image_expand")
+    val scale by transition.animateFloat(label = "scale") { if (it) 1.35f else 1f }
+    val radius by transition.animateDp(label = "radius") { if (it) 0.dp else 16.dp }
+
+    AsyncImage(
+        model = imageUrl,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(220.dp)
+            .clip(RoundedCornerShape(radius))
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+    )
+}
+
+// 4. Nested scroll collapsing toolbar (deferred to graphicsLayer)
+@Composable
+fun CollapsingToolbarList(products: List<Product>) {
+    var toolbarOffsetPx by remember { mutableFloatStateOf(0f) }
+    val maxOffsetPx = with(LocalDensity.current) { 140.dp.toPx() }
+    val nestedScrollConnection = remember(maxOffsetPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val newOffset = (toolbarOffsetPx + available.y).coerceIn(-maxOffsetPx, 0f)
+                val consumed = newOffset - toolbarOffsetPx
+                toolbarOffsetPx = newOffset
+                return Offset(0f, consumed)
+            }
+        }
+    }
+
+    Column(Modifier.nestedScroll(nestedScrollConnection)) {
+        Toolbar(modifier = Modifier.graphicsLayer { translationY = toolbarOffsetPx })
+        LazyColumn { items(products, key = { it.id }) { ProductCard(it) } }
+    }
+}
+```
+
+## Lenskart-inspired scenario
+- **Loading → Catalog transition:** `Crossfade` swaps `ShimmerPulseBox` skeletons (powered by `rememberInfiniteTransition`) cleanly into the live product grid.
+- **Image viewer:** `updateTransition` animates card scale and corner rounding simultaneously, while `transformable` handles pinch-to-zoom.
+
+<PhoneMockup
+  variant="cart-swipe"
+  title="Animated Cart & Price Transitions"
+  caption="Tap + / - in the preview to see how animated state changes smoothly update price and item quantity."
+/>
+
+## Common mistakes
+- **Animating layout modifiers (`size`, `padding`, `Dp` offsets) on every frame:** Re-runs Layout on every animation tick. Prefer `Modifier.graphicsLayer { scaleX = ...; alpha = ... }` or lambda `Modifier.offset { IntOffset(...) }`.
+- **Reading outer state inside `Crossfade` / `AnimatedContent`:** Always render using the `state` passed into the `Crossfade { state -> ... }` or `AnimatedContent { state -> ... }` lambda rather than reading the outer variable, or crossfades break.
+- **Running `InfiniteTransition` unconditionally inside UI tests or previews:** Guard `LocalInspectionMode.current` or configure test clock control so screenshot/UI tests stay deterministic.
+- **Animating non-zero consumed scroll incorrectly in `NestedScrollConnection`:** Always return only the exact `Offset` delta you actually consumed.
+
+## Internals & performance
+- Under the hood, `animate*AsState`, `updateTransition`, and `InfiniteTransition` are built on `Animatable` and `MonotonicFrameClock` synced with Android's `Choreographer`.
+- Passing animated values inside `graphicsLayer { ... }` defers state reads strictly to the **Draw phase** on the GPU `RenderNode`, achieving 60/120fps with zero Composition or Layout passes!
+
+## Quick revision
+- `animate*AsState` = single value; `updateTransition` = multiple coordinated values on one state.
+- `AnimatedVisibility` = enter/exit visibility; `Crossfade` = simple opacity swap; `AnimatedContent` = custom slide/scale/size content transitions.
+- `rememberInfiniteTransition` (`InfiniteTransition`) loops shimmers/pulses safely while in composition.
+- Read animated transforms inside `graphicsLayer { }` or `offset { }` to skip Composition and Layout.
+- Use `pointerInput` and `nestedScroll` for low-level gesture tracking and parent-child scroll coordination.
+
+<QuickCheck
+  question="Why should you prefer Modifier.graphicsLayer { scaleX = scale; alpha = a } over animating Modifier.padding() or Modifier.size() directly?"
+  options={[
+    "graphicsLayer runs during the Draw phase on the GPU without triggering Composition or Layout passes",
+    "graphicsLayer disables spring physics",
+    "Modifier.size() cannot accept animated values",
+    "graphicsLayer automatically persists animation state across process death"
+  ]}
+  correctIndex={0}
+  explanation="Reading animated state inside the graphicsLayer lambda defers the read to the Draw phase—avoiding expensive per-frame Composition and Layout re-measurements."
+/>
+
+## References
+- [Animations in Compose](https://developer.android.com/develop/ui/compose/animation/introduction)
+- [Value-based & InfiniteTransition animations](https://developer.android.com/develop/ui/compose/animation/value-based)
+- [Gestures & Nested scrolling](https://developer.android.com/develop/ui/compose/touch-input/pointer-input/scroll#nested-scrolling)

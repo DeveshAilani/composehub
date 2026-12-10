@@ -1,0 +1,290 @@
+export const meta = {
+  slug: 'testing-fundamentals-pyramid-tdd',
+  title: 'Android Testing Pyramid, Unit vs Integration, Instrumentation, UI & TDD',
+  module: '12-1-testing-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 14,
+  tags: [
+    'testing-pyramid',
+    'unit-testing',
+    'integration-testing',
+    'instrumentation',
+    'ui-testing',
+    'paparazzi',
+    'roborazzi',
+    'tdd',
+    'Q58',
+  ],
+  prerequisites: [],
+  related: [
+    'unit-testing-junit-mockk-test-doubles',
+    'android-room-retrofit-compose-ui-testing',
+    'testing-accessibility',
+    'screenshot-testing',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q58'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 12',
+  guideTopic: '12.1',
+  order: 1,
+}
+
+# Android Testing Pyramid, Unit vs Integration, Instrumentation, UI & TDD
+
+## Concept
+An Android testing strategy balances **confidence** against **execution cost and flakiness**. Fast **unit tests** run on your local JVM to verify pure logic in milliseconds, **integration and screenshot tests** verify layer contracts and visual layouts without booting full user flows, and a slim top tier of **instrumented UI and end-to-end tests** validates critical journeys on real Android runtimes.
+
+Think of building an aircraft: you test wing bolts and flight-computer formulas on a bench simulator thousands of times (**unit tests**), bolt the wing to the fuselage in a wind tunnel (**integration tests**), and reserve full-runway test flights (**instrumented E2E tests**) for the critical flight scenarios you cannot verify on a bench.
+
+<Callout type="memory" title="Memory Hook: Fast Base, Thin Tip, Risk-Driven Choice">
+- **~70% Small (JVM Unit)**: Pure business rules, mappers, UseCases, and ViewModels in `src/test/`.
+- **~20% Medium (Integration & Screenshot)**: Room SQLite/serialization contracts, `MockWebServer`, Robolectric, and **Paparazzi / Roborazzi** JVM snapshots.
+- **~10% Large (Instrumented E2E)**: Real Android Runtime (`ART`) journeys via **Gradle Managed Devices (GMD)** + `HiltTestApplication`.
+- **TDD (Red -> Green -> Refactor)**: Highest ROI on state machines, pricing formulas, parsers, and edge-case business rules.
+</Callout>
+
+## Why
+Teams that invert the pyramid into an "ice-cream cone"—writing hundreds of slow, emulator-bound Espresso or Appium tests while skipping fast ViewModel/domain unit tests—watch CI pipelines stretch past 45 minutes and fail randomly from network timeouts, OS animations, or keyboard focus races. When engineers stop trusting red CI builds, regressions slip into production. A calibrated Android testing pyramid gives sub-minute feedback on pull requests while still catching real SQLite, serialization, DI wiring, and OEM rendering defects before release.
+
+## How it works
+
+### 1. What is Unit Testing?
+A **unit test** verifies a single unit of behavior (such as a class, reducer, mapper, UseCase, or ViewModel) in isolation on the host **Java Virtual Machine (JVM)** under `src/test/`.
+- **Zero Android boot overhead**: No APK compilation, no emulator spin-up, and no Binder IPC. Hundreds of tests execute in 1–3 seconds.
+- **Determinism**: External dependencies (network, database, system clock, random IDs) are replaced by controllable **test doubles** (especially in-memory Fakes) so tests never depend on Wi-Fi or server uptime.
+- **Android stub caveat**: By default, calling Android framework methods like `Uri.parse()` or `Log.d()` on the JVM throws `Method ... not mocked` because `android.jar` in unit tests contains stubs unless you separate pure Kotlin contracts or run Robolectric.
+
+### 2. Unit vs Integration Testing
+While a unit test validates one component using deterministic doubles, an **integration test** verifies how **two or more real components collaborate across a boundary**.
+
+| Dimension | Unit Test (`src/test/`) | Integration Test (`src/test/` or `src/androidTest/`) |
+| :--- | :--- | :--- |
+| **Scope** | Single class or pure function (ViewModel, UseCase, Mapper) | Multiple collaborators (Repository + Room DAO, Retrofit + Moshi + Interceptor) |
+| **Dependencies** | Fakes or targeted mocks | Real Room SQLite, real JSON serializers, local `MockWebServer` |
+| **Runtime** | Host JVM (no framework) | Host JVM (Robolectric / `MockWebServer`) or real `ART` |
+| **Primary Question** | "Does my logic choose the right state and rules?" | "Do serialization, SQL queries, migrations, and headers actually work together?" |
+
+- **JVM Contract Tests**: A Senior-level safeguard for Fakes—write one shared test suite that runs against *both* your `FakeProductRepository` and your real `OfflineFirstProductRepository` so Fakes never drift silently from production behavior.
+
+### 3. Instrumentation Testing
+**Instrumentation tests** live in `src/androidTest/` and execute inside the real **Android Runtime (`ART`)** on an emulator or physical device. Android installs two APKs: your app APK and a test APK orchestrated by **`AndroidJUnitRunner`**, giving tests access to real `Context`, Binder services, SQLite, hardware encryption (`Keystore`), and Compose/View UI trees.
+- **Hilt in Instrumentation Tests**: Configure a custom `AndroidJUnitRunner` subclass overriding `newApplication(...)` to load **`HiltTestApplication`**, allowing `@HiltAndroidTest` classes to swap production network modules with `@TestInstallIn` or `@BindValue`.
+- **Gradle Managed Devices (GMD)**: Define emulator profiles (`pixel6Api34`, `aospAtd` automated test devices) directly in `build.gradle.kts`. Gradle downloads system images, boots headless emulators, shards tests across workers, and tears them down reproducibly on both laptops and CI.
+- **Android Test Orchestrator**: Runs each test method in its own fresh app process (`clearPackageData = true`) so a crash or leaked singleton in test #1 never corrupts test #2.
+
+### 4. UI Testing (Compose Semantics, Espresso & Modern Screenshot Verification)
+UI testing splits into **behavioral UI tests** (verifying user interaction and visible semantics) and **visual regression tests** (verifying pixels and layout geometry):
+- **Jetpack Compose UI Tests (`ComposeTestRule`)**: Query the parallel **Semantics Tree** (`onNodeWithText`, `onNodeWithContentDescription`, `performClick`)—avoiding fragile resource IDs and checking TalkBack accessibility at the same time.
+- **Espresso (Legacy Android Views)**: Targets `View` hierarchies with `onView(withId(...))` and relies on `IdlingResource` hooks to pause assertions while background threads run.
+- **Modern Local Screenshot Testing**: Instead of booting emulators to assert padding or dark-theme colors, run fast JVM visual golden checks on every PR:
+  - **Paparazzi**: Renders `@Composable` or XML layouts directly on JVM **LayoutLib** (no Robolectric overhead) across multiple `DeviceConfig` sizes and font scales.
+  - **Roborazzi**: Combines **Robolectric Native Graphics (`@GraphicsMode(NATIVE)`)** with `ComposeTestRule` so you can capture screenshots *after* `performClick()` or navigation transitions.
+  - **Compose Preview Screenshot Testing (AGP)**: Official Gradle `screenshotTest` source set generating diff reports directly from existing `@Preview` functions.
+
+### 5. The Android Test Pyramid (Risk- vs Cost-Driven Balance)
+The classic Android pyramid sizes each tier inversely to its execution time and maintenance cost:
+
+```text
+          /  E2E & Critical Device Journeys (~10%)  \      <-- Slowest, real ART (GMD)
+         /--------------------------------------------\
+        /  Integration, Room, API & Screenshots (~20%) \   <-- Medium speed, real contracts
+       /------------------------------------------------\
+      /    Unit Tests: Domain, Mappers, ViewModels (~70%)\ <-- Milliseconds on JVM
+     /----------------------------------------------------\
+```
+
+- **Why "70 / 20 / 10" is a heuristic, not a rigid quota**: A thin CRUD screen with heavy custom drawing or legacy XML bindings might warrant proportionally more Roborazzi/UI tests, whereas a fintech ledger or pricing engine needs 85%+ pure JVM unit tests. Always invest tests where **business risk per maintenance minute** is highest.
+- **Real-world risk calibration**: For a checkout feature, test promo eligibility, tax rounding, idempotency key generation, and payment error recovery exhaustively in JVM unit tests, validate JSON parsing and Room queue persistence in integration tests, and reserve 2–3 instrumented E2E journeys for the real cart-to-payment-sheet handoff.
+
+### 6. Test-Driven Development (TDD)
+**TDD** reverses the usual coding order into a short **Red -> Green -> Refactor** cycle:
+1. **Red**: Write one failing unit test describing the next small requirement or bug reproduction. Confirm it fails for the expected reason.
+2. **Green**: Write the minimum clean production code required to make the test pass—without over-engineering future cases yet.
+3. **Refactor**: Clean up duplication, improve naming, and extract clear abstractions while the passing test suite guarantees zero regression.
+
+**Pragmatism at Senior/Lead Level**:
+- **Use strict TDD** when building well-specified domain policies: checkout tax calculators, search debouncers, LRU caches, retry backoff math, or production crash reproductions (write the failing test first so the bug can never return!).
+- **Skip strict TDD** during early UI visual exploration where layout hierarchy and animations change every five minutes—lock Compose UI behavior with semantics and screenshot tests once the UX settles.
+
+## Code example
+Below is a practical TDD domain rule paired with a Gradle Managed Device setup and custom Hilt test runner so every pyramid layer stays fast and reproducible.
+
+```kotlin
+// 1. TDD Unit Test (src/test/) — Red -> Green -> Refactor on pure domain pricing rules
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+data class CartItem(val sku: String, val unitPricePaise: Long, val quantity: Int)
+
+class PromoDiscountCalculator {
+    fun calculateDiscountPaise(items: List<CartItem>, couponCode: String?): Long {
+        val subtotal = items.sumOf { it.unitPricePaise * it.quantity }
+        return when (couponCode?.trim()?.uppercase()) {
+            "SAVE10" -> (subtotal * 10) / 100
+            "FLAT500" -> if (subtotal >= 200_000L) 50_000L else 0L
+            else -> 0L
+        }
+    }
+}
+
+class PromoDiscountCalculatorTest {
+    private val calculator = PromoDiscountCalculator()
+
+    @Test
+    fun `FLAT500 applies 500 INR discount only when subtotal reaches 2000 INR`() {
+        val belowThreshold = listOf(CartItem("FRAME_1", unitPricePaise = 150_000L, quantity = 1))
+        val atThreshold = listOf(CartItem("FRAME_2", unitPricePaise = 200_000L, quantity = 1))
+
+        assertEquals(0L, calculator.calculateDiscountPaise(belowThreshold, "flat500"))
+        assertEquals(50_000L, calculator.calculateDiscountPaise(atThreshold, " FLAT500 "))
+    }
+}
+```
+
+```kotlin
+// 2. Instrumentation Runner (src/androidTest/) & Gradle Managed Device (build.gradle.kts)
+// Custom runner swaps Application for HiltTestApplication in androidTest only
+class CustomHiltTestRunner : androidx.test.runner.AndroidJUnitRunner() {
+    override fun newApplication(
+        cl: ClassLoader?,
+        className: String?,
+        context: android.content.Context?
+    ): android.app.Application {
+        return super.newApplication(cl, dagger.hilt.android.testing.HiltTestApplication::class.java.name, context)
+    }
+}
+
+/* In app/build.gradle.kts:
+android {
+    defaultConfig {
+        testInstrumentationRunner = "com.example.shop.CustomHiltTestRunner"
+    }
+    testOptions {
+        execution = "ANDROIDX_TEST_ORCHESTRATOR"
+        managedDevices {
+            localDevices {
+                create("pixel6Api34") {
+                    device = "Pixel 6"
+                    apiLevel = 34
+                    systemImageSource = "aosp-atd" // Lightweight automated test image
+                }
+            }
+        }
+    }
+}
+*/
+```
+
+## Common mistakes & Best practices
+- **Mistake — Inverted Pyramid ("Ice-Cream Cone")**: Testing every validation rule (`invalid email`, `empty cart`, `expired coupon`) by launching `MainActivity` on an emulator turns a 5 ms unit test into a 15-second UI test. Keep edge-case combinatorics in JVM tests.
+- **Mistake — Skipping Screenshot Tests and Relying on Manual QA for Themes/Font Scale**: Visual regressions in RTL mirroring, `1.5f` font scaling, and Dark Mode rarely show up in semantic text checks. Use **Roborazzi** or **Paparazzi** on the JVM.
+- **Best Practice — Use `aosp-atd` System Images for GMD**: Automated Test Device (`ATD`) images strip launcher bloatware and run faster with lower memory footprint on CI runners.
+- **Best Practice — Fix Bugs via Regression Tests First**: Before fixing any production bug, write a failing unit or integration test that triggers the exact crash/race, confirm it fails, then implement the fix.
+
+## Internals & performance
+- **Why JVM Unit Tests Are Orders of Magnitude Faster**: Gradle compiles Kotlin/Java bytecode and runs JUnit directly inside a warm Gradle test worker JVM. There is no DEX conversion (`D8`), APK packaging/signing, `adb install`, Zygote process fork, or window rendering loop.
+- **Robolectric & Screenshot Rendering Trade-off**: Robolectric rewrites Android bytecode (`Shadow` classes) at class-load time, adding a ~2–4 second cold startup penalty per test worker, after which individual tests execute in tens of milliseconds. Grouping Robolectric tests to share compatible `@Config` settings avoids repeated Android `Environment` rebuilds.
+- **Orchestrator Cost vs Isolation**: Enabling `ANDROIDX_TEST_ORCHESTRATOR` prevents cross-test state pollution (Room singletons, shared prefs) by restarting the instrumentation process per test, adding ~1–2 seconds overhead per test—well worth it for the slim ~10% E2E suite, unnecessary if misused on hundreds of small tests.
+
+## Interview Q&A
+
+### Q58. What is your testing pyramid for Android?
+
+I structure the Android testing pyramid around **risk and execution cost** rather than treating percentages as dogma:
+1. **Base — Fast JVM Unit Tests (~70%)**: Pure Kotlin business rules, price/state reducers, mappers, UseCases, and ViewModels using `runTest` and deterministic Fakes. These run on every local save and every PR commit in seconds.
+2. **Middle — Integration & Visual Snapshot Tests (~20%)**: Real boundaries tested cheaply without full end-to-end UI—Room SQLite queries and `MigrationTestHelper`, Retrofit + OkHttp interceptor contracts via `MockWebServer`, repository sync logic, and host-JVM screenshot tests (**Paparazzi**, **Roborazzi**, or official Compose Preview Screenshot Testing) covering Dark Mode, RTL, and large font scaling.
+3. **Top — Critical Instrumentation & E2E Journeys (~10%)**: High-risk user flows running on **Gradle Managed Devices** (`aosp-atd`) with `HiltTestApplication` and `Android Test Orchestrator`—covering app startup, authentication/deep links, and the happy-path checkout flow against stubbed/staging backends.
+
+For a **checkout flow**, I test payment state transitions, promo edge cases, idempotency keys, and retry recovery exhaustively in JVM unit tests, verify payment API DTOs and error payloads with `MockWebServer`, snapshot the checkout error/success banners via Roborazzi, and keep only 2–3 device-level E2E tests for the full screen-to-payment-sheet handoff.
+
+#### Simple Example
+```kotlin
+// Base of the pyramid: 2ms JVM unit test validating domain calculation rules
+@Test
+fun `free shipping unlocks at 999 INR subtotal`() {
+    val fee = ShippingFeeCalculator.calculate(subtotalPaise = 99_900L)
+    assertEquals(0L, fee)
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Middle tier: Integration test verifying Retrofit + Moshi + ErrorInterceptor against MockWebServer
+@Test
+fun `checkout API parses 422 validation error into domain failure`() = runTest {
+    mockWebServer.enqueue(
+        MockResponse()
+            .setResponseCode(422)
+            .setBody("""{"code":"OUT_OF_STOCK","message":"Frame sold out"}""")
+    )
+
+    val result = checkoutRemoteDataSource.submitOrder(sampleOrder)
+
+    assertEquals(CheckoutError.OutOfStock("Frame sold out"), result.exceptionOrNull())
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Top tier: Instrumented E2E Journey with Hilt test module replacement & Compose Semantics
+@HiltAndroidTest
+@UninstallModules(PaymentGatewayModule::class)
+class CheckoutEndToEndTest {
+
+    @get:Rule(order = 0)
+    val hiltRule = HiltAndroidRule(this)
+
+    @get:Rule(order = 1)
+    val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @BindValue
+    @JvmField
+    val gateway: PaymentGateway = DeterministicSuccessPaymentGateway()
+
+    @Before
+    fun init() {
+        hiltRule.inject()
+    }
+
+    @Test
+    fun userCompletesCartCheckoutAndLandsOnReceiptScreen() {
+        composeRule.onNodeWithText("Proceed to Pay").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Order Confirmed").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Order Confirmed").assertIsDisplayed()
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"I size my Android testing pyramid by risk and feedback speed: roughly 70% fast JVM unit tests for domain rules, mappers, and ViewModels using Fakes; 20% targeted integration and visual tests—Room migrations, MockWebServer API contracts, and fast JVM screenshot checks with Roborazzi or Paparazzi; and 10% instrumented E2E journeys on Gradle Managed Devices using Hilt test bindings for critical paths like auth and checkout. That keeps PR checks under a couple of minutes while still protecting production against real serialization, SQLite, and UI regressions."
+</Callout>
+
+## Quick revision
+- **Unit tests (`src/test/`)** isolate single classes on the JVM with milliseconds-fast execution.
+- **Integration tests** verify real layer boundaries: Room queries/migrations, JSON serialization, and `MockWebServer` HTTP contracts.
+- **Modern UI verification** pairs Compose Semantics behavioral checks with JVM screenshot tools (**Paparazzi**, **Roborazzi**, AGP Screenshot Test).
+- **Instrumentation tests (`src/androidTest/`)** run on real `ART` via `AndroidJUnitRunner`, `HiltTestApplication`, `TestOrchestrator`, and **Gradle Managed Devices**.
+- **TDD (Red -> Green -> Refactor)** pays off most on complex business logic, state reducers, and bug reproductions.
+
+<QuickCheck
+  question={'Which testing strategy best prevents a flaky, 45-minute CI pipeline on a large multi-module Android checkout app?'}
+  options={[
+    'Moving all promo, tax, and error-recovery tests into Espresso/Compose end-to-end instrumentation tests',
+    'Testing state transitions and business rules in fast JVM unit tests, validating API/DB contracts via MockWebServer & Room integration tests, and keeping a slim GMD E2E suite for critical journeys',
+    'Disabling unit tests and relying exclusively on manual QA regression testing before every release',
+    'Running every unit test inside Android Test Orchestrator on a physical device farm'
+  ]}
+  correctIndex={1}
+  explanation={'A balanced Android testing pyramid keeps high-permutation business logic on the fast JVM, verifies layer contracts and visuals in targeted integration/screenshot tests, and limits slow emulator E2E journeys to critical user paths.'}
+/>
+
+## References
+- [Fundamentals of testing Android apps](https://developer.android.com/training/testing/fundamentals)
+- [Scale tests with Gradle Managed Devices](https://developer.android.com/studio/test/gradle-managed-devices)
+- [Android Test Orchestrator](https://developer.android.com/training/testing/instrumented-tests/androidx-test-tools/runner#use-android-test-orchestrator)
+- [Compose Preview Screenshot Testing](https://developer.android.com/studio/preview/compose-screenshot-testing)
+- [Cash App Paparazzi](https://github.com/cashapp/paparazzi)
+- [Roborazzi Screenshot Testing](https://github.com/takahirom/roborazzi)

@@ -1,0 +1,498 @@
+export const meta = {
+  slug: 'patterns-behavioral-strategy-observer-state-command-chain-repo',
+  title: 'Behavioral & Data Patterns: Strategy, Observer, State, Command, Chain & Repository',
+  module: '5-2-design-patterns',
+  difficulty: 'intermediate',
+  estimatedMinutes: 18,
+  tags: ['strategy', 'observer', 'state', 'command', 'chain-of-responsibility', 'repository', 'di', 'Q116', 'Q117', 'Q120', 'Q121', 'Q122', 'Q124'],
+  prerequisites: ['patterns-fundamentals-categories', 'arch-solid-design-principles'],
+  related: ['patterns-senior-scenarios', 'repository-di', 'mvvm-viewmodel', 'coroutines-stateflow-sharedflow-channels'],
+  isImportant: true,
+  interviewQuestions: ['Q116', 'Q117', 'Q120', 'Q121', 'Q122', 'Q124'],
+  interviewCount: 6,
+  guideGroup: 'GROUP 05',
+  guideTopic: '5.2',
+  order: 5,
+}
+
+# Behavioral & Data Patterns: Strategy, Observer, State, Command, Chain & Repository
+
+## Concept
+Behavioral patterns define how components **swap algorithms, react to changes, enforce valid transitions, queue operations, and pass requests through middleware**, while **Repository** and **Dependency Injection** form the backbone of Android's data layer:
+- **Strategy**: Swaps interchangeable algorithms at runtime behind a common interface or function type.
+- **Observer**: Pushes updates from a producer to reactive subscribers (`StateFlow`, `Flow`, callbacks).
+- **State**: Ties behavior and allowed transitions directly to an object's current lifecycle state.
+- **Command**: Packages an action as a standalone object for queuing, logging, retries, or undo.
+- **Chain of Responsibility**: Passes a request through ordered handlers (like OkHttp interceptors).
+- **Repository + DI**: Hides Room, network, and caches behind a domain interface wired by Hilt/Dagger.
+
+<Callout type="memory" title="Memory Hook: Six Essential Android Patterns">
+- **Strategy** = Swap **how** work runs (discount policy, sort rule).
+- **Observer** = **Notify** listeners (`StateFlow` + `collectAsStateWithLifecycle`).
+- **State** = Guard **which transitions** are valid (`Idle -> Processing -> PendingVerification`).
+- **Command** = **Package** an action as data (undo stack, offline sync queue).
+- **Chain** = **Pipeline** of ordered middleware (OkHttp `Interceptor`, validation chain).
+- **Repository** = **Single data door** hiding Room + Retrofit behind domain models.
+</Callout>
+
+## Why
+Most bloated `ViewModel` and `Repository` classes in legacy Android apps happen because behavior variations sit inside nested `if/else` ladders, UI actions mutate flags without state transition checks, and network/DB sync logic leaks into screens. Mastering these six patterns lets you decompose complex Android workflows cleanly.
+
+## How it works
+
+### 1. Behavioral Patterns & Repository Summary
+
+| Pattern | Problem Solved | Android Realization | Watch-Out |
+| --- | --- | --- | --- |
+| **Strategy** | Branch-heavy interchangeable rules | `DiscountStrategy`, `Comparator`, Compose `Arrangement` | Overkill for a stable 2-branch `when`; use `BigDecimal`/paise for money |
+| **Observer** | Decoupled reactive UI updates | `StateFlow`, `LiveData`, `BroadcastReceiver` | Lifecycle leaks if collected without `repeatOnLifecycle` |
+| **State** | Invalid transitions & impossible state flags | Sealed checkout states + transition reducer/state machine | Sealed classes alone list states—a state machine guards *transitions* |
+| **Command** | Queuing, retrying, logging, or undoing actions | Undo editor actions, WorkManager work requests, MVI intents | Full Command classes are unnecessary for ordinary button clicks |
+| **Chain of Responsibility** | Ordered cross-cutting request pipeline | OkHttp `RealInterceptorChain`, checkout validation steps | Ordering bugs; short-circuiting early changes downstream behavior |
+| **Repository** | Scattered Retrofit/Room/cache calls | `ProductRepository` coordinating SSOT Room + Retrofit | Skip pure pass-through repositories when there is zero caching/mapping |
+
+### 2. Dependency Injection as the Glue
+In Android apps, **Dependency Injection (Hilt/Dagger)** binds concrete implementations to `Repository`, `Strategy`, and `Interceptor` abstractions, scopes them to `SingletonComponent` or `ViewModelComponent`, and keeps tests fast with constructor-injected fakes. (See [Repository Pattern & DI](/topics/repository-di) for full Hilt/Koin wiring.)
+
+## Code example
+```kotlin
+// Quick preview showing Chain of Responsibility + State Machine collaboration
+
+sealed interface CheckoutStep {
+    data object Idle : CheckoutStep
+    data class Processing(val idempotencyKey: String) : CheckoutStep
+    data class Confirmed(val orderId: String) : CheckoutStep
+}
+
+interface ValidationHandler {
+    fun validate(orderId: String): String? // null = valid, String = rejection reason
+}
+
+class ValidationPipeline(private val handlers: List<ValidationHandler>) {
+    fun runAll(orderId: String): String? =
+        handlers.firstNotNullOfOrNull { it.validate(orderId) }
+}
+```
+
+## Common mistakes & Best practices
+- **Using `Double` for currency in Strategy examples**: Floating-point rounding errors corrupt financial totals—store amounts in minor units (`Long` paise/cents) or `BigDecimal`.
+- **Collecting Flow with `launchWhenStarted` or bare `lifecycleScope.launch`**: Continues upstream collection in background; always use `collectAsStateWithLifecycle()` or `repeatOnLifecycle(Lifecycle.State.STARTED)`.
+- **Confusing State Pattern with an enum flag**: An enum doesn't stop `Failed` from jumping directly to `Confirmed`; an explicit transition function rejects invalid edges.
+
+## Internals & performance
+- **Observer (`StateFlow`) internals**: `MutableStateFlow` uses an atomic Compare-And-Swap (`CAS`) loop inside `.update {}` and checks structural equality (`equals()`) to conflate duplicate values—avoiding unnecessary Compose recompositions.
+- **Chain of Responsibility (`RealInterceptorChain`)**: OkHttp creates a chain object per hop (`chain.proceed(request)`), enabling pre-call header decoration and post-call response inspection/retries cleanly on the call stack.
+
+## Interview Q&A
+
+### Q116. Explain Strategy Pattern.
+The **Strategy Pattern** encapsulates interchangeable algorithms behind a common interface (or Kotlin `fun interface` / lambda) so callers can switch behavior at runtime without sprawling `if/when` conditionals. For example, a shopping cart delegates discount math to a `DiscountStrategy` (`NoDiscount`, `PercentageDiscount`, `FlatCouponDiscount`) without knowing which formula executes.
+
+**Trade-off:** Strategy improves Open/Closed extensibility and isolated unit testing of each pricing rule. However, creating separate strategy classes for trivial one-line logic creates class clutter—use Kotlin function types (`(Long) -> Long`) for stateless rules, and represent monetary values in `Long` paise or `BigDecimal` rather than `Double`.
+
+#### Simple Example
+```kotlin
+fun interface DiscountStrategy {
+    fun discountPaise(subtotalPaise: Long): Long
+}
+
+val noDiscount = DiscountStrategy { 0L }
+val tenPercentOff = DiscountStrategy { subtotal -> (subtotal * 10) / 100 }
+
+fun payableAmount(subtotalPaise: Long, strategy: DiscountStrategy): Long =
+    (subtotalPaise - strategy.discountPaise(subtotalPaise)).coerceAtLeast(0L)
+```
+
+#### Mid-Level Example
+```kotlin
+interface SortStrategy {
+    fun sort(items: List<Product>): List<Product>
+}
+
+class PriceLowToHighStrategy : SortStrategy {
+    override fun sort(items: List<Product>) = items.sortedBy { it.pricePaise }
+}
+
+class RatingHighToLowStrategy : SortStrategy {
+    override fun sort(items: List<Product>) = items.sortedByDescending { it.rating }
+}
+
+class CatalogSorter(private var strategy: SortStrategy) {
+    fun setStrategy(newStrategy: SortStrategy) { strategy = newStrategy }
+    fun apply(items: List<Product>): List<Product> = strategy.sort(items)
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Strategy selection combined with capped stacking & audit breakdown
+data class PricingBreakdown(val finalPaise: Long, val appliedRule: String)
+
+interface TieredPricingStrategy {
+    val ruleName: String
+    fun isEligible(userTier: String, subtotalPaise: Long): Boolean
+    fun computeFinal(subtotalPaise: Long): Long
+}
+
+class VipCappedDiscountStrategy(
+    private val percent: Int,
+    private val maxDiscountPaise: Long
+) : TieredPricingStrategy {
+    override val ruleName = "VIP_${percent}PCT_CAP"
+    override fun isEligible(userTier: String, subtotalPaise: Long) = userTier == "GOLD" && subtotalPaise >= 100_00
+    override fun computeFinal(subtotalPaise: Long): Long {
+        val rawDiscount = (subtotalPaise * percent) / 100
+        return subtotalPaise - rawDiscount.coerceAtMost(maxDiscountPaise)
+    }
+}
+
+class PricingEngine(private val strategies: List<TieredPricingStrategy>) {
+    fun bestOffer(userTier: String, subtotalPaise: Long): PricingBreakdown {
+        val winner = strategies
+            .filter { it.isEligible(userTier, subtotalPaise) }
+            .minByOrNull { it.computeFinal(subtotalPaise) }
+        return if (winner == null) PricingBreakdown(subtotalPaise, "STANDARD")
+        else PricingBreakdown(winner.computeFinal(subtotalPaise), winner.ruleName)
+    }
+}
+```
+
+### Q117. Explain Observer Pattern.
+The **Observer Pattern** establishes a one-to-many dependency where a **subject** publishes state updates and decoupled **observers** automatically react without the subject hardcoding UI details. On Android, `StateFlow`, `SharedFlow`, `LiveData`, and listener callbacks implement this pattern.
+
+**Senior engineering rules:** Always couple UI observation to the component lifecycle (`collectAsStateWithLifecycle()` in Compose or `repeatOnLifecycle(STARTED)` in Views) so backgrounded screens stop burning CPU and battery. **Trade-off:** Reactive observer graphs can obscure causal chains or duplicate notifications if state ownership and cold-vs-hot semantics aren't explicitly designed.
+
+#### Simple Example
+```kotlin
+class PriceTicker {
+    private val observers = mutableListOf<(Long) -> Unit>()
+    fun subscribe(observer: (Long) -> Unit) { observers += observer }
+    fun updatePrice(newPaise: Long) { observers.forEach { it(newPaise) } }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Modern Kotlin StateFlow Observer in ViewModel + lifecycle-aware Compose collector
+class CartBadgeViewModel {
+    private val _count = kotlinx.coroutines.flow.MutableStateFlow(0)
+    val count: kotlinx.coroutines.flow.StateFlow<Int> = _count
+
+    fun onItemAdded() { _count.value += 1 }
+}
+
+// In Compose UI:
+// val badgeCount by viewModel.count.collectAsStateWithLifecycle()
+```
+
+#### Complex / Production Example
+```kotlin
+// Avoiding callback leaks and supporting structured cancellation with callbackFlow
+interface ConnectivityMonitor {
+    fun observeIsOnline(): kotlinx.coroutines.flow.Flow<Boolean>
+}
+
+class AndroidConnectivityObserver(
+    private val connectivityManager: android.net.ConnectivityManager
+) : ConnectivityMonitor {
+    override fun observeIsOnline(): kotlinx.coroutines.flow.Flow<Boolean> =
+        kotlinx.coroutines.flow.callbackFlow {
+            val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) { trySend(true) }
+                override fun onLost(network: android.net.Network) { trySend(false) }
+            }
+            connectivityManager.registerDefaultNetworkCallback(callback)
+            // Automatically unregisters when UI stops collecting (repeatOnLifecycle / viewModelScope cancel)
+            awaitClose { connectivityManager.unregisterNetworkCallback(callback) }
+        }.distinctUntilChanged()
+}
+```
+
+### Q120. Explain State Pattern.
+The **State Pattern** encapsulates state-specific behavior and allowed transitions inside explicit state representations instead of scattering boolean flags (`isLoading`, `isRetrying`, `isVerifying`) and fragile `if/else` guards everywhere. In Android payments or media players, states like `Idle`, `Processing`, `PendingVerification`, `Success`, and `Failed` determine strictly which user actions are valid.
+
+**Senior insight:** Listing possible states with a Kotlin `sealed interface` is only half the pattern—a real **state machine** also enforces **valid transition edges** (for example, rejecting a duplicate `PayClicked` event while already `Processing` and allowing `VerificationCompleted` only from `PendingVerification`).
+
+#### Simple Example
+```kotlin
+sealed interface OrderState {
+    data object Draft : OrderState
+    data object Paid : OrderState
+    data object Shipped : OrderState
+}
+
+fun nextState(current: OrderState): OrderState = when (current) {
+    OrderState.Draft -> OrderState.Paid
+    OrderState.Paid -> OrderState.Shipped
+    OrderState.Shipped -> OrderState.Shipped
+}
+```
+
+#### Mid-Level Example
+```kotlin
+sealed interface CheckoutState {
+    data object Idle : CheckoutState
+    data class Processing(val attemptId: String) : CheckoutState
+    data class PendingVerification(val orderId: String) : CheckoutState
+    data class Success(val receiptId: String) : CheckoutState
+    data class Failed(val message: String) : CheckoutState
+}
+
+sealed interface CheckoutEvent {
+    data class StartPay(val attemptId: String) : CheckoutEvent
+    data class GatewayTimeout(val orderId: String) : CheckoutEvent
+    data class Verified(val receiptId: String) : CheckoutEvent
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Explicit finite state machine rejecting invalid transitions & double-charge races
+class CheckoutStateMachine {
+    fun transition(state: CheckoutState, event: CheckoutEvent): CheckoutState = when (state) {
+        CheckoutState.Idle -> when (event) {
+            is CheckoutEvent.StartPay -> CheckoutState.Processing(event.attemptId)
+            else -> state // Ignore out-of-order events safely
+        }
+        is CheckoutState.Processing -> when (event) {
+            is CheckoutEvent.GatewayTimeout -> CheckoutState.PendingVerification(event.orderId)
+            is CheckoutEvent.Verified -> CheckoutState.Success(event.receiptId)
+            is CheckoutEvent.StartPay -> state // Prevent double-charge while Processing!
+        }
+        is CheckoutState.PendingVerification -> when (event) {
+            is CheckoutEvent.Verified -> CheckoutState.Success(event.receiptId)
+            else -> state
+        }
+        is CheckoutState.Success, is CheckoutState.Failed -> state // Terminal states
+    }
+}
+```
+
+### Q121. Explain Command Pattern.
+The **Command Pattern** turns an action or request into a self-contained object containing all parameters needed to execute it, decoupling the caller that triggers the request from the receiver that performs it. Because requests become data, you can queue them, log them, retry them after network recovery, or maintain an undo/redo stack.
+
+**Trade-off:** Don't wrap every simple button click in a heavyweight Command class—ordinary Compose callbacks or MVI sealed intents are sufficient. Reach for full Command objects when operations need **deferred execution, offline persistence, batching, or undo/redo**.
+
+#### Simple Example
+```kotlin
+interface EditorCommand {
+    fun execute()
+    fun undo()
+}
+
+class AppendTextCommand(private val buffer: StringBuilder, private val text: String) : EditorCommand {
+    override fun execute() { buffer.append(text) }
+    override fun undo() { buffer.delete(buffer.length - text.length, buffer.length) }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Command objects managed inside an undoable Compose drawing/editing stack
+class CommandHistory {
+    private val undoStack = ArrayDeque<EditorCommand>()
+    fun run(cmd: EditorCommand) {
+        cmd.execute()
+        undoStack.addLast(cmd)
+    }
+    fun undoLast() {
+        undoStack.removeLastOrNull()?.undo()
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Offline-resilient serialized Command pattern persisted & replayed sequentially
+sealed interface SyncCommand {
+    val commandId: String
+    data class UpdateCartQuantity(override val commandId: String, val sku: String, val qty: Int) : SyncCommand
+    data class ApplyCoupon(override val commandId: String, val code: String) : SyncCommand
+}
+
+class OfflineCommandProcessor(private val api: CartSyncApi) {
+    suspend fun replayQueue(pending: List<SyncCommand>): List<String> {
+        val completedIds = mutableListOf<String>()
+        for (cmd in pending) {
+            val ok = when (cmd) {
+                is SyncCommand.UpdateCartQuantity -> api.setQty(cmd.commandId, cmd.sku, cmd.qty)
+                is SyncCommand.ApplyCoupon -> api.applyCoupon(cmd.commandId, cmd.code)
+            }
+            if (!ok) break // Preserve strict causal ordering on transient error
+            completedIds += cmd.commandId
+        }
+        return completedIds
+    }
+}
+```
+
+### Q122. Explain Chain of Responsibility.
+**Chain of Responsibility** passes a request sequentially through a chain of independent handlers, where each handler can inspect/transform the request, handle it completely, or forward it to the next link. On Android, **OkHttp `Interceptor` chains** (`AuthInterceptor -> RetryInterceptor -> LoggingInterceptor`) and multi-step checkout validation pipelines are classic implementations.
+
+**Trade-off:** Chains keep each step cleanly separated and reusable, **but handler order is critical**—placing a logging interceptor before vs after auth/compression changes what gets logged, and a handler that forgets to call `chain.proceed(...)` silently terminates downstream processing.
+
+#### Simple Example
+```kotlin
+interface RuleCheck {
+    fun check(orderTotalPaise: Long): String?
+}
+
+class MinimumOrderRule : RuleCheck {
+    override fun check(orderTotalPaise: Long) = if (orderTotalPaise < 100_00) "Min order ₹100" else null
+}
+
+class MaxCodRule : RuleCheck {
+    override fun check(orderTotalPaise: Long) = if (orderTotalPaise > 50_000_00) "COD limit ₹50,000" else null
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// OkHttp-style recursive Chain of Responsibility
+interface RequestChain {
+    val payload: String
+    fun proceed(updatedPayload: String): String
+}
+
+fun interface Middleware {
+    fun handle(chain: RequestChain): String
+}
+
+class RealChain(
+    private val middlewares: List<Middleware>,
+    private val index: Int,
+    override val payload: String,
+    private val terminal: (String) -> String
+) : RequestChain {
+    override fun proceed(updatedPayload: String): String {
+        if (index >= middlewares.size) return terminal(updatedPayload)
+        val next = RealChain(middlewares, index + 1, updatedPayload, terminal)
+        return middlewares[index].handle(next)
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production OkHttp Interceptor Chain: Auth header injection + transparent single-flight 401 refresh
+class TokenInterceptor(private val tokenStore: TokenStore) : okhttp3.Interceptor {
+    override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
+        val original = chain.request()
+        val authed = original.newBuilder()
+            .header("Authorization", "Bearer ${tokenStore.currentAccessToken()}")
+            .build()
+        val response = chain.proceed(authed)
+
+        if (response.code != 401) return response
+        response.close()
+
+        // Synchronized refresh prevents N parallel 401s from triggering N refresh calls
+        val freshToken = tokenStore.refreshBlockingIfNeeded(staleToken = tokenStore.currentAccessToken())
+            ?: return chain.proceed(original)
+
+        val retried = original.newBuilder()
+            .header("Authorization", "Bearer $freshToken")
+            .build()
+        return chain.proceed(retried)
+    }
+}
+```
+
+### Q124. Explain Repository Pattern.
+The **Repository Pattern** exposes a clean, domain-oriented API for reading and mutating data while hiding whether records come from Room, Retrofit, DataStore, or an in-memory LRU cache. ViewModels and UseCases depend on a `ProductRepository` interface without importing SQL DAOs or HTTP DTOs.
+
+**Trade-off:** Repository enforces a Single Source of Truth (SSOT) and simplifies testing via in-memory fakes. However, creating boilerplate `FooRepository` + `FooRepositoryImpl` wrappers around every trivial one-shot endpoint with zero caching or mapping adds unnecessary indirection—design repositories around **cohesive domain aggregates** (`CatalogRepository`, `CartRepository`), not 1-to-1 per REST path.
+
+#### Simple Example
+```kotlin
+interface UserRepository {
+    suspend fun getDisplayName(userId: String): String
+}
+
+class InMemoryUserRepository : UserRepository {
+    private val users = mapOf("u1" to "Aarav", "u2" to "Diya")
+    override suspend fun getDisplayName(userId: String): String = users[userId] ?: "Guest"
+}
+```
+
+#### Mid-Level Example
+```kotlin
+interface ProductRepository {
+    fun observeProducts(): kotlinx.coroutines.flow.Flow<List<Product>>
+    suspend fun refreshProducts()
+}
+
+class OfflineFirstProductRepository(
+    private val dao: ProductDao,
+    private val api: ProductApi
+) : ProductRepository {
+    // Room acts as Single Source of Truth
+    override fun observeProducts() = dao.observeAll().map { entities -> entities.map { it.toDomain() } }
+
+    override suspend fun refreshProducts() {
+        val remote = api.fetchProducts()
+        dao.replaceAll(remote.map { it.toEntity() })
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Repository with CancellationException safety, stale-while-revalidate & atomic Room write
+sealed interface SyncResult {
+    data object Updated : SyncResult
+    data class FallbackToCache(val reason: String) : SyncResult
+}
+
+class ResilientCatalogRepository(
+    private val api: ProductApi,
+    private val dao: ProductDao,
+    private val clock: () -> Long
+) {
+    fun observeCatalog(): kotlinx.coroutines.flow.Flow<List<Product>> =
+        dao.observeAll().map { list -> list.map { it.toDomain() } }
+
+    suspend fun syncIfStale(maxAgeMs: Long = 300_000L): SyncResult {
+        val lastUpdated = dao.lastSyncEpochMs() ?: 0L
+        if (clock() - lastUpdated < maxAgeMs) return SyncResult.Updated
+
+        return try {
+            val remoteDtos = api.fetchCatalog()
+            dao.replaceCatalogTransaction(remoteDtos.map { it.toEntity() }, syncedAt = clock())
+            SyncResult.Updated
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e // Never swallow structured concurrency cancellation!
+        } catch (e: Exception) {
+            SyncResult.FallbackToCache(e.message ?: "Network error")
+        }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Behavioral & Repository Patterns">
+"Strategy swaps algorithms like discount rules; Observer pushes state updates via lifecycle-aware `StateFlow`; State enforces valid transitions in workflows like checkout; Command packages actions for queueing or undo; Chain of Responsibility handles ordered middleware like OkHttp interceptors; and Repository hides Room, network, and cache behind a domain interface wired cleanly with Hilt DI."
+</Callout>
+
+## Quick revision
+- **Strategy**: Interchangeable algorithms (`BigDecimal`/paise for money, Kotlin lambdas for stateless logic).
+- **Observer**: `StateFlow` + `collectAsStateWithLifecycle()` / `repeatOnLifecycle` prevents background leaks.
+- **State**: Explicit transition checks stop double-clicks or invalid jumps (`Idle -> Processing -> PendingVerification`).
+- **Command**: Encapsulated queueable/undoable operations; **Chain**: ordered middleware pipeline (`OkHttp`).
+- **Repository**: Domain-facing data abstraction enforcing Single Source of Truth + Cancellation safety.
+
+<QuickCheck
+  question={'In a production Checkout workflow, why is a state machine stronger than merely defining a sealed interface of states?'}
+  options={[
+    "A sealed interface cannot hold data classes in Kotlin",
+    "A state machine explicitly defines valid transition edges and rejects illegal events (like starting payment twice while Processing)",
+    "A state machine automatically saves state across process death without SavedStateHandle",
+    "A sealed interface cannot be collected from Compose"
+  ]}
+  correctIndex={1}
+  explanation="A sealed interface defines what states exist, whereas a state machine enforces which events are allowed in each state—blocking duplicate charge attempts or out-of-order callbacks."
+/>
+
+## References
+- [Guide to app architecture — Data layer](https://developer.android.com/topic/architecture/data-layer)
+- [OkHttp Interceptors (Chain of Responsibility)](https://square.github.io/okhttp/features/interceptors/)
+- [Behavioral Design Patterns (Refactoring Guru)](https://refactoring.guru/design-patterns/behavioral-patterns)

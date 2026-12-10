@@ -430,3 +430,64 @@ Use this file to persist context across tasks. Always read this before making up
 - **Goal**: Create a new commit with updated `GEMINI.md` and `.agents/memory/MEMORY.md` using `Devesh Ailani <devesh.ailani@gmail.com>`, and push to `origin/main`.
 - **Included Changes**: `GEMINI.md`, `.agents/memory/MEMORY.md`.
 - **Pending**: None.
+
+## 2026-12-09 — Create Topic-Wise Android Interview Study Guide Markdown
+- **Goal**: Read `docs/topics.txt`, `docs/doc-1.docx` (`Q1–Q70`), `docs/doc-2.docx` (`Q71–Q104` + Machine Coding + Extra DSA), and `docs/doc-3.docx` (`Q105–Q127`), organize all topic groups, topics, and subtopics, and map/embed every interview question & answer into a single self-contained Markdown guide.
+- **Files Created / Modified**:
+  - Created [`docs/android-interview-topic-wise-guide.md`](file:///Users/devesh/Desktop/web/compose/docs/android-interview-topic-wise-guide.md) (`4,427` lines) covering all `18` original Groups (`123` Topics, `1,119` Subtopics from `docs/topics.txt`), plus **Group 19: AI for Android Developers** (`19.1–19.3`, `Q71–Q84`) and missing subtopics (`Simple Factory`, `Factory Method`, `State`, `Chain of Responsibility`, `Payment Idempotency`, `Scalable Checkout`, Machine Coding & DSA prep sections), with full Q&As, Kotlin code blocks, tables, Big-O notation, cross-links, and a `1–127` + MC/DSA Master Index.
+  - Updated `.agents/memory/MEMORY.md`.
+- **Verification**: Audited `100%` coverage of all `18` Groups/`123` Topics/`1,119` Subtopics from `docs/topics.txt`, `127/127` unique questions (`Q1–Q127`) with `0` missing/duplicates, `837` internal anchor links (`0` broken), balanced code fences (`98` fence markers), and zero leftover HTML-export artifacts; changes left uncommitted per project git rules.
+- **Pending**: Commit/push when explicitly requested by user.
+
+## 2026-12-09 — Verify All `.docx` Questions Present in Topic-Wise Guide (No Code Changes)
+- **Goal**: Confirm whether every question across `docs/doc-1.docx`, `docs/doc-2.docx`, and `docs/doc-3.docx` is present in `docs/android-interview-topic-wise-guide.md`.
+- **Result**: Verified **Yes** — `127/127` numbered questions (`Q1–Q127`), all `23` inline `?` follow-ups, all Machine Coding problems (`MC-1..5` + `7` additional exercises + Product Listing spec), and all `12` extra DSA problems are present (`0` missing).
+- **Files Modified**: `.agents/memory/MEMORY.md` (task log only).
+- **Pending**: None.
+
+## 2026-12-09 — Verify No Extra Questions Added to Topic-Wise Guide (No Code Changes)
+- **Goal**: Confirm whether `docs/android-interview-topic-wise-guide.md` contains any extra questions outside `docs/doc-1.docx`, `docs/doc-2.docx`, `docs/doc-3.docx`, and `docs/topics.txt`.
+- **Result**: Verified **No** — `0` extra `Q#` headings (`127/127` match `.docx`), `0` extra `MC-#` headings (`5/5` match `.docx`), and `0` extra `?` lines outside source `.docx` and `topics.txt` files.
+- **Files Modified**: `.agents/memory/MEMORY.md` (task log only).
+- **Pending**: None.
+
+## 2026-12-09 — Create Phased Plan to Re-Organize & Upgrade Tutorial From Topic-Wise Guide
+- **Goal**: Audit `src/` against `docs/android-interview-topic-wise-guide.md` (`19` Groups, `126` Topics, `Q1–Q127`, `MC-1..5`, `DSA-1..12`) and produce an ordered, parallelized, easy-to-validate execution plan before modifying any application files.
+- **Artifact Created**: `implementation_plan.md` (Phases `0–7` covering Schema/Star UI/Validator foundation, parallel Wave `1–5` track updates/creations after web research, off-guide Q&A pruning, Simple/Mid/Complex examples, and final audit/build/browser QA).
+- **Files Modified**: `.agents/memory/MEMORY.md` (task log only; zero `src/` edits made yet).
+- **Pending**: User approval/decisions on legacy slug redirects, cohesive lesson granularity (`~140–165` lessons), off-guide `## Interview Q&A` pruning, and transitioning `"coming-soon"` cards into the `19` Guide Groups.
+
+## 2026-12-10 — Implementation Progress Audit (Phases 0–3 Complete; Waves 3–5 Pending) & Build Check
+- **Goal**: Verify production build (`npm run build`), lint (`npm run lint`), dev server (`npm run dev`), and audit exact progress against `implementation_plan.md` (Phases `0–7`) after Wave 2 subagents stopped mid-run.
+- **Completed & Verified**:
+  - **Phase 0 & Phase 1**: Schema (`isImportant`, `interviewQuestions`, `guideGroup`, `guideTopic`), 19-Group navigation & registry (`src/utils/subjects.ts`, `src/utils/content.ts`, `src/utils/modules.ts`, `src/utils/search.ts`), Star (`★`) badges (`src/components/ImportantBadge.tsx`, `HomePage.tsx`, `SubjectCurriculumPage.tsx`, `Sidebar.tsx`, `TopicPage.tsx`, `SearchModal.tsx`, `BookmarksPage.tsx`, `ProgressPage.tsx`, `SubjectIcon.tsx`, `ttsTextProcessor.ts`), `AndroidGuideDiagram.tsx`, updated formatting template, and `.agents/skills/droidhub-roadmap-curriculum/scripts/audit_guide_alignment.mjs`.
+  - **Phase 2 (Wave 1 — `GROUP 01, 02, 09`)**: `100` lessons across `23` topic modules (`1.1–1.6`, `2.1–2.6`, `9.1–9.11`), `23` ★ starred lessons, `28` unique guide questions (`Q1–Q20`, `Q38–Q45`), `0` errors in `audit_guide_alignment.mjs`, plus non-Compose modules relocated out of `src/content/modules/`.
+  - **Phase 3 (Wave 2 — `GROUP 03, 04, 05, 11, 16`)**: All `5` Groups on disk actually pass `audit_guide_alignment.mjs` with `0` errors (`44` lessons across `34` topic modules, `23` ★ starred, `43` unique guide questions: `Q21–Q25`, `Q27–Q37`, `Q50`, `Q52–Q54`, `Q105–Q127`).
+  - **Pre-relocated Placeholders**: `database-offline/6-3-room-database/room-datastore-persistence.mdx` (`GROUP 06`) and `networking-api/7-2-retrofit/networking-retrofit-coil.mdx` (`GROUP 07`) moved from Compose (`interviewQuestions: []`).
+- **Verification**:
+  - `verify_topics.mjs`: Passed across `146` unique slugs (`0` errors).
+  - `audit_guide_alignment.mjs --groups 01,02,03,04,05,09,11,16`: `8/8` implemented Groups (`144` lessons, `46` ★ starred, `71` unique questions) passed `100%`.
+  - Full `audit_guide_alignment.mjs` across all `19` Groups: `71 / 134` guide items covered (`53.0%`), `63` `missing-guide-question` errors across remaining Phases `4–6` (`GROUP 06, 07, 08, 10, 12, 13, 14, 15, 17, 18, 19`).
+  - `npm run lint`: Passed (`0` errors, `11` warnings); `npm run build` (`tsc -b && vite build`): Passed (`2348` modules, `1.33s`); `npm run dev` running on `http://localhost:5173/`.
+- **Pending**: Phases `4` (Wave 3: `GROUP 06, 07, 08, 10, 12`), `5` (Wave 4: `GROUP 13, 14, 15, 19`), `6` (Wave 5: `GROUP 17, 18`), and `7` (Final full audit, build, browser QA).
+
+## 2026-12-10 — Complete Phase 4 (Wave 3: GROUP 06, 07, 08, 10, 12)
+- **Goal**: Author and upgrade all Wave 3 tracks (`GROUP 06` Database & Offline-First, `GROUP 07` Networking & API Integration, `GROUP 08` Background Processing & WorkManager, `GROUP 10` Android Security & APK Optimization, `GROUP 12` Testing & Code Quality) with 2025/2026 Android updates, zero off-guide Q&As, ★ metadata, and Simple/Mid-Level/Complex examples.
+- **Files Created / Modified**:
+  - `src/content/database-offline/` (`7` modules, `7` lessons, `1` ★ starred: `Q47, Q48` — preserved `room-datastore-persistence` slug while upgrading in-place).
+  - `src/content/networking-api/` (`7` modules, `8` lessons, `3` ★ starred: `Q46, Q49, Q51` — preserved `networking-retrofit-coil` slug while upgrading in-place).
+  - `src/content/background-workmanager/` (`4` modules, `4` lessons, `1` ★ starred: `Q26` — includes Android 14–16 FGS timeout caps).
+  - `src/content/security-apk/` (`5` modules, `5` lessons, `2` ★ starred: `Q55, Q56` — covers `EncryptedSharedPreferences` deprecation -> DataStore + Tink + Keystore, R8 Full Mode, 16 KB ELF page size alignment).
+  - `src/content/testing-quality/` (`6` modules, `6` lessons, `3` ★ starred: `Q57, Q58, Q59` — covers MockK, Turbine, `runTest`, Paparazzi/Roborazzi, Detekt/Lint).
+  - `src/utils/subjects.ts` — Updated `startSlug` pointers for all 5 Wave 3 subjects to their first module lesson slugs (`db-fundamentals-sql-joins-normalization`, `networking-http-rest-oauth-multipart`, `background-execution-doze-services-limits`, `security-keystore-tink-ssl-owasp`, `testing-fundamentals-pyramid-tdd`).
+- **Verification**:
+  - `verify_topics.mjs`: Passed (`174` unique slugs, `0` errors).
+  - `audit_guide_alignment.mjs --groups 01,02,03,04,05,06,07,08,09,10,11,12,16`: **100% PASSED** across `13/19` Groups (`174` lessons, `56` ★ starred, `82` unique guide questions, `0` errors).
+  - Full `audit_guide_alignment.mjs`: `82 / 134` (`61.2%`) covered; remaining `52` items are strictly in Phases `5–6` (`GROUP 13, 14, 15, 17, 18, 19`).
+  - `npm run lint`: Passed (`0` errors, `11` warnings); `npm run build`: Passed (`2,376` modules, `1.58s`); `npm run dev` running on `http://localhost:5173/`.
+- **Pending**: Phase `5` (Wave 4: `GROUP 13, 14, 15, 19`), Phase `6` (Wave 5: `GROUP 17, 18`), and Phase `7` (Final full audit, build, browser QA).
+
+## 2026-12-10 — Commit & Push Phases 0–4 DroidHub Curriculum Re-Organization
+- **Goal**: Restore linear history atop `origin/main` (`c1ad9d8`, undoing local amend `fc17dd2` cleanly via `git reset --soft c1ad9d8`), create a new commit using `Devesh Ailani <devesh.ailani@gmail.com>` covering `docs/android-interview-topic-wise-guide.md` and Phases `0–4` (`13/19` Groups, `174` lessons, `82` Qs, Star badge UI & validator), and push to `origin/main`.
+- **Included Changes**: `GEMINI.md`, `docs/android-interview-topic-wise-guide.md`, `.agents/`, `src/`.
+- **Pending**: Phase `5` (Wave 4: `GROUP 13, 14, 15, 19`), Phase `6` (Wave 5: `GROUP 17, 18`), and Phase `7` (Final full audit, build, browser QA).

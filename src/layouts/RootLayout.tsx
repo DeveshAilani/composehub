@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom'
 import { useLayout } from '../contexts/LayoutContext'
 import { getAllSubjectModules, getModulesBySubject, getTopicEntry } from '../utils/modules'
 import {
+  SUBJECTS,
   getSavedActiveSubject,
   isActiveSubjectSlug,
   saveActiveSubject,
@@ -34,6 +35,12 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     if (pathname.startsWith('/subjects/')) {
       const candidate = pathname.replace('/subjects/', '').split('/')[0]
       if (isActiveSubjectSlug(candidate)) return candidate
+    }
+    const groupMatch = pathname.match(/^\/group-(\d{2})\/?$/)
+    if (groupMatch) {
+      const gnum = parseInt(groupMatch[1], 10)
+      const byGroup = SUBJECTS.find((s) => s.groupNumber === gnum)
+      if (byGroup) return byGroup.slug
     }
     if (pathname === '/kotlin') return 'kotlin'
     if (pathname === '/compose') return 'jetpack-compose'

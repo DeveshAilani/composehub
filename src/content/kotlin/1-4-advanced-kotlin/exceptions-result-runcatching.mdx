@@ -1,0 +1,117 @@
+export const meta = {
+  slug: 'exceptions-result-runcatching',
+  title: 'Exceptions, Result<T>, runCatching & CancellationException Trap',
+  module: '1-4-advanced-kotlin',
+  difficulty: 'intermediate',
+  estimatedMinutes: 9,
+  tags: ['exceptions', 'result', 'runcatching', 'cancellationexception', 'preconditions', 'sealed'],
+  prerequisites: ['kotlin-type-hierarchy', 'data-enum-sealed'],
+  related: ['coroutines-structured-concurrency', 'coroutines-exceptions-channels-flow'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.4',
+  order: 11,
+}
+
+# Exceptions, `Result<T>`, `runCatching` & `CancellationException` Trap
+
+## Concept
+Kotlin has **no checked exceptions** (`throws` is optional via `@Throws` only for Java interop), evaluates `try/catch` as an **expression**, ships semantic preconditions (`require`, `check`, `error`), and wraps fallible results in **`Result<T>`** via `runCatching`. However, using `runCatching` blindly inside **coroutines** causes a major production bug: **swallowing `CancellationException`**.
+
+<Callout type="memory" title="Memory Hook: Preconditions for Bugs, Sealed/Result for Expected Failures">
+- **Caller bug / bad arguments**: `require()` / `requireNotNull()` (`IllegalArgumentException`).
+- **Invalid internal state**: `check()` / `checkNotNull()` / `error()` (`IllegalStateException`).
+- **Expected domain/network failure**: `sealed interface AppResult<out T>` or cancellation-safe `Result<T>`.
+- **Coroutine rule**: Always rethrow `CancellationException` inside generic `catch (t: Throwable)` or `runCatching`.
+</Callout>
+
+## Why
+Java's checked exceptions encouraged empty `catch (IOException e) { }` blocks and clunky lambda wrappers. Kotlin drops checked exceptions and lets APIs model expected errors cleanly in the type system—provided coroutine cancellation signals aren't accidentally caught and suppressed.
+
+## How it works
+
+### 1. Unchecked Exceptions & `try` as Expression
+`val parsed = try { str.toInt() } catch (_: NumberFormatException) { null }` evaluates directly to a value. Annotate Kotlin methods with `@Throws(IOException::class)` only when Java callers expect a checked exception signature.
+
+### 2. Precondition Helpers
+- `require(condition)` / `requireNotNull(x)` → throws `IllegalArgumentException` for invalid inputs.
+- `check(condition)` / `checkNotNull(x)` → throws `IllegalStateException` for invalid internal object state.
+- `error("message")` → throws `IllegalStateException` directly with return type `Nothing`.
+
+### 3. `Result<T>` (`@JvmInline value class`) & `runCatching`
+`Result<T>` wraps success `T` or `Failure(Throwable)` without allocating a wrapper object on success in most local calls, offering `.getOrNull()`, `.getOrElse { }`, `.mapCatching { }`, `.recover { }`, and `.fold(...)`.
+
+### 4. The `runCatching` + Coroutine Cancellation Trap
+`runCatching { ... }` catches **`Throwable`**, which includes **`CancellationException`**. When a user navigates away and `viewModelScope` cancels an in-flight call, `runCatching` turns `CancellationException` into `Result.failure(CancellationException)`, preventing clean coroutine cancellation and risking phantom error banners on screen.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CancellationException
+
+// 1. Preconditions: clear semantic failure contracts
+fun applyCoupon(code: String, cartCount: Int) {
+    require(code.isNotBlank()) { "Coupon code cannot be blank" }
+    check(cartCount > 0) { "Cannot apply coupon to an empty cart" }
+}
+
+// 2. DANGEROUS inside suspend functions: swallows CancellationException!
+suspend fun badFetchProducts(fetch: suspend () -> List<String>): Result<List<String>> =
+    runCatching { fetch() }
+
+// 3. SAFE suspend helper: explicitly rethrow CancellationException
+suspend inline fun <T> suspendRunCatching(block: () -> T): Result<T> = try {
+    Result.success(block())
+} catch (c: CancellationException) {
+    throw c
+} catch (t: Throwable) {
+    Result.failure(t)
+}
+
+// 4. Typed domain errors (preferred over generic Throwable in repositories)
+sealed interface NetworkResult<out T> {
+    data class Success<T>(val data: T) : NetworkResult<T>
+    data object Unauthorized : NetworkResult<Nothing>
+    data object Offline : NetworkResult<Nothing>
+    data class ServerError(val code: Int) : NetworkResult<Nothing>
+}
+```
+
+## Real-world search cancellation scenario
+When a user types `"Ray"` and quickly types `"Ray-Ban"`, `flatMapLatest` cancels the earlier search job mid-flight. Wrapping `api.search(query)` in plain `runCatching` catches `CancellationException` and briefly flashes `"Something went wrong"` in the UI! Using `suspendRunCatching` or a typed `NetworkResult` wrapper that rethrows `CancellationException` eliminates ghost cancellation errors.
+
+<Callout type="takeaway" title="Key Summary: Why runCatching Is Unsafe in Coroutines">
+`runCatching` catches every `Throwable`—including `CancellationException`, which Kotlin coroutines throw to enforce structured cancellation. Catching it suppresses cancellation and can trigger spurious error states. Always rethrow `CancellationException` explicitly inside suspending error handlers, and favor typed `sealed interface` results in repositories.
+</Callout>
+
+## Common mistakes & Best practices
+- **Swallowing `CancellationException` inside `suspend` code**: `runCatching` and `catch (e: Exception)` break structured concurrency unless you explicitly rethrow `CancellationException`.
+- **Confusing `Result.map` vs `Result.mapCatching`**: `map` lets exceptions inside its transform lambda escape uncaught, whereas `mapCatching` captures transform exceptions into `Result.failure`.
+- **Throwing exceptions for normal control flow**: Generating JVM stack traces is costly (~microseconds + allocations). Return `null` or a `sealed interface` for expected cases like "cache miss" or "not found".
+
+## Internals & performance
+- `kotlin.Result<T>` is a **`@JvmInline value class`** (stable since Kotlin 1.5), avoiding wrapper allocation on successful local returns while boxing only `Failure` or nullable/generic usages.
+
+## Quick revision
+- All Kotlin exceptions are unchecked; `try/catch` is an expression.
+- `require()` = invalid argument (`IllegalArgumentException`); `check()` = invalid state (`IllegalStateException`).
+- `Result<T>` is a `@JvmInline value class`; `mapCatching` captures transform errors while `map` propagates them.
+- **Never swallow `CancellationException`** inside `runCatching` or generic `catch` blocks.
+
+<QuickCheck
+  question={'What happens if a ViewModel coroutine inside `viewModelScope.launch` calls `runCatching { repository.fetchCart() }` and the user navigates back while the request is in flight?'}
+  options={[
+    "runCatching automatically ignores CancellationException and exits silently",
+    "runCatching catches CancellationException and returns Result.failure(CancellationException), potentially showing a spurious error UI or skipping clean cancellation",
+    "The compiler forbids calling suspend functions inside runCatching",
+    "Kotlin converts CancellationException into null"
+  ]}
+  correctIndex={1}
+  explanation="`runCatching` catches all `Throwable`s including `CancellationException`. In suspending functions, always rethrow `CancellationException` explicitly."
+/>
+
+## References
+- [Kotlin Exceptions](https://kotlinlang.org/docs/exceptions.html)
+- [Result API documentation](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin/-result/)
+- [Coroutines cancellation & exceptions](https://kotlinlang.org/docs/cancellation-and-timeouts.html)

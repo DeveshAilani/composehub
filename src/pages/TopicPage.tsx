@@ -1,4 +1,4 @@
-import { useParams, Link } from 'react-router-dom'
+import { useParams, Link, Navigate } from 'react-router-dom'
 import { useEffect, useState, useMemo } from 'react'
 import { MDXProvider } from '@mdx-js/react'
 import {
@@ -23,12 +23,14 @@ import { useReadingProgress } from '../hooks/useReadingProgress'
 import { TableOfContents, type Heading } from '../components/TableOfContents'
 import { FloatingAudioPlayer } from '../components/FloatingAudioPlayer'
 import { SubjectIcon } from '../components/SubjectIcon'
+import { ImportantBadge } from '../components/ImportantBadge'
 import { MdxPre } from '../components/CodeBlock'
 import { Callout, QuickCheck } from '../components/tutorial/Callout'
 import { PhoneMockup } from '../components/tutorial/PhoneMockup'
 import { ComposeDiagram } from '../components/tutorial/ComposeDiagram'
 import { KotlinDiagram } from '../components/tutorial/KotlinDiagram'
 import { CoroutinesDiagram } from '../components/tutorial/CoroutinesDiagram'
+import { AndroidGuideDiagram } from '../components/tutorial/AndroidGuideDiagram'
 import {
   getAdjacentTopics,
   formatTitle,
@@ -36,9 +38,10 @@ import {
   getDifficultyBg,
   getDifficultyColor,
   getDifficultyLabel,
+  isTopicImportant,
   type TopicMeta,
 } from '../utils/content'
-import { getModulesBySubject, getTopicEntry } from '../utils/modules'
+import { getModulesBySubject, getTopicEntry, resolveTopicSlug } from '../utils/modules'
 import { getSubjectBySlug, saveActiveSubject } from '../utils/subjects'
 
 const mdxComponents = {
@@ -49,10 +52,20 @@ const mdxComponents = {
   ComposeDiagram,
   KotlinDiagram,
   CoroutinesDiagram,
+  AndroidGuideDiagram,
 }
 
 export default function TopicPage() {
   const { slug } = useParams()
+  const resolvedSlug = slug ? resolveTopicSlug(slug) : undefined
+  if (slug && resolvedSlug && resolvedSlug !== slug) {
+    return <Navigate to={`/topics/${resolvedSlug}`} replace />
+  }
+  if (!slug) return null
+  return <TopicPageContent key={slug} slug={slug} />
+}
+
+function TopicPageContent({ slug }: { slug: string }) {
   const [headings, setHeadings] = useState<Heading[]>([])
   const [activeHeading, setActiveHeading] = useState<string>('')
   const [contentRef, setContentRef] = useState<HTMLElement | null>(null)
@@ -83,7 +96,7 @@ export default function TopicPage() {
   const { progress: readingProgress, showBackToTop, scrollToTop } = useReadingProgress()
 
   const topicEntry = useMemo(() => (slug ? getTopicEntry(slug) : undefined), [slug])
-  const subjectSlug = topicEntry?.subject ?? 'jetpack-compose'
+  const subjectSlug = topicEntry?.subject ?? 'kotlin'
   const subjectInfo = useMemo(() => getSubjectBySlug(subjectSlug), [subjectSlug])
   const subjectModules = useMemo(() => getModulesBySubject(subjectSlug), [subjectSlug])
 
@@ -108,7 +121,6 @@ export default function TopicPage() {
     return subjectModules.findIndex((m) => m.slug === meta.module) + 1
   }, [subjectModules, meta])
 
-  // Persist active subject, scroll to top, update page title & stop TTS when changing topic
   useEffect(() => {
     if (topicEntry) {
       saveActiveSubject(topicEntry.subject)
@@ -125,7 +137,6 @@ export default function TopicPage() {
     }
   }, [slug, meta, topicEntry, stop])
 
-  // Extract headings for Table of Contents
   useEffect(() => {
     if (!contentRef) return
     const headingElements = contentRef.querySelectorAll('h2, h3, h4')
@@ -151,13 +162,11 @@ export default function TopicPage() {
     return () => setHasToc(false)
   }, [contentRef, slug, setHasToc])
 
-  // Pre-warm neural TTS model and topic chunks in the background immediately on lesson mount
   useEffect(() => {
     if (!contentRef) return
     warmUp(contentRef)
   }, [contentRef, slug, warmUp])
 
-  // Track active heading in viewport
   useEffect(() => {
     if (headings.length === 0) return
 
@@ -186,22 +195,20 @@ export default function TopicPage() {
     }
   }
 
-  if (!slug) return null
   if (!Comp) return <TopicSkeleton />
 
   const done = isDone(slug)
   const bookmarked = isBookmarked(slug)
+  const important = isTopicImportant(meta ?? undefined)
 
   return (
     <>
-      {/* Top Reading Progress Bar */}
       <div
         className="fixed top-0 left-0 right-0 h-[3px] bg-[var(--color-accent)] z-50 origin-left transition-transform duration-100"
         style={{ transform: `scaleX(${readingProgress / 100})` }}
         aria-hidden="true"
       />
 
-      {/* Exit Focus Mode Button (top-right corner) */}
       {focusMode && (
         <button
           type="button"
@@ -219,13 +226,11 @@ export default function TopicPage() {
           focusMode ? 'justify-center' : ''
         }`}
       >
-        {/* Main Tutorial Column */}
         <article
           className={`flex-1 min-w-0 max-w-[var(--content-width)] ${
             focusMode ? 'mx-auto' : ''
           }`}
         >
-          {/* Breadcrumb + Lesson Metadata Bar */}
           <div className="mb-6 space-y-4">
             <nav
               aria-label="Breadcrumb"
@@ -236,7 +241,7 @@ export default function TopicPage() {
                 className="inline-flex items-center gap-1 hover:text-[var(--color-accent)] transition-colors"
               >
                 <Home size={12} />
-                <span>Subjects</span>
+                <span>Groups</span>
               </Link>
               <ChevronRight size={12} className="text-[var(--color-fg-subtle)]" />
               <Link
@@ -244,7 +249,7 @@ export default function TopicPage() {
                 className="inline-flex items-center gap-1.5 hover:text-[var(--color-accent)] transition-colors"
               >
                 <SubjectIcon slug={subjectSlug} size={13} />
-                <span>{subjectInfo?.title || subjectSlug}</span>
+                <span>{subjectInfo ? `${subjectInfo.groupCode}: ${subjectInfo.shortTitle}` : subjectSlug}</span>
               </Link>
               <ChevronRight size={12} className="text-[var(--color-fg-subtle)]" />
               {meta && (
@@ -261,11 +266,16 @@ export default function TopicPage() {
               </span>
             </nav>
 
-            {/* Metadata + Quick Actions Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-[var(--color-border)]">
               <div className="flex items-center gap-2.5 flex-wrap">
                 {meta && (
                   <>
+                    {important && (
+                      <ImportantBadge
+                        interviewQuestions={meta.interviewQuestions}
+                        showQuestions
+                      />
+                    )}
                     <span
                       className="px-2.5 py-1 rounded-full text-xs font-medium"
                       style={{
@@ -279,11 +289,6 @@ export default function TopicPage() {
                       <Clock size={13} />
                       {meta.estimatedMinutes} min read
                     </span>
-                    {meta.interviewCount > 0 && (
-                      <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border border-[var(--color-border)]">
-                        {meta.interviewCount} Interview Q&amp;As
-                      </span>
-                    )}
                   </>
                 )}
               </div>
@@ -351,7 +356,6 @@ export default function TopicPage() {
             </div>
           </div>
 
-          {/* Floating Movable Audio Guide Widget */}
           {ttsSupported && (playing || paused || ttsLoading) && (
             <FloatingAudioPlayer
               playing={playing}
@@ -372,14 +376,12 @@ export default function TopicPage() {
             />
           )}
 
-          {/* MDX Tutorial Content */}
           <div ref={setContentRef} className="tutorial-prose min-w-0" role="article">
             <MDXProvider components={mdxComponents}>
               <Comp components={mdxComponents} />
             </MDXProvider>
           </div>
 
-          {/* Lesson Completion Footer Card */}
           <div className="mt-12 p-5 rounded-2xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <p className="text-sm font-semibold text-[var(--color-fg)]">
@@ -419,7 +421,6 @@ export default function TopicPage() {
             </div>
           </div>
 
-          {/* Previous / Next Tutorial Stepper */}
           <nav
             className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-4"
             aria-label="Lesson navigation"
@@ -466,7 +467,6 @@ export default function TopicPage() {
           </nav>
         </article>
 
-        {/* Right Table of Contents */}
         {!focusMode && (
           <TableOfContents
             headings={headings}
@@ -477,7 +477,6 @@ export default function TopicPage() {
         )}
       </div>
 
-      {/* Floating Back to Top */}
       <button
         type="button"
         onClick={scrollToTop}

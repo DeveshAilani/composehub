@@ -1,0 +1,488 @@
+export const meta = {
+  slug: 'offline-first-ssot-sync-caching',
+  title: 'Offline-First Architecture: SSOT, Multi-Layer Caching, Outbox Sync & Conflicts',
+  module: '6-5-offline-first-architecture',
+  difficulty: 'advanced',
+  estimatedMinutes: 18,
+  tags: ['offline-first', 'ssot', 'caching', 'sync-queue', 'outbox', 'conflict-resolution', 'optimistic-ui', 'workmanager', 'Q47', 'Q48'],
+  prerequisites: ['room-datastore-persistence', 'datastore-preferences-proto-internals', 'mvvm-viewmodel'],
+  related: ['database-offline-projects-blueprints', 'database-sql-room-internals-prep', 'networking-retrofit-coil', 'error-handling', 'process-death-restoration'],
+  isImportant: true,
+  interviewQuestions: ['Q47', 'Q48'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 06',
+  guideTopic: '6.5',
+  order: 1,
+}
+
+# Offline-First Architecture: SSOT, Multi-Layer Caching, Outbox Sync & Conflicts
+
+## Concept
+An **offline-first application** treats the local database as the **Single Source of Truth (`SSOT`)** for the UI while syncing remote changes asynchronously in the background. Think of your app like a store with a well-stocked front shelf (Room + caches) and a delivery truck (Retrofit + `WorkManager`): shoppers browse the shelf immediately even if the highway is closed, and queued stock updates or orders ride the delivery truck safely as soon as the road clears.
+
+<Callout type="memory" title="Memory Hook: Read From Room, Queue Writes in Outbox, Layer Your Caches">
+- **SSOT Rule (`Q47`)**: UI **only** observes Room `Flow<T>`. Remote APIs write into Room `@Transaction`s—never straight to the screen.
+- **Four Cache Layers (`Q48`)**: **L1 Memory (`LruCache`)** → **HTTP Cache (`Cache-Control`/`ETag`)** → **Persistent Store (`Room`/`DataStore`)** → **Media Cache (`Coil`/`Glide`)**.
+- **Outbox Sync**: Store offline writes in a Room `outbox` table with a UUID `idempotencyKey`, then drain via `WorkManager`.
+- **Scope Wisely**: Product feeds and drafts thrive offline-first; live payments and exact inventory still need server confirmation.
+</Callout>
+
+## Why
+Mobile networks drop inside elevators, subways, and rural areas. Apps that bind UI directly to Retrofit responses show blank spinners on every launch, lose user edits on connection blips, and risk double-charging orders when timeouts trigger blind retries. Senior Android engineers build local SSOT reads, layered caches tailored to each data domain, persistent outbox queues, and deterministic conflict rules so apps stay responsive and resilient.
+
+<AndroidGuideDiagram
+  type="offline-first-ssot"
+  caption="Offline-First Single Source of Truth: UI observes Room Flow while sync reconciles remote deltas."
+/>
+
+## How it works
+
+### 1. Offline-First Fundamentals & Local vs Remote Data Sources
+Divide the data layer into explicit responsibilities:
+- **Local Data Source**: Room DAOs (structured relational caches and outbox queues) + DataStore (session preferences, sync cursors, feature flags).
+- **Remote Data Source**: Retrofit or Ktor API clients returning network DTOs.
+- **Repository**: Coordinates both—exposing `Flow<List<DomainModel>>` backed by Local Data Source while validating remote DTOs and persisting them locally.
+
+### 2. Single Source of Truth (`SSOT`)
+In an `SSOT` pipeline, the UI **never mixes** direct API lists with cached Room lists:
+1. ViewModel subscribes to `repository.observeCatalog(): Flow<List<Product>>` (backed by Room).
+2. Repository runs `refreshCatalog()` in the background (`viewModelScope` or `WorkManager`).
+3. When the response arrives, Repository maps DTOs to entities and writes them inside a Room `@Transaction`.
+4. Room's `InvalidationTracker` automatically pushes the updated list to the ViewModel and Compose UI.
+
+### 3. Multi-Layer Caching Strategies
+Choose cache layers and expiration rules based on **freshness SLA**, **payload size**, **sensitivity**, and **offline availability**:
+- **L1 Memory Cache (`LruCache`)**: Microsecond RAM cache for hot decoded objects or recently computed search results; evicts least-recently-used entries automatically.
+- **HTTP Cache (OkHttp `Cache`)**: Respects server `Cache-Control: max-age=...`, `stale-while-revalidate`, and `ETag` (`304 Not Modified`) at the transport layer with zero custom SQL.
+- **Persistent Database Cache (Room)**: Queryable, filterable, offline-surviving structured storage paired with explicit TTL (`expiresAtMillis`) or **stale-while-revalidate** (emit stale local rows immediately while silently fetching fresh deltas).
+- **Image / Media Cache (Coil / Glide)**: Two-tier memory + bounded `DiskLruCache` keyed by URL, pixel size, and transformations.
+
+### 4. Data Synchronization (`Full` vs `Delta` Sync)
+- **Full Snapshot Sync**: Fetch the full page or list, compare or replace inside `@Transaction`. Simple for small catalogs (`< 1,000` rows).
+- **Delta / Incremental Sync**: Persist `lastSyncTimestamp` or a server `syncToken` in DataStore, request `GET /items?updated_since=...`, and upsert changes plus server tombstones (`deleted = true`) into Room.
+
+### 5. Conflict Resolution Strategies
+When both a device and another client modify data while disconnected, choose one explicit policy per entity:
+- **Server-Authoritative**: Server always wins (prices, stock availability, user permissions, prescription status).
+- **Last-Write-Wins (`LWW`)**: Latest timestamp overwrites older writes. **Warning:** client device clocks can be skewed by hours or days—always anchor ordering on server-assigned timestamps or hybrid logical clocks when possible.
+- **Field-Level Merge**: Send only modified columns (`JSON Merge Patch` or dirty field flags) instead of overwriting the entire record blindly.
+- **Optimistic Concurrency / Version Vectors**: Store `version: Long` (or `ETag`) on every local entity and send `If-Match` / `baseVersion`. If another device incremented the version first, the server returns `409 Conflict` so the app fetches server state and merges or prompts the user.
+
+### 6. Optimistic Updates with Rollback
+For snappy actions (toggling favorites, editing a note, checking off a task):
+1. Save the pre-edit snapshot or mark the local row `syncState = PENDING_UPDATE`.
+2. Update Room immediately so Compose reflects the change in under 16 ms.
+3. Enqueue the sync request. If the server confirms (`200`), set `syncState = SYNCED` and apply the canonical server `version`. If the server permanently rejects (`400`/`403`/`422`), roll back Room to the server snapshot and emit a user-visible snackbar/banner.
+
+### 7. Retry Mechanism (Exponential Backoff + Jitter) & Idempotency
+- **Classify failures strictly**: Retry transient network `IOException` and `5xx` server errors; **never** retry permanent `4xx` errors (`400`, `401`, `403`, `404`, `422`).
+- **Exponential Backoff + Jitter**: Wait `baseDelay * 2^attempt + randomJitter` (`2s`, `4s`, `8s`, capped) so thousands of reconnecting phones don't DDOS your backend simultaneously (**thundering herd**).
+- **Idempotency & Persistent Payment Recovery**: If a checkout or order submission times out after the server already charged the user, blindly retrying creates duplicate charges. Persist a client-generated UUID `idempotencyKey` in Room **before** sending the network request and attach it as an `Idempotency-Key` header on every retry. Deep-dive the full checkout lock and payment verification state machine in [Payment Idempotency & Persistent Recovery](/topics/networking-payment-idempotency-resilience).
+
+### 8. Pending Operations, Sync Queue (`Outbox`) & `WorkManager`
+Never keep pending offline edits inside an in-memory `MutableList`—process death wipes it silently. Instead, implement the **Transactional Outbox Pattern**:
+1. Write the local optimistic entity change **and** insert an `OutboxEntity` row (`id`, `entityType`, `entityId`, `payloadJson`, `idempotencyKey`, `attempts`, `createdAt`) inside the **same Room `@Transaction`**.
+2. Schedule a `OneTimeWorkRequest` on `WorkManager` with `NetworkType.CONNECTED` and `ExistingWorkPolicy.APPEND_OR_REPLACE` (or `KEEP` for a FIFO drain worker).
+3. Inside `CoroutineWorker.doWork()`, drain pending rows ordered by `createdAt ASC`, deleting each outbox row once acknowledged or returning `Result.retry()` on transient failures.
+
+### 9. Network Connectivity Handling (`ConnectivityManager.NetworkCallback`)
+Observe real internet reachability reactively via `ConnectivityManager.registerDefaultNetworkCallback(...)` wrapped inside a `callbackFlow`—checking `NetworkCapabilities.NET_CAPABILITY_INTERNET` **and** `NET_CAPABILITY_VALIDATED` (avoiding deprecated `activeNetworkInfo` and captive-portal false positives). Use this flow for live offline UI banners, while letting `WorkManager`'s `NetworkType.CONNECTED` constraint trigger actual background sync reliably even after app exit.
+
+## Code example
+```kotlin
+// Transactional Outbox + SSOT Repository + Validated Connectivity Flow
+enum class SyncState { SYNCED, PENDING_CREATE, PENDING_UPDATE, FAILED }
+
+@Entity(tableName = "tasks")
+data class TaskEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val completed: Boolean,
+    val version: Long,
+    val syncState: SyncState
+)
+
+@Entity(
+    tableName = "sync_outbox",
+    indices = [Index(value = ["status", "createdAtMillis"])]
+)
+data class OutboxEntity(
+    @PrimaryKey(autoGenerate = true) val outboxId: Long = 0,
+    val entityId: String,
+    val operation: String,         // "UPSERT_TASK", "DELETE_TASK"
+    val payloadJson: String,
+    val idempotencyKey: String,    // Persisted UUID preventing duplicate server side effects
+    val status: String = "PENDING",
+    val attemptCount: Int = 0,
+    val createdAtMillis: Long
+)
+
+@Dao
+interface TaskOutboxDao {
+    @Query("SELECT * FROM tasks ORDER BY title ASC")
+    fun observeTasks(): Flow<List<TaskEntity>>
+
+    @Upsert
+    suspend fun upsertTask(task: TaskEntity)
+
+    @Insert
+    suspend fun enqueueOutbox(entry: OutboxEntity)
+
+    @Transaction
+    suspend fun toggleTaskOptimistically(task: TaskEntity, outbox: OutboxEntity) {
+        upsertTask(task)       // Immediate SSOT UI update (<16 ms)
+        enqueueOutbox(outbox)  // Durable sync record surviving process death
+    }
+}
+
+class NetworkMonitor(context: Context) {
+    private val cm = context.getSystemService(ConnectivityManager::class.java)
+
+    val isOnline: Flow<Boolean> = callbackFlow {
+        fun hasValidatedInternet(caps: NetworkCapabilities?): Boolean =
+            caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                trySend(hasValidatedInternet(caps))
+            }
+            override fun onLost(network: Network) {
+                trySend(hasValidatedInternet(cm.getNetworkCapabilities(cm.activeNetwork)))
+            }
+        }
+        trySend(hasValidatedInternet(cm.getNetworkCapabilities(cm.activeNetwork)))
+        cm.registerDefaultNetworkCallback(callback)
+        awaitClose { cm.unregisterNetworkCallback(callback) }
+    }.distinctUntilChanged()
+}
+```
+
+## Common mistakes & Best practices
+- **Updating UI straight from Retrofit and calling Room as an afterthought**: Causes flicker, duplicate state bugs, and divergent online/offline code paths. Keep Room as the single read path.
+- **Keeping sync queues in memory (`Channel` / `MutableList`)**: Wipes unsent user actions if Android kills the backgrounded process. Persist queued operations inside Room (`OutboxEntity`) and drain via `WorkManager`.
+- **Retrying non-idempotent `POST` actions without an `Idempotency-Key`**: Leads to duplicate posts, duplicate cart additions, or double charges after mobile timeouts.
+- **Checking `NET_CAPABILITY_INTERNET` without `NET_CAPABILITY_VALIDATED`**: Hotel Wi-Fi or captive portals report `INTERNET` capability without real external connectivity, causing instant failing sync retries.
+- **Wiping local data carelessly on logout**: Always clear Room (`clearAllTables()`), DataStore, and `OkHttp` `Cache.evictAll()` atomically when switching user accounts to avoid cross-user PII leaks.
+
+## Internals & performance
+- **Why `WorkManager` + Outbox beats ad-hoc `NetworkCallback` background sync**: `NetworkCallback` lives only as long as your app process stays alive; `WorkManager` persists job metadata in its own Room DB and delegates scheduling to OS `JobScheduler`, guaranteeing queued mutations upload even hours later after reboot.
+- **Cache stampede & stale-while-revalidate**: Coalesce concurrent `refresh()` calls using an in-flight `Mutex` or `SingleFlight` job inside the Repository so rotating or jumping tabs doesn't fire five identical HTTP requests.
+
+## Interview Q&A
+
+### Q47. How do you design an offline-first application?
+An offline-first app treats a local persistent store—usually **Room**—as the **Single Source of Truth (`SSOT`)** for the UI, while remote APIs synchronize into that store asynchronously. The UI never parses or displays raw Retrofit responses directly; it subscribes to Room `Flow<T>` streams via `ViewModel` (`StateFlow`), so cold launches render cached data instantaneously without blocking spinners.
+
+For **reads**, a Repository triggers background refreshes (pull-to-refresh, screen entry with TTL checks, or periodic `WorkManager` sync), validates network DTOs, maps them to entities, and commits them inside a Room `@Transaction`. Room's `InvalidationTracker` emits the refreshed list automatically.
+
+For **writes**, design depends on business requirements. Not every screen needs an offline mutation queue—live checkout payments, coupon validation, or real-time stock checks require authoritative server confirmation. For drafts, notes, favorites, or tasks that must work offline:
+1. Commit the optimistic local change **and** an `OutboxEntity` row (`payload`, `idempotencyKey`, `version`) inside the **same Room `@Transaction`**.
+2. Drain the outbox FIFO via `WorkManager` (`NetworkType.CONNECTED`) using exponential backoff + jitter for transient `5xx`/`IOException` errors, stopping on `4xx` validation errors.
+3. Enforce explicit **conflict resolution** per entity: server-authoritative for prices/inventory, field-level merge or `version` checks (`409 Conflict`) for collaborative or multi-device user data.
+
+#### Simple Example
+```kotlin
+// Baseline SSOT read path: UI observes Room Flow; Repository syncs network into Room
+class ArticleRepository(
+    private val api: ArticleApi,
+    private val dao: ArticleDao
+) {
+    fun observeArticles(): Flow<List<ArticleEntity>> = dao.observeAll()
+
+    suspend fun refreshArticles() {
+        val remote = api.fetchArticles().map { it.toEntity() }
+        dao.replaceAllInTransaction(remote)
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Optimistic local write + durable Outbox queue scheduled via WorkManager
+class NotesOfflineRepository(
+    private val dao: NotesDao,
+    private val workManager: WorkManager,
+    private val clock: () -> Long
+) {
+    fun observeNotes(): Flow<List<NoteEntity>> = dao.observeActiveNotes()
+
+    suspend fun saveNoteOffline(noteId: String, newBody: String, expectedVersion: Long) {
+        val idempotencyKey = UUID.randomUUID().toString()
+        val now = clock()
+        dao.updateNoteAndEnqueueSync(
+            note = NoteEntity(
+                id = noteId,
+                body = newBody,
+                version = expectedVersion,
+                syncState = SyncState.PENDING_UPDATE,
+                updatedAtMillis = now
+            ),
+            outbox = OutboxEntity(
+                entityId = noteId,
+                operation = "PATCH_NOTE",
+                payloadJson = """{"body":"$newBody","version":$expectedVersion}""",
+                idempotencyKey = idempotencyKey,
+                createdAtMillis = now
+            )
+        )
+        val syncRequest = OneTimeWorkRequestBuilder<SyncOutboxWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
+            .build()
+        workManager.enqueueUniqueWork("outbox_drain", ExistingWorkPolicy.APPEND_OR_REPLACE, syncRequest)
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Outbox Worker: FIFO draining, 409 conflict rollback, transient vs permanent errors, idempotency header
+class SyncOutboxWorker(
+    appContext: Context,
+    params: WorkerParameters,
+    private val outboxDao: OutboxDao,
+    private val notesDao: NotesDao,
+    private val api: NotesSyncApi
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val pending = outboxDao.getPendingOrderedByCreated()
+        for (item in pending) {
+            when (val outcome = pushSingleOperation(item)) {
+                PushOutcome.Succeeded -> outboxDao.deleteById(item.outboxId)
+                PushOutcome.RetryLater -> return Result.retry() // Preserve FIFO order; backoff with jitter
+                is PushOutcome.Conflict -> {
+                    // Server version diverged (409): fetch authoritative row, store conflict state, drop stale op
+                    val serverNote = api.getNote(item.entityId)
+                    notesDao.markConflicted(serverNote.toEntity(conflictLocalPayload = item.payloadJson))
+                    outboxDao.deleteById(item.outboxId)
+                }
+                is PushOutcome.PermanentFailure -> {
+                    // 400/403 validation rejection: roll back optimistic edit and notify user
+                    notesDao.revertToLastSynced(item.entityId)
+                    outboxDao.markFailed(item.outboxId, outcome.reason)
+                }
+            }
+        }
+        return Result.success()
+    }
+
+    private suspend fun pushSingleOperation(item: OutboxEntity): PushOutcome = try {
+        val response = api.patchNote(
+            id = item.entityId,
+            idempotencyKey = item.idempotencyKey,
+            body = item.payloadJson
+        )
+        when {
+            response.isSuccessful -> {
+                response.body()?.let { notesDao.markSynced(it.toEntity()) }
+                PushOutcome.Succeeded
+            }
+            response.code() == 409 -> PushOutcome.Conflict
+            response.code() in 400..499 && response.code() != 429 ->
+                PushOutcome.PermanentFailure("HTTP ${response.code()}")
+            else -> PushOutcome.RetryLater
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: IOException) {
+        PushOutcome.RetryLater
+    }
+}
+
+sealed interface PushOutcome {
+    data object Succeeded : PushOutcome
+    data object RetryLater : PushOutcome
+    data object Conflict : PushOutcome
+    data class PermanentFailure(val reason: String) : PushOutcome
+}
+```
+
+---
+
+### Q48. How would you design caching?
+Start by classifying each data type along four axes before writing any cache code: **freshness requirement**, **payload size**, **sensitivity/PII**, and **offline need**. A product hero banner image, an offline product catalog, and a live payment transaction status should never share the same caching rules.
+
+Combine four complementary cache tiers on Android:
+1. **In-Memory Cache (`LruCache`)**: Fast O(1) RAM cache for hot decoded objects, recent search suggestions, or parsed configs bounded strictly to a fraction of heap (`maxMemory / 8`).
+2. **HTTP Cache (OkHttp `Cache`)**: Bounded disk cache honoring HTTP `Cache-Control`, `max-age`, `stale-while-revalidate`, and conditional `ETag` (`304 Not Modified`) headers—ideal for stateless `GET` feeds when backend headers are reliable.
+3. **Persistent Store (Room / DataStore)**: Durable SSOT for structured data supporting offline browsing, search, sorting, and explicit TTL (`expiresAtMillis`) or `stale-while-revalidate` re-fetching.
+4. **Media Cache (Coil / Glide)**: Automatic memory + `DiskLruCache` storing downsampled bitmaps and compressed bytes keyed by URL, dimensions, and transformations.
+
+Define explicit **expiration, revalidation, invalidation, and offline fallback** policies: use **stale-while-revalidate** for catalogs (show cached data immediately, fetch delta if TTL expired, refresh silently), **no stale display** (or clear `"Pending Verification"` indicator) for live inventory/payment states, single-flight deduplication to avoid cache stampedes, and atomic cleanup (`clearAllTables()` + `Cache.evictAll()`) on logout or account switch.
+
+#### Simple Example
+```kotlin
+// L1 bounded in-memory LRU cache with TTL entry wrapper
+data class CachedEntry<T>(val value: T, val expiresAtMillis: Long)
+
+class MemoryCatalogCache(
+    maxEntries: Int = 50,
+    private val clock: () -> Long = System::currentTimeMillis
+) {
+    private val lru = object : LruCache<String, CachedEntry<ProductSummary>>(maxEntries) {}
+
+    fun get(key: String): ProductSummary? {
+        val entry = lru.get(key) ?: return null
+        if (clock() > entry.expiresAtMillis) {
+            lru.remove(key)
+            return null
+        }
+        return entry.value
+    }
+
+    fun put(key: String, value: ProductSummary, ttlMillis: Long) {
+        lru.put(key, CachedEntry(value, clock() + ttlMillis))
+    }
+
+    fun clear() = lru.evictAll()
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// OkHttp Disk HTTP Cache + Room TTL Stale-While-Revalidate Policy
+fun provideOkHttpClient(context: Context): OkHttpClient =
+    OkHttpClient.Builder()
+        .cache(Cache(File(context.cacheDir, "http_cache"), 25L * 1024L * 1024L)) // 25 MB HTTP cache
+        .build()
+
+class ProductDetailCacheRepository(
+    private val memoryCache: MemoryCatalogCache,
+    private val dao: ProductDao,
+    private val api: ProductApi,
+    private val clock: () -> Long
+) {
+    fun observeProduct(id: String): Flow<ProductSummary?> = flow {
+        // 1. Fast L1 hit
+        memoryCache.get(id)?.let { emit(it) }
+
+        // 2. Persistent Room SSOT emission + stale-while-revalidate check
+        emitAll(
+            dao.observeById(id).onEach { entity ->
+                if (entity != null) {
+                    memoryCache.put(id, entity.toDomain(), ttlMillis = 60_000L)
+                }
+                val isStale = entity == null || clock() > entity.expiresAtMillis
+                if (isStale) {
+                    refreshSilently(id)
+                }
+            }.map { it?.toDomain() }
+        )
+    }
+
+    private suspend fun refreshSilently(id: String) {
+        try {
+            val dto = api.getProduct(id)
+            dao.upsert(dto.toEntity(expiresAtMillis = clock() + 15 * 60_000L))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IOException) {
+            // Keep serving stale Room snapshot offline rather than breaking UI
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Domain-aware multi-tier cache coordinator: single-flight deduplication, domain freshness, & secure logout wipe
+enum class FreshnessPolicy {
+    STALE_WHILE_REVALIDATE, // Product catalog, editorial feeds
+    NETWORK_FIRST_FALLBACK, // Store availability, user profile
+    NEVER_CACHE_STALE       // Live payment status, prescriptions, checkout totals
+}
+
+class ProductionCacheCoordinator(
+    private val memoryLru: LruCache<String, Any>,
+    private val httpCache: okhttp3.Cache,
+    private val database: AppDatabase,
+    private val imageLoader: coil.ImageLoader,
+    private val clock: () -> Long
+) {
+    private val inFlightMutex = Mutex()
+    private val activeRefreshes = mutableMapOf<String, Deferred<Unit>>()
+
+    suspend fun <T> fetchCoalesced(
+        cacheKey: String,
+        policy: FreshnessPolicy,
+        readCache: suspend () -> CachedEntry<T>?,
+        fetchRemote: suspend () -> T,
+        writeCache: suspend (T, Long) -> Unit
+    ): T {
+        val now = clock()
+        val cached = readCache()
+
+        if (policy == FreshnessPolicy.STALE_WHILE_REVALIDATE && cached != null && now < cached.expiresAtMillis) {
+            return cached.value
+        }
+
+        if (policy == FreshnessPolicy.NEVER_CACHE_STALE) {
+            // Sensitive transactional state skips stale local cache completely
+            return fetchRemote()
+        }
+
+        // Single-flight deduplication prevents thundering stampede when 3 screens ask simultaneously
+        val job = inFlightMutex.withLock {
+            activeRefreshes.getOrPut(cacheKey) {
+                CoroutineScope(currentCoroutineContext() + SupervisorJob()).async {
+                    try {
+                        val fresh = fetchRemote()
+                        writeCache(fresh, clock() + 10 * 60_000L)
+                    } finally {
+                        inFlightMutex.withLock { activeRefreshes.remove(cacheKey) }
+                    }
+                }
+            }
+        }
+
+        return try {
+            job.await()
+            readCache()?.value ?: fetchRemote()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            if (policy == FreshnessPolicy.NETWORK_FIRST_FALLBACK && cached != null) cached.value else throw e
+        }
+    }
+
+    // Atomic cross-layer logout purge prevents cross-account data leakage
+    suspend fun clearAllUserCaches() {
+        memoryLru.evictAll()
+        httpCache.evictAll()
+        withContext(Dispatchers.IO) { database.clearAllTables() }
+        imageLoader.memoryCache?.clear()
+        imageLoader.diskCache?.clear()
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+- **Q47 (Offline-First App)**: "I make Room the Single Source of Truth: Compose/ViewModel observes Room `Flow` exclusively, while Repositories fetch remote updates and write inside Room `@Transaction`s so UI updates reactively without flicker. For offline mutations—when product requirements allow—I save the optimistic change and an `OutboxEntity` with an `idempotencyKey` atomically, drain it via `WorkManager` with exponential backoff, and enforce explicit conflict rules per domain entity."
+- **Q48 (Designing Caching)**: "First I classify data by freshness SLA, size, sensitivity, and offline need. Then I layer four tiers: bounded `LruCache` in RAM for hot objects, OkHttp disk cache for HTTP `Cache-Control`/`ETag`, Room with TTL or `stale-while-revalidate` for offline structured queries, and Coil's memory/disk cache for images—while excluding live payment or inventory statuses from stale display and clearing every cache tier atomically on logout."
+</Callout>
+
+## Quick revision
+- **SSOT**: UI reads only Room `Flow<T>`; remote updates flow into Room `@Transaction`s.
+- **Caching**: Layer `LruCache` (L1), OkHttp HTTP cache, Room persistent cache (`TTL` / `stale-while-revalidate`), and Coil media cache by domain freshness rules.
+- **Outbox & Retry**: Save mutations + `idempotencyKey` in a Room `outbox` table inside the same transaction; drain via `WorkManager` retrying `5xx`/`IOException` with backoff+jitter, never blind `4xx`.
+- **Conflicts & Connectivity**: Pick server-authoritative, version/ETag (`409`), or field merge; track validated internet via `NET_CAPABILITY_VALIDATED`.
+
+<QuickCheck
+  question={'A user edits a note offline, closes the app, and Android kills the process before Wi-Fi returns. Which architecture guarantees the edit still syncs safely when connectivity resumes?'}
+  options={[
+    "Keeping pending edits inside a ViewModel MutableStateFlow until ConnectivityManager emits onAvailable",
+    "Writing the optimistic NoteEntity edit and an OutboxEntity (with idempotencyKey) in the same Room @Transaction and draining it with WorkManager under NetworkType.CONNECTED",
+    "Calling sharedPreferences.edit().apply() inside onDestroy()",
+    "Caching the POST response inside OkHttp DiskLruCache"
+  ]}
+  correctIndex={1}
+  explanation="In-memory queues die with the process. Persisting the optimistic edit and an OutboxEntity inside one atomic Room transaction guarantees durability, while WorkManager schedules FIFO sync reliably once a validated network returns."
+/>
+
+## References
+- [Build an offline-first app (Android Developers)](https://developer.android.com/topic/architecture/data-layer/offline-first)
+- [WorkManager durable background work](https://developer.android.com/topic/libraries/architecture/workmanager)
+- [Monitor connectivity status with NetworkCallback](https://developer.android.com/training/monitoring-device-state/connectivity-status-type)
+- [OkHttp Caching](https://square.github.io/okhttp/features/caching/)

@@ -1,0 +1,134 @@
+export const meta = {
+  slug: 'kotlin-control-flow',
+  title: 'Control Flow, Expressions & Guard Conditions (if, when, Ranges)',
+  module: '1-1-kotlin-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 9,
+  tags: ['control-flow', 'when', 'expressions', 'ranges', 'guard-conditions', 'kotlin-2'],
+  prerequisites: ['kotlin-basics-variables', 'kotlin-operators-strings-arrays'],
+  related: ['data-enum-sealed', 'kotlin-type-hierarchy'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.1',
+  order: 5,
+}
+
+# Control Flow, Expressions & Guard Conditions (`if`, `when`, Ranges)
+
+## Concept
+In Kotlin, `if` and `when` are **expressions**—they evaluate directly to a value rather than just branching statements. Combined with smart casts, open-ended ranges (`..<`), **guard conditions in `when`** (preview in Kotlin 2.1, stable in Kotlin 2.2), **non-local `break`/`continue`** (stable in Kotlin 2.2), and **data-flow-based exhaustiveness checks** (stable in Kotlin 2.3), control flow is concise and compiler-verified.
+
+<Callout type="memory" title="Memory Hook: Exhaustive Compiler Safety">
+When `when` is evaluated over an `enum`, `Boolean`, or `sealed` hierarchy, the compiler enforces **100% branch coverage** without needing an `else` fallback. If a teammate adds a new `UiState` subtype tomorrow, the build catches every unhandled `when` immediately.
+</Callout>
+
+## Why
+Java's classic `switch` handled limited types, risked accidental fall-through bugs (`break`), and couldn't return values directly. Kotlin's `when` unifies pattern matching, type checks, range checks, and boolean guards into a single expression.
+
+## How it works
+
+### 1. `if` and `when` as Expressions
+- The last expression of each branch becomes its value (`val fee = if (total > 999) 0 else 49`).
+- You can bind a subject right inside the `when` header (`when (val res = fetch())`) to keep its scope tight.
+
+### 2. Guard Conditions in `when` (Preview Kotlin 2.1, Stable Kotlin 2.2)
+- Attach `if <condition>` directly inside a `when` branch with a subject (`is Int if x > 0 -> ...` or `is Ready if state.items.isEmpty() -> ...`).
+- This eliminates ugly nested `if/else` blocks inside `when` branches while keeping pattern matching flat.
+
+### 3. Data-Flow-Based Exhaustiveness Checks (Stable Kotlin 2.3)
+- Starting in Kotlin 2.3, the compiler tracks prior control-flow checks before a `when` expression. If you already checked `if (state is CheckoutState.Loading) return`, a subsequent `when (state)` knows `Loading` is excluded and remains **exhaustive** without forcing a redundant branch or `else`!
+
+### 4. Loops, Ranges & Non-Local `break`/`continue` (Stable Kotlin 2.2)
+- **Ranges**: `1..5` (closed: `1..5`), `1..<5` (open-ended, preferred over `until`: `1..4`), and `5 downTo 1 step 2`.
+- **Non-local `break` and `continue`**: Previewed in Kotlin 2.1 and stable in Kotlin 2.2, you can write `break` and `continue` directly inside lambdas passed to **`inline` functions nested inside a loop** (such as `for (x in items) { run { if (x == 0) continue } }`)—eliminating boolean flags or labeled lambda workarounds.
+
+## Code example
+```kotlin
+sealed interface CheckoutState {
+    data object Loading : CheckoutState
+    data class Ready(val items: List<String>, val isExpress: Boolean) : CheckoutState
+    data class Failed(val code: Int, val message: String) : CheckoutState
+}
+
+fun renderMessage(state: CheckoutState): String = when (state) {
+    CheckoutState.Loading -> "Loading your cart..."
+
+    // Kotlin 2.2 Guard Conditions: flat type + boolean matching
+    is CheckoutState.Ready if state.items.isEmpty() -> "Your cart is empty"
+    is CheckoutState.Ready if state.isExpress -> "Express delivery (${state.items.size} items)"
+    is CheckoutState.Ready -> "Standard delivery (${state.items.size} items)"
+
+    is CheckoutState.Failed if state.code in 500..599 -> "Server unavailable, retry shortly"
+    is CheckoutState.Failed -> state.message
+}
+
+// Kotlin 2.3 Data-flow-based exhaustiveness check after early return
+fun renderNonLoading(state: CheckoutState): String {
+    if (state is CheckoutState.Loading) return "Still loading..."
+    // Compiler knows Loading is already handled:
+    return when (state) {
+        is CheckoutState.Ready -> "Ready (${state.items.size})"
+        is CheckoutState.Failed -> "Error: ${state.message}"
+    }
+}
+
+// Kotlin 2.2 Non-local break & continue inside inline lambda within a loop
+fun processValidCodes(codes: List<String>) {
+    for (code in codes) {
+        code.trim().run {
+            if (isEmpty()) continue // Jumps to next outer `for` iteration
+            if (this == "STOP") break // Exits outer `for` loop
+            println("Valid: $this")
+        }
+    }
+}
+
+fun rangeExamples() {
+    val frames = listOf("Aviator", "Wayfarer", "Cat-Eye")
+    for (i in 0..<frames.size) { // Prefer ..< over `until`
+        println("#$i -> ${frames[i]}")
+    }
+}
+```
+
+## Real-world validation scenario
+When validating prescription lens powers (`-12.00` to `+8.00`), `when (power)` maps cleanly across ranges (`in -12.0..0.0` vs `in 0.25..8.0`), while UI state machines rely on exhaustive `when` expressions so adding a new `CheckoutState.PaymentPending` subtype immediately flags every un-updated screen at compile time.
+
+<Callout type="takeaway" title="Key Summary: Exhaustive when & Modern Control Flow">
+`when` is both a pattern matcher and an expression. Avoiding a catch-all `else` on `sealed` or `enum` subjects ensures the compiler catches unhandled states whenever new subtypes appear—and Kotlin 2.2 guard conditions (`is Int if x > 0`), non-local `break`/`continue` in inline lambdas, plus Kotlin 2.3 data-flow exhaustiveness checks keep branch logic flat and clean.
+</Callout>
+
+## Common mistakes & Best practices
+- **Adding a catch-all `else` branch to a sealed `when`**: Defeats compile-time exhaustiveness! When a new state is added later, `else` swallows it silently instead of failing the build.
+- **Reversing a `for` loop with `5..1`**: `5..1` is an empty `IntRange` (`5 <= 1` is false) and executes 0 times. Always write `5 downTo 1`.
+- **Off-by-one `0..list.size`**: Throws `IndexOutOfBoundsException` on the last index; use `0..<list.size` or `list.indices`.
+
+## Internals & performance
+- `IntRange` checks like `if (x in 1..100)` compile directly to primitive bounds comparisons (`1 <= x && x <= 100`) with **zero `IntRange` object allocation**.
+- `when` on dense `Int` or `enum` values compiles to JVM `tableswitch` / `lookupswitch` instructions (`O(1)` or `O(log n)`), whereas arbitrary predicate `when` without a subject lowers to an `if-else` chain.
+
+## Quick revision
+- `if` and `when` are expressions that return values.
+- Omit `else` on `sealed`/`enum` `when` to preserve compile-time exhaustiveness.
+- Kotlin 2.1/2.2: guard conditions (`is Success if list.isEmpty()`) and non-local `break`/`continue` in inline lambdas inside loops.
+- Kotlin 2.3: data-flow-based exhaustiveness checks recognize earlier `if`/`return` narrowing before `when`.
+- `0..<size` is preferred over `until`; `downTo` for descending loops; `x in 1..100` allocates zero objects.
+
+<QuickCheck
+  question={'What does `for (i in 5..1) print(i)` output in Kotlin?'}
+  options={[
+    "54321",
+    "12345",
+    "Nothing (the loop runs 0 times)",
+    "Compilation error"
+  ]}
+  correctIndex={2}
+  explanation="5..1 produces an empty `IntRange` because `start` (5) is greater than `endInclusive` (1). To count backwards, use `5 downTo 1`."
+/>
+
+## References
+- [Control flow: if, when, loops](https://kotlinlang.org/docs/control-flow.html)
+- [Guard conditions in when](https://kotlinlang.org/docs/control-flow.html#guard-conditions-in-when-expressions)
+- [What's new in Kotlin 2.2 & 2.3](https://kotlinlang.org/docs/whatsnew23.html)

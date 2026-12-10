@@ -1,0 +1,102 @@
+export const meta = {
+  slug: 'jvm-bytecode-decompilation',
+  title: 'Kotlin-to-JVM Bytecode, K2 Compiler & Context Parameters',
+  module: '1-5-kotlin-internals',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['bytecode', 'k2-compiler', 'fir', 'ir', 'context-parameters', 'kotlin-2'],
+  prerequisites: ['inline-noinline-crossinline', 'data-enum-sealed'],
+  related: ['reified-type-parameters', 'reflection-annotations-ksp', 'kotlin-suspend-compilation-internals'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.5',
+  order: 1,
+}
+
+# Kotlin-to-JVM Bytecode, K2 Compiler & Context Parameters
+
+## Concept
+Senior Android developers verify how Kotlin lowers to JVM instructions rather than guessing—using Android Studio's **Tools → Kotlin → Show Kotlin Bytecode → Decompile**. Meanwhile, **Kotlin 2.0's K2 compiler** rebuilt the frontend around a unified **FIR (Frontend Intermediate Representation)** tree, unlocking faster builds, **Context Parameters** (preview in Kotlin 2.2), and static checks like Kotlin 2.3's experimental **unused return value checker**.
+
+<Callout type="memory" title="Memory Hook: K2 Pipeline = FIR (Frontend) -> IR (Backend)">
+- **K1 (Legacy)**: Slow `BindingContext` lookup maps; backends duplicated logic across targets.
+- **K2 (Kotlin 2.0+)**: **FIR** (fast unified typed tree for resolution, IDE, smart casts) → **Unified IR** (JVM / Native / JS / Wasm + Jetpack Compose compiler plugin).
+</Callout>
+
+## Why
+Inspecting compiled JVM bytecode explains why `object` is thread-safe, why top-level functions avoid extra `$Companion` classes, how default arguments use `$default` bitmasks, and why modern features like **Context Parameters** (`context(logger: Logger)`) compile to plain method parameters with zero runtime reflection overhead.
+
+## How it works
+
+### 1. How Common Kotlin Features Lower to JVM Bytecode
+- **Top-level functions (`PriceUtils.kt`)**: Emit `public final class PriceUtilsKt` containing static methods (customizable via `@file:JvmName("Prices")`).
+- **Default arguments (`fun load(a: Int = 1, b: Int = 2)`)**: Emit `load(int, int)` plus a synthetic `load$default(int a, int b, int mask, Object obj)` using a bitmask (`mask`) to fill omitted arguments.
+- **`suspend fun fetch()`**: Adds a hidden `Continuation<? super T>` trailing parameter and compiles suspension points into a `label` state machine inside `ContinuationImpl`.
+- **Context Parameters (Preview in Kotlin 2.2)**: Replacing older unnamed *context receivers* (`context(Logger)`), named **`context(logger: Logger) fun submitOrder(...)`** declares an implicit contextual dependency accessed cleanly via `logger` (no accidental `this` receiver pollution!). In JVM bytecode, it lowers directly to an explicit leading parameter `submitOrder(Logger logger, ...)`.
+
+### 2. K2 Compiler Pipeline & Kotlin 2.3 Diagnostics
+- **FIR**: Breaks frontend analysis into clean phases (`RAW_FIR` → `IMPORTS` → `SUPER_TYPES` → `TYPES` → `BODY_RESOLVE`), improving build speed, IDE responsiveness, and dataflow smart casts.
+- **Unified IR**: Consumed by JVM, Native, JS, Wasm, and the **Jetpack Compose compiler plugin** (bundled directly inside the Kotlin repository since Kotlin 2.0).
+- **Unused Return Value Checker (Experimental in Kotlin 2.3)**: Reports warnings when expressions return non-`Unit` / non-`Nothing` results (such as `str.trim()` or `Result<T>`) that callers accidentally discard without storing or checking.
+
+## Code example
+```kotlin
+// 1. Default arguments bytecode insight:
+fun searchFrames(query: String, page: Int = 1, includeOutOfStock: Boolean = false) {
+    println("$query p=$page all=$includeOutOfStock")
+}
+// Calling searchFrames("Aviator") compiles to:
+// searchFrames$default("Aviator", 0, false, 6, null) -> bitmask 6 (0b110) supplies defaults for params 2 and 3
+
+// 2. Context Parameters (Preview in Kotlin 2.2 — replaces unnamed context receivers)
+interface Logger { fun log(msg: String) }
+
+// Accessed explicitly via parameter name `logger` (never pollutes implicit `this`)
+// context(logger: Logger)
+// fun submitOrder(orderId: Long) {
+//     logger.log("Submitting $orderId")
+// }
+// Lowers in JVM bytecode to: public static final void submitOrder(Logger logger, long orderId)
+```
+
+## Real-world Compose & K2 migration impact
+Upgrading multi-module Android projects to Kotlin 2.0+ enables the K2 compiler and bundled Compose Compiler Gradle plugin simultaneously—cutting clean and incremental build times while keeping `@Composable` stability analysis aligned with K2 FIR dataflow.
+
+<Callout type="takeaway" title="Key Summary: K2 Architecture & Bytecode Inspection">
+Kotlin 2.0 replaced K1 with the **K2 compiler** (`FIR` frontend + unified `IR` backend), speeding up compilation, unifying Compose compiler integration, and strengthening dataflow analysis. Always inspect non-obvious allocations or `$default` / `value class` behavior with **Show Kotlin Bytecode → Decompile**.
+</Callout>
+
+## Common mistakes & Best practices
+- **Guessing runtime overhead instead of checking Bytecode**: Checking decompiled bytecode verifies immediately that `IntRange`, `typealias`, `inline`, and unboxed `@JvmInline value class` incur zero extra heap objects.
+- **Exceeding 32 default parameters in constructors/functions**: Each bit in `mask` tracks up to 32 default arguments; beyond 32, extra `int mask2` parameters appear in `$default`. Keep huge builders or config DTOs small and modular.
+- **Mixing legacy `context(Logger)` with Kotlin 2.2 named `context(logger: Logger)`**: Context receivers are superseded by named **Context Parameters**, which eliminate ambiguous implicit `this` conflicts.
+
+## Internals & performance
+- `typealias` generates **zero bytecode** (only readability at source level), whereas `@JvmInline value class` (stable since 1.5) enforces separate compile-time types while still unboxing to raw primitives where non-null/non-generic.
+- Both Context Parameters and default argument `$default` bridges compile to plain JVM static/virtual calls with zero reflection.
+
+## Quick revision
+- Inspect JVM output anytime via **Show Kotlin Bytecode → Decompile**.
+- Default arguments lower to synthetic `$default(..., int mask, Object)` bridges.
+- **K2 (Kotlin 2.0+)**: FIR frontend + unified IR backend + bundled Compose compiler plugin.
+- **Context Parameters (Kotlin 2.2 preview)**: Named contextual params lowering directly to explicit method parameters.
+- **Unused return value checker (Kotlin 2.3 experimental)**: Warns when non-`Unit` values are silently ignored.
+
+<QuickCheck
+  question={'If you want to prevent accidentally swapping `userId: Long` and `orderId: Long` at compile time WITHOUT creating heap objects at runtime, which feature should you use?'}
+  options={[
+    "typealias UserId = Long and typealias OrderId = Long",
+    "@JvmInline value class UserId(val raw: Long) and OrderId(val raw: Long)",
+    "data class UserId(val raw: Long) and data class OrderId(val raw: Long)",
+    "companion object constants"
+  ]}
+  correctIndex={1}
+  explanation="`typealias` provides zero compile-time distinction; `data class` allocates heap objects; `@JvmInline value class` enforces compile-time type separation while unboxing down to primitive `long` at runtime."
+/>
+
+## References
+- [Kotlin 2.0 & K2 Compiler guide](https://kotlinlang.org/docs/whatsnew20.html)
+- [Context parameters in Kotlin 2.2](https://kotlinlang.org/docs/whatsnew22.html)
+- [Type aliases vs inline classes](https://kotlinlang.org/docs/type-aliases.html)

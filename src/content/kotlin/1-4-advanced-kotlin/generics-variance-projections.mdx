@@ -1,0 +1,131 @@
+export const meta = {
+  slug: 'generics-variance-projections',
+  title: 'Generics, Variance (in, out), PECS & Star Projections',
+  module: '1-4-advanced-kotlin',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['generics', 'variance', 'covariance', 'contravariance', 'pec', 'star-projection', 'where'],
+  prerequisites: ['kotlin-type-hierarchy', 'classes-constructors-properties'],
+  related: ['reified-type-parameters', 'collections-functional-api'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.4',
+  order: 1,
+}
+
+# Generics, Variance (`in`, `out`), PECS & Star Projections
+
+## Concept
+By default, Kotlin generics are **invariant**: `MutableList<Dog>` is **not** a subtype of `MutableList<Animal>`. Variance modifiers (`out` and `in`) declare whether a generic type only **produces** values (`out` = Covariant) or only **consumes** values (`in` = Contravariant)—giving compile-time type safety without Java's noisy call-site wildcards.
+
+<Callout type="memory" title="Memory Hook: out = Output (Read), in = Input (Write)">
+- **`out T` (Covariance)**: Output-only Producer (`List<out E>`, Java `? extends T`). Preserves subtype direction.
+- **`in T` (Contravariance)**: Input-only Consumer (`Comparable<in T>`, Java `? super T`). Reverses subtype direction.
+- **Java PECS**: **P**roducer **E**xtends (`out`), **C**onsumer **S**uper (`in`).
+</Callout>
+
+## Why
+If `MutableList<Dog>` were treated as `MutableList<Animal>`, callers could insert a `Cat` into a list of `Dog`s—causing a runtime `ClassCastException`! Java solves this at **every call site** with wildcards (`List<? extends Animal>`). Kotlin puts variance at the **declaration site** (`interface List<out E>`), letting callers pass `List<Dog>` cleanly where `List<Animal>` is expected.
+
+## How it works
+
+### 1. Invariance (`class Box<T>`)
+`Box<Dog>` and `Box<Animal>` have no subtype relationship—safe when the class both reads and mutates `T`.
+
+### 2. Covariance (`interface Source<out T>`)
+Preserves subtyping (`Source<Dog>` is a subtype of `Source<Animal>`). `T` may appear only in return ("out") positions, never as an input parameter (except private or constructor parameters).
+
+### 3. Contravariance (`interface Sink<in T>`)
+Reverses subtyping (`Sink<Animal>` is a subtype of `Sink<Dog>`). An event sink able to handle any `Animal` can safely handle `Dog`s. `T` may appear only in input ("in") positions, never as a return type.
+
+### 4. Use-Site Variance, Star Projection (`*`), `where`, & `@UnsafeVariance`
+- **Use-site variance (Type projections)**: When a type is invariant (`MutableList<T>`, `Array<T>`), project at the parameter site: `fun append(target: MutableList<in Dog>)`.
+- **Star projection (`*`)**: Use when the exact type argument is unknown (`List<*>` acts as `out Any?`; `MutableList<*>` lets you read `Any?` while rejecting `.add(...)` writes).
+- **Multiple upper bounds (`where`)**: Require multiple constraints (`fun <T> sync(item: T) where T : Identifiable, T : Parcelable`).
+- **`@UnsafeVariance`**: Permits read-only input checks like `List.contains(element: @UnsafeVariance E)` on covariant interfaces where `E` is never stored or mutated.
+
+<KotlinDiagram
+  type="variance-pecs"
+  caption="Switch between out (Producer), in (Consumer), and Invariant to see which assignments compile."
+/>
+
+## Code example
+```kotlin
+open class Eyewear(val brand: String)
+class Sunglasses(brand: String, val uvLevel: Int) : Eyewear(brand)
+
+// 1. Declaration-site Covariance (`out`): Producer only
+interface Repository<out T> {
+    fun getAll(): List<T>
+    // fun save(item: T) // Compile error: T is declared 'out'
+}
+
+// 2. Declaration-site Contravariance (`in`): Consumer only
+interface AnalyticsSink<in T> {
+    fun track(event: T)
+}
+
+fun demoDeclarationVariance(
+    sunglassesRepo: Repository<Sunglasses>,
+    eyewearSink: AnalyticsSink<Eyewear>
+) {
+    // Works because Repository is `out T`
+    val generalRepo: Repository<Eyewear> = sunglassesRepo
+
+    // Works because AnalyticsSink is `in T`
+    val sunglassesSink: AnalyticsSink<Sunglasses> = eyewearSink
+    sunglassesSink.track(Sunglasses("Ray-Ban", 400))
+}
+
+// 3. Use-site Variance on invariant MutableList
+fun appendDefaults(target: MutableList<in Sunglasses>) {
+    target.add(Sunglasses("Vincent Chase", 400))
+}
+
+// 4. Multiple upper bounds with `where`
+interface Cacheable { val cacheKey: String }
+fun <T> saveToDisk(item: T) where T : Eyewear, T : Cacheable {
+    println("Caching ${item.brand} under ${item.cacheKey}")
+}
+```
+
+## Real-world Clean Architecture state usage
+In MVVM and MVI apps, `sealed interface UiResult<out T>` uses `out T` so `UiResult.Empty : UiResult<Nothing>` and `UiResult<Sunglasses>` seamlessly flow anywhere `UiResult<Eyewear>` is expected—and `Function1<in P1, out R>` in Kotlin's standard library makes `(Animal) -> Sunglasses` assignable to `(Dog) -> Eyewear`.
+
+<Callout type="takeaway" title="Key Summary: in vs out in Kotlin Generics">
+Kotlin generics are invariant by default to prevent heap pollution (such as adding a `Cat` to a `MutableList<Dog>`). Marking a type parameter `out` makes it covariant (producer-only, Java `? extends T`), while `in` makes it contravariant (consumer-only, Java `? super T`). Remember: **out = output/read, in = input/write**.
+</Callout>
+
+## Common mistakes & Best practices
+- **Confusing `List<*>` with `MutableList<*>`**: Reading from `MutableList<*>` gives `Any?`, while `.add(anything)` fails to compile because the compiler treats writes as `in Nothing`.
+- **Checking `if (x is List<String>)`**: Rejected at compile time due to JVM type erasure. Check `if (x is List<*>)` (or use `reified` / `typeOf`).
+- **Overusing `@UnsafeVariance`**: Only safe when the method inspects `T` without retaining or mutating it.
+
+## Internals & performance
+- Variance modifiers exist strictly at **compile time** and add zero runtime overhead—generic `<T>` erases to its upper bound (`Object` or `Eyewear`) in bytecode.
+- When targeting Java frameworks like Dagger or Retrofit that break on `? extends T` wildcards emitted for `out T`, suppress wildcards with `@JvmSuppressWildcards`.
+
+## Quick revision
+- Invariant by default (`MutableList<T>`).
+- `out T` = Covariant Producer (`? extends T`, preserves subtype direction).
+- `in T` = Contravariant Consumer (`? super T`, reverses subtype direction).
+- Star projection `MutableList<*>`: read as `Any?`, cannot add items.
+- Use `where` for multiple upper bounds; use `is List<*>` for runtime checks.
+
+<QuickCheck
+  question={'You have `interface EventBus<in T> { fun post(event: T) }`. Which assignment compiles?'}
+  options={[
+    "val anyBus: EventBus<Any> = stringBus",
+    "val stringBus: EventBus<String> = anyBus",
+    "Both compile",
+    "Neither compiles because EventBus must be out T"
+  ]}
+  correctIndex={1}
+  explanation="Because `EventBus<in T>` is contravariant (consumer-only), an `EventBus<Any>` knows how to handle any `Any`—so it safely accepts `String` events too."
+/>
+
+## References
+- [Generics: in, out, where](https://kotlinlang.org/docs/generics.html)
+- [Type projections & star projections](https://kotlinlang.org/docs/generics.html#type-projections)

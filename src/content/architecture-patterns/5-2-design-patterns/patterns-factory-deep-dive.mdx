@@ -1,0 +1,502 @@
+export const meta = {
+  slug: 'patterns-factory-deep-dive',
+  title: 'Factory Patterns Deep Dive: Simple, Factory Method, Abstract Factory & DI',
+  module: '5-2-design-patterns',
+  difficulty: 'intermediate',
+  estimatedMinutes: 16,
+  tags: ['factory', 'simple-factory', 'factory-method', 'abstract-factory', 'di', 'open-closed', 'Q107', 'Q108', 'Q109', 'Q110', 'Q111', 'Q112', 'Q113'],
+  prerequisites: ['patterns-fundamentals-categories', 'arch-solid-design-principles'],
+  related: ['patterns-creational-singleton-builder', 'patterns-senior-scenarios', 'repository-di'],
+  isImportant: true,
+  interviewQuestions: ['Q107', 'Q108', 'Q109', 'Q110', 'Q111', 'Q112', 'Q113'],
+  interviewCount: 7,
+  guideGroup: 'GROUP 05',
+  guideTopic: '5.2',
+  order: 2,
+}
+
+# Factory Patterns Deep Dive: Simple, Factory Method, Abstract Factory & DI
+
+## Concept
+The **Factory Pattern** moves object creation out of your business and UI code into a dedicated boundary so callers depend on a stable interface instead of concrete constructors. As requirements grow, creation patterns evolve along a clear ladder: **Simple Factory** (one centralized `when`), **Factory Method** (subclass creators customize a shared workflow), **Abstract Factory** (creates a matching *family* of related objects), and **DI-backed Registry** (Open/Closed selection using Hilt multibinding).
+
+<Callout type="memory" title="Memory Hook: One Product vs Workflow vs Family">
+- **Simple Factory** (idiom): One selector method returns one concrete product (`when (provider)`).
+- **Factory Method** (GoF): Base creator runs shared workflow; subclasses pick which product to instantiate.
+- **Abstract Factory** (GoF): One factory interface builds a *compatible family* of products (Gateway + Tokenizer + Mapper).
+</Callout>
+
+## Why
+Calling `PayUPaymentGateway(...)` or `RazorpayPaymentGateway(...)` directly inside `CheckoutViewModel` forces the ViewModel to import SDK classes, manage complex constructor dependencies, and duplicate `if/when` branches on every screen that triggers payment or retry. Centralizing instantiation decouples checkout orchestration from SDK churn.
+
+## How it works
+
+### 1. Comparing the Three Factory Approaches
+
+| Variant | GoF Classic? | How It Works | Best Fit in Android | Key Trade-off |
+| --- | --- | --- | --- | --- |
+| **Simple Factory** | No (Idiom) | Dedicated class/function maps an input key (`enum`/flag) to an implementation | 2–4 providers with simple constructors | Adding a new provider edits the `when` branch |
+| **Factory Method** | Yes | Abstract creator defines shared flow and calls an overridable `createProduct()` | Shared orchestration pipeline where subclasses swap one collaborator | Adds inheritance hierarchy; often replaced by DI or lambdas |
+| **Abstract Factory** | Yes | Interface defines multiple `create*()` methods for a cohesive object family | Multi-vendor SDKs needing Gateway + Parser + TokenHandler together | Adding a new product method updates every factory subclass |
+
+### 2. Improving Simple Factory for Open/Closed (Registry + DI)
+When payment SDKs have their own Retrofit clients, loggers, and keys, constructing them inside a plain `SimpleFactory` turns the factory into a dependency magnet. Instead, **Hilt / Dagger** constructs and scopes each gateway implementation, binds them into a `Map<PaymentProvider, PaymentGateway>` (or `Map<PaymentProvider, Provider<PaymentGateway>>`), and injects the **registry**—separating *dependency wiring* (DI) from *runtime selection* (Factory/Registry).
+
+## Code example
+```kotlin
+enum class PaymentProvider { PAYU, JUSPAY, RAZORPAY }
+
+data class PaymentRequest(val orderId: String, val amountPaise: Long)
+data class PaymentResult(val success: Boolean, val referenceId: String)
+
+interface PaymentGateway {
+    suspend fun pay(request: PaymentRequest): PaymentResult
+}
+
+interface PaymentResponseMapper {
+    fun map(rawPayload: String): PaymentResult
+}
+
+// Open/Closed Registry using Provider<T> so unused SDK adapters are instantiated lazily
+class PaymentGatewayRegistry(
+    private val providers: Map<PaymentProvider, () -> PaymentGateway>
+) {
+    fun create(provider: PaymentProvider): PaymentGateway {
+        val factory = providers[provider]
+            ?: throw IllegalArgumentException("Unsupported provider: $provider")
+        return factory()
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Factory that just forwards `new Foo()`**: If there is only one implementation and no dynamic selection, inject `Foo` directly via constructor DI rather than inventing `FooFactory`.
+- **Creating complex SDK dependencies inside a static Factory**: Never instantiate Retrofit/DB inside a `when` block; inject a `Provider<PaymentGateway>` or assisted factory from Hilt so scopes and test fakes still work.
+- **Overusing Registry maps for 2 static branches**: A 3-branch `when` inside an isolated module is easier to trace than multi-module `@IntoMap` multibinding unless providers grow independently across feature/SDK modules.
+
+## Internals & performance
+- **Lazy creation via `javax.inject.Provider<T>`**: Injecting `Map<PaymentProvider, PaymentGateway>` eagerly constructs *every* payment SDK adapter when the registry is created. Injecting `Map<PaymentProvider, Provider<PaymentGateway>>` defers instantiation until the user actually picks Razorpay or PayU, cutting memory and cold-start overhead.
+
+## Interview Q&A
+
+### Q107. What is the Factory Pattern?
+The **Factory Pattern** encapsulates object creation behind a clear API so the calling code asks for an abstraction without knowing which concrete class gets instantiated or how it is constructed. Instead of scattering `if/when` statements and SDK constructors across ViewModels and screens, creation lives in one place.
+
+In Android, a classic example is selecting a `PaymentGateway` (PayU, Juspay, or Razorpay) at checkout. `CheckoutViewModel` talks exclusively to the `PaymentGateway` interface, while `PaymentGatewayFactory` decides which concrete adapter to return. **Trade-off:** A Factory isolates instantiation and choice, whereas adding a gratuitous factory over a single concrete class adds pointless indirection—prefer direct DI unless selection is dynamic or construction has non-trivial steps.
+
+#### Simple Example
+```kotlin
+interface Notifier { fun send(msg: String) }
+class PushNotifier : Notifier { override fun send(msg: String) = println("Push: $msg") }
+class SmsNotifier : Notifier { override fun send(msg: String) = println("SMS: $msg") }
+
+object NotifierFactory {
+    fun create(channel: String): Notifier =
+        if (channel == "SMS") SmsNotifier() else PushNotifier()
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// ViewModel delegates creation to a Factory interface so unit tests can pass a FakeGatewayFactory
+interface GatewayFactory {
+    fun forMethod(method: String): PaymentGateway
+}
+
+class CheckoutViewModel(private val factory: GatewayFactory) {
+    suspend fun pay(method: String, request: PaymentRequest): PaymentResult {
+        val gateway = factory.forMethod(method)
+        return gateway.pay(request)
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production factory resolving provider dynamically from remote config + feature flags + A/B bucket
+data class RoutingConfig(val preferredProvider: PaymentProvider, val fallbackProvider: PaymentProvider)
+
+class DynamicGatewayFactory(
+    private val registry: Map<PaymentProvider, () -> PaymentGateway>,
+    private val healthMonitor: GatewayHealthMonitor
+) {
+    fun resolve(config: RoutingConfig): PaymentGateway {
+        val target = if (healthMonitor.isHealthy(config.preferredProvider)) {
+            config.preferredProvider
+        } else {
+            config.fallbackProvider
+        }
+        return requireNotNull(registry[target]) { "Missing gateway binding for $target" }.invoke()
+    }
+}
+```
+
+### Q108. Implement a Simple Factory in Kotlin.
+A **Simple Factory** centralizes conditional instantiation inside a single class or function that accepts a parameter (often a Kotlin `enum class` or `sealed` selector) and returns the common interface type. It keeps callers clean because only the factory imports the concrete classes.
+
+**Trade-off:** While Simple Factory solves scattered `when` blocks across callers, the factory itself still violates the Open/Closed Principle whenever a new provider is added because you must edit its `when` branch. When providers have complex DI dependencies or live in separate Gradle modules, upgrade to a DI-injected registry map.
+
+#### Simple Example
+```kotlin
+enum class LogTarget { CONSOLE, FILE }
+interface Logger { fun log(message: String) }
+class ConsoleLogger : Logger { override fun log(message: String) = println(message) }
+class FileLogger : Logger { override fun log(message: String) = println("File: $message") }
+
+class LoggerFactory {
+    fun create(target: LogTarget): Logger = when (target) {
+        LogTarget.CONSOLE -> ConsoleLogger()
+        LogTarget.FILE -> FileLogger()
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+class PayUPaymentGateway : PaymentGateway {
+    override suspend fun pay(request: PaymentRequest) = PaymentResult(true, "payu_${request.orderId}")
+}
+class JuspayPaymentGateway : PaymentGateway {
+    override suspend fun pay(request: PaymentRequest) = PaymentResult(true, "juspay_${request.orderId}")
+}
+class RazorpayPaymentGateway : PaymentGateway {
+    override suspend fun pay(request: PaymentRequest) = PaymentResult(true, "rzp_${request.orderId}")
+}
+
+class PaymentGatewayFactory {
+    fun create(provider: PaymentProvider): PaymentGateway = when (provider) {
+        PaymentProvider.PAYU -> PayUPaymentGateway()
+        PaymentProvider.JUSPAY -> JuspayPaymentGateway()
+        PaymentProvider.RAZORPAY -> RazorpayPaymentGateway()
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Simple Factory backed by DI-managed dependencies and explicit validation
+class ProductionSimpleGatewayFactory(
+    private val payUClient: PayUClient,
+    private val juspayClient: JuspayClient,
+    private val razorpayClient: RazorpayClient,
+    private val mapper: SdkErrorMapper
+) {
+    fun create(provider: PaymentProvider, merchantKey: String): PaymentGateway {
+        require(merchantKey.isNotBlank()) { "Merchant key is required for $provider" }
+        return when (provider) {
+            PaymentProvider.PAYU -> PayUAdapter(payUClient, merchantKey, mapper)
+            PaymentProvider.JUSPAY -> JuspayAdapter(juspayClient, merchantKey, mapper)
+            PaymentProvider.RAZORPAY -> RazorpayAdapter(razorpayClient, merchantKey, mapper)
+        }
+    }
+}
+```
+
+### Q109. Simple Factory vs Factory Method vs Abstract Factory
+This comparison tests whether you understand **scale and intent**, not just definitions:
+- **Simple Factory** (not an official GoF pattern) places a `when` or lookup table inside one helper class to return a single product type based on an argument.
+- **Factory Method** (GoF) defines a **shared workflow** in a base creator class and delegates product instantiation to a protected `abstract fun createProduct()` overridden by subclasses.
+- **Abstract Factory** (GoF) exposes an interface with **multiple creation methods** so a caller gets a **consistent family of related objects** (for example, `PayUGateway` + `PayUTokenHandler` + `PayUResponseMapper`) without mixing PayU's mapper with Razorpay's gateway.
+
+**Senior insight:** In modern Kotlin + Hilt apps, Factory Method inheritance is often replaced by constructor-injected interfaces or function types, whereas Abstract Factory stays useful when third-party SDKs require multiple coordinated collaborators.
+
+#### Simple Example
+```kotlin
+// 1. Simple Factory
+fun createBadge(tier: String) = if (tier == "GOLD") "Gold" else "Standard"
+
+// 2. Factory Method (abstract creator delegates instantiation)
+abstract class ReportExporter {
+    abstract fun createFormatter(): String
+    fun export(): String = "Exported via ${createFormatter()}"
+}
+
+// 3. Abstract Factory (family of related theme pieces)
+interface UiThemeFactory { fun buttonColor(): String; fun fontFamily(): String }
+```
+
+#### Mid-Level Example
+```kotlin
+// Contrasting all three in one checkout domain
+// Simple Factory -> one PaymentGateway from enum
+// Factory Method -> BaseCheckoutFlow.createGateway()
+abstract class BaseCheckoutFlow {
+    protected abstract fun createGateway(): PaymentGateway
+    suspend fun pay(req: PaymentRequest): PaymentResult = createGateway().pay(req)
+}
+
+// Abstract Factory -> cohesive family per vendor
+interface VendorCheckoutFactory {
+    fun createGateway(): PaymentGateway
+    fun createResponseMapper(): PaymentResponseMapper
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Abstract Factory guarantees vendor-compatible Gateway + Tokenizer + WebhookVerifier
+interface PaymentTokenizer { suspend fun tokenizeCard(last4: String): String }
+interface WebhookVerifier { fun verifySignature(payload: ByteArray, signature: String): Boolean }
+
+interface PaymentVendorSuite {
+    fun gateway(): PaymentGateway
+    fun tokenizer(): PaymentTokenizer
+    fun verifier(): WebhookVerifier
+}
+
+class RazorpayVendorSuite(private val sdk: RazorpaySdk) : PaymentVendorSuite {
+    override fun gateway(): PaymentGateway = RazorpayGatewayAdapter(sdk)
+    override fun tokenizer(): PaymentTokenizer = RazorpayTokenizer(sdk)
+    override fun verifier(): WebhookVerifier = RazorpayHmacVerifier(sdk.webhookSecret)
+}
+// Mixing PayU's verifier with Razorpay's gateway becomes impossible at compile time!
+```
+
+### Q110. What is Factory Method?
+**Factory Method** defines an interface or abstract creator method for instantiating an object while letting subclasses (or specialized creators) decide which concrete class to create. Crucially, the base class owns a **stable shared workflow** (`processPayment()`) that calls the abstract `createGateway()` hook without knowing the concrete product.
+
+**When to use it:** When multiple workflows share exact orchestration steps (validation, analytics, retry, receipt logging) and differ only in which product implementation they construct. **Trade-off:** It forces subclassing per variant, so if you only need to swap one dependency without inheriting shared template behavior, prefer constructor DI or a lambda `() -> PaymentGateway`.
+
+#### Simple Example
+```kotlin
+abstract class DocumentCreator {
+    abstract fun createExtension(): String
+    fun save(name: String): String = "$name.${createExtension()}"
+}
+
+class PdfCreator : DocumentCreator() {
+    override fun createExtension() = "pdf"
+}
+```
+
+#### Mid-Level Example
+```kotlin
+abstract class PaymentGatewayCreator {
+    protected abstract fun createGateway(): PaymentGateway
+
+    suspend fun processPayment(request: PaymentRequest): PaymentResult {
+        require(request.amountPaise > 0)
+        return createGateway().pay(request)
+    }
+}
+
+class PayUCreator : PaymentGatewayCreator() {
+    override fun createGateway(): PaymentGateway = PayUPaymentGateway()
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Factory Method paired with Hilt-provided shared telemetry in an abstract SDK workflow
+abstract class AuditedPaymentRunner(
+    private val auditLog: PaymentAuditLogger
+) {
+    protected abstract val providerName: String
+    protected abstract fun createGateway(): PaymentGateway
+
+    suspend fun runTransaction(request: PaymentRequest): PaymentResult {
+        auditLog.recordStart(request.orderId, providerName)
+        val result = try {
+            createGateway().pay(request)
+        } catch (t: Throwable) {
+            auditLog.recordFailure(request.orderId, providerName, t)
+            throw t
+        }
+        auditLog.recordOutcome(request.orderId, result.success)
+        return result
+    }
+}
+
+class JuspayRunner(
+    private val juspayClient: JuspayClient,
+    auditLog: PaymentAuditLogger
+) : AuditedPaymentRunner(auditLog) {
+    override val providerName = "JUSPAY"
+    override fun createGateway(): PaymentGateway = JuspayAdapter(juspayClient)
+}
+```
+
+### Q111. What is Abstract Factory?
+**Abstract Factory** provides an interface for creating **entire families of related or dependent objects** without exposing their concrete implementations to the caller. Instead of creating just a gateway, each provider factory guarantees that the gateway, token handler, and response mapper all belong to the same SDK ecosystem.
+
+**When to use it:** Whenever multiple components must match each other at runtime (for example, PayU gateway + PayU response parser + PayU signature checker, or Light/Dark Material component factories). **Trade-off:** Adding a brand-new product method to the abstract factory interface requires updating every concrete provider factory implementation.
+
+#### Simple Example
+```kotlin
+interface Button { fun render(): String }
+interface Checkbox { fun render(): String }
+
+interface WidgetFactory {
+    fun createButton(): Button
+    fun createCheckbox(): Checkbox
+}
+
+class MaterialWidgetFactory : WidgetFactory {
+    override fun createButton() = object : Button { override fun render() = "MaterialButton" }
+    override fun createCheckbox() = object : Checkbox { override fun render() = "MaterialCheckbox" }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+interface PaymentProviderFactory {
+    fun createGateway(): PaymentGateway
+    fun createResponseMapper(): PaymentResponseMapper
+}
+
+class PayUProviderFactory : PaymentProviderFactory {
+    override fun createGateway(): PaymentGateway = PayUPaymentGateway()
+    override fun createResponseMapper(): PaymentResponseMapper = object : PaymentResponseMapper {
+        override fun map(rawPayload: String) = PaymentResult(rawPayload.contains("OK"), "payu_ref")
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Abstract Factory enforcing consistent provider suite across async checkout + callback parsing
+interface PaymentTokenHandler { suspend fun fetchSavedCards(userId: String): List<String> }
+
+interface CheckoutSuiteFactory {
+    fun createGateway(): PaymentGateway
+    fun createMapper(): PaymentResponseMapper
+    fun createTokenHandler(): PaymentTokenHandler
+}
+
+class CheckoutCoordinator(private val suiteFactory: CheckoutSuiteFactory) {
+    suspend fun loadAndCharge(userId: String, req: PaymentRequest, rawCallback: String): PaymentResult {
+        val savedCards = suiteFactory.createTokenHandler().fetchSavedCards(userId)
+        if (savedCards.isEmpty()) {
+            return suiteFactory.createGateway().pay(req)
+        }
+        return suiteFactory.createMapper().map(rawCallback)
+    }
+}
+```
+
+### Q112. Factory Pattern vs Dependency Injection — what is the difference?
+**Factory** and **Dependency Injection (DI)** solve different problems and work best **together**:
+- **Dependency Injection (Hilt/Dagger/Koin)** builds the dependency graph, wires constructors, and manages **object lifetimes/scopes** (`@Singleton`, `@ViewModelScoped`). It shines when dependencies are known at compile/wiring time.
+- **Factory** encapsulates **dynamic, runtime selection or parameterized instantiation** when the implementation or arguments (`orderId`, user-selected `PaymentProvider`, runtime config) are only known when an event happens.
+
+**Senior interview answer:** I never manually `new` up complex Retrofit-backed gateways inside a static Factory if Hilt can construct them. Instead, Hilt constructs and scopes the gateways, and injects a Factory (or `Map<PaymentProvider, Provider<PaymentGateway>>` / `@AssistedFactory`) into the ViewModel for dynamic selection.
+
+#### Simple Example
+```kotlin
+// DI supplies fixed dependency; Factory creates instances per runtime input
+class ProfileViewModel(private val repo: UserRepository) // DI
+
+class DialogFactory {
+    fun create(errorCode: Int): String = if (errorCode == 401) "Re-login" else "Retry" // Factory
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Combining Hilt DI + Assisted Factory / Provider when both static deps and runtime IDs exist
+class OrderTracker(
+    private val api: TrackingApi,     // Supplied by DI
+    private val orderId: String       // Supplied dynamically at runtime
+)
+
+class OrderTrackerFactory(private val api: TrackingApi) {
+    fun create(orderId: String): OrderTracker = OrderTracker(api, orderId)
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Hilt constructs heavy SDK clients & scopes; Factory/Registry selects at runtime cleanly
+@javax.inject.Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class GatewayKey(val value: PaymentProvider)
+
+// In Hilt: @Binds @IntoMap @PaymentProviderKey(PaymentProvider.PAYU)
+// Hilt resolves PayUGatewayImpl's Retrofit, OkHttp, and Logger dependencies automatically,
+// and injects Provider<PaymentGateway> values into the runtime selector:
+class HiltBackedGatewaySelector(
+    private val providers: Map<PaymentProvider, @JvmSuppressWildcards () -> PaymentGateway>
+) {
+    fun select(provider: PaymentProvider): PaymentGateway =
+        providers[provider]?.invoke()
+            ?: error("No gateway bound for $provider")
+}
+```
+
+### Q113. How would you improve the Simple Factory to follow the Open/Closed Principle?
+A Simple Factory with a `when (provider)` statement violates the **Open/Closed Principle** because every new provider forces you to modify the existing factory class. To make it Open/Closed, invert registration: have the factory accept an **injected registry (`Map<PaymentProvider, PaymentGateway>` or `Map<PaymentProvider, Provider<PaymentGateway>>`)** populated by DI multibinding or plugin modules.
+
+Adding a fourth SDK (`Stripe`) now requires zero edits to `PaymentGatewayRegistry`—you only bind a new map entry in the Stripe module. **Senior trade-off:** Do not jump straight to multibinding registries just to eliminate a stable 2–3 branch `when`; adopt a registry when providers scale across modules, teams, or build flavors, and always enforce a clear fallback policy for missing or duplicate keys.
+
+#### Simple Example
+```kotlin
+// Replace hardcoded `when` with a map lookup supplied from outside
+class FormatRegistry(private val formats: Map<String, (String) -> String>) {
+    fun format(type: String, value: String): String =
+        formats[type]?.invoke(value) ?: value
+}
+```
+
+#### Mid-Level Example
+```kotlin
+class PaymentGatewayRegistry(
+    private val gateways: Map<PaymentProvider, PaymentGateway>
+) {
+    fun get(provider: PaymentProvider): PaymentGateway =
+        requireNotNull(gateways[provider]) {
+            "Unsupported payment provider: $provider"
+        }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Lazy Provider registry + self-identifying plugin interface across independent Gradle feature modules
+interface RegisteredGateway : PaymentGateway {
+    val key: PaymentProvider
+    fun isEnabledForCountry(countryCode: String): Boolean
+}
+
+class OpenClosedGatewayFactory(
+    gatewayProviders: Set<@JvmSuppressWildcards () -> RegisteredGateway>
+) {
+    // Built once via lazy factory map — duplicates caught immediately at startup/DI verification
+    private val byKey: Map<PaymentProvider, () -> RegisteredGateway> =
+        gatewayProviders.associateBy { provider -> provider().key }
+
+    fun resolve(provider: PaymentProvider, countryCode: String): PaymentGateway {
+        val instance = byKey[provider]?.invoke()
+            ?: throw IllegalStateException("Provider $provider not registered")
+        check(instance.isEnabledForCountry(countryCode)) {
+            "Provider $provider disabled in $countryCode"
+        }
+        return instance
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Factory Variants & DI">
+"Simple Factory centralizes a `when` block for one product; Factory Method lets subclasses override instantiation inside a shared base workflow; and Abstract Factory builds a compatible family of objects like Gateway, Tokenizer, and Mapper. They complement DI rather than competing with it: Hilt wires dependencies and scopes, while a Factory or DI-bound `Map<ProviderKey, Provider<Gateway>>` registry handles dynamic runtime selection while honoring the Open/Closed Principle."
+</Callout>
+
+## Quick revision
+- **Factory Pattern**: Isolates object creation from callers behind an interface.
+- **Simple Factory** (1 selector), **Factory Method** (subclass overrides hook in shared flow), **Abstract Factory** (family of related products).
+- **Factory vs DI**: DI wires graphs and lifetimes; Factory resolves runtime arguments or dynamic selection.
+- **Open/Closed Registry**: Inject `Map<Key, Provider<Impl>>` instead of editing a growing `when` chain.
+
+<QuickCheck
+  question={'Why is injecting Map<PaymentProvider, Provider<PaymentGateway>> often preferred over Map<PaymentProvider, PaymentGateway> in a production registry?'}
+  options={[
+    "Provider<T> disables Hilt compile-time validation",
+    "Provider<T> instantiates only the chosen gateway lazily instead of constructing every SDK adapter upfront",
+    "Provider<T> automatically converts blocking calls into suspend functions",
+    "Map<K, V> cannot hold interfaces in Kotlin"
+  ]}
+  correctIndex={1}
+  explanation="Wrapping map values in Provider<PaymentGateway> avoids eagerly initializing unused payment SDK adapters at injection time, saving memory and startup work."
+/>
+
+## References
+- [Hilt multibindings & Dagger `@IntoMap`](https://dagger.dev/dev-guide/multibindings)
+- [Factory Method & Abstract Factory (Refactoring Guru)](https://refactoring.guru/design-patterns/factory-comparison)

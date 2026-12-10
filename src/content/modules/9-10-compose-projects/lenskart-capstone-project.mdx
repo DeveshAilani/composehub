@@ -1,0 +1,262 @@
+export const meta = {
+  slug: 'lenskart-capstone-project',
+  title: 'Practical Compose Projects: Login, News/Catalog Feed, Pagination & Capstone',
+  module: '9-10-compose-projects',
+  difficulty: 'advanced',
+  estimatedMinutes: 14,
+  tags: ['project', 'capstone', 'login', 'pagination', 'paging3', 'lenskart', 'architecture', 'ui-library'],
+  prerequisites: ['navigation', 'mvvm-viewmodel', 'room-datastore-persistence'],
+  related: ['large-scale-architecture', 'advanced-scenarios'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.10',
+  order: 3,
+}
+
+# Practical Compose Projects: Login, Feed, Pagination & Full Capstone
+
+## Concept
+This practical capstone integrates core Jetpack Compose pillars—reusable UI components, a validated **Login Screen**, an offline-first **Catalog/News Feed**, **Paging 3** pagination, smooth animations, and Type-Safe Navigation—into clean, production-grade patterns you can adapt directly in interviews and real apps.
+
+## End-to-End Blueprint
+```text
+com.lenskart.composehub/
+├── core/ui/           # Reusable UI Library (LkTheme, LkButton, EyewearCard, PriceBadge)
+├── feature/auth/      # LoginScreen (email/password, FocusRequester, PasswordVisualTransformation)
+├── feature/catalog/   # News/Product Feed (LazyVerticalGrid, Paging 3, Offline-First Room Sync)
+├── feature/detail/    # Custom Canvas FitScoreRing, Swipe/Zoom Animations
+└── app/               # Root Scaffold + Type-Safe @Serializable AppNavHost
+```
+
+<PhoneMockup
+  variant="bottom-nav"
+  title="Complete Multi-Tab Lenskart App Flow"
+  caption="Tap Catalog, Try-On, and Cart in the bottom NavigationBar to see type-safe route transitions coordinated inside Scaffold."
+/>
+
+## 1. Login Screen (Validation, Focus Traversal & Password Masking)
+A real-world login screen demonstrates controlled inputs, IME actions (`Next` → `Done`), password visibility toggle, and loading states:
+
+```kotlin
+@Immutable
+data class LoginUiState(
+    val email: String = "",
+    val password: String = "",
+    val emailError: String? = null,
+    val isPasswordVisible: Boolean = false,
+    val isSubmitting: Boolean = false
+)
+
+@Composable
+fun LoginScreen(
+    state: LoginUiState,
+    onEmailChange: (String) -> Unit,
+    onPasswordChange: (String) -> Unit,
+    onTogglePasswordVisibility: () -> Unit,
+    onSubmit: () -> Unit
+) {
+    val passwordFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text("Welcome Back", style = MaterialTheme.typography.headlineMedium)
+
+        OutlinedTextField(
+            value = state.email,
+            onValueChange = onEmailChange,
+            label = { Text("Email") },
+            isError = state.emailError != null,
+            supportingText = state.emailError?.let { msg -> { Text(msg) } },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { passwordFocusRequester.requestFocus() }),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        OutlinedTextField(
+            value = state.password,
+            onValueChange = onPasswordChange,
+            label = { Text("Password") },
+            singleLine = true,
+            visualTransformation = if (state.isPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = onTogglePasswordVisibility) {
+                    Icon(
+                        imageVector = if (state.isPasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = if (state.isPasswordVisible) "Hide password" else "Show password"
+                    )
+                }
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = {
+                focusManager.clearFocus()
+                onSubmit()
+            }),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(passwordFocusRequester)
+        )
+
+        LkPrimaryButton(
+            text = "Sign In",
+            isLoading = state.isSubmitting,
+            enabled = state.email.isNotBlank() && state.password.length >= 6,
+            onClick = onSubmit,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+```
+
+## 2. News / Catalog Feed with Paging 3 Pagination
+A production feed (`News` articles or `Eyewear` catalog) combines `PagingData<T>` (`paging-compose`), `cachedIn(viewModelScope)`, `key`, `contentType`, and full-width `LoadState` footers:
+
+```kotlin
+// ViewModel exposes Paging flow cached across configuration changes
+val pagedFeed: Flow<PagingData<Product>> = repository
+    .observePagedProducts()
+    .cachedIn(viewModelScope)
+
+@Composable
+fun PaginatedProductFeed(
+    pagingItems: LazyPagingItems<Product>,
+    onProductClick: (Long) -> Unit
+) {
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        items(
+            count = pagingItems.itemCount,
+            key = pagingItems.itemKey { it.id },
+            contentType = pagingItems.itemContentType { "product_card" }
+        ) { index ->
+            val product = pagingItems[index]
+            if (product != null) {
+                EyewearCard(
+                    product = product,
+                    onClick = { onProductClick(product.id) },
+                    modifier = Modifier.animateItem()
+                )
+            } else {
+                ProductPlaceholderRow()
+            }
+        }
+
+        // Handle append loading & inline error retry cleanly at bottom of list
+        when (val appendState = pagingItems.loadState.append) {
+            is LoadState.Loading -> item(key = "append_loading") {
+                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            }
+            is LoadState.Error -> item(key = "append_error") {
+                RetryFooter(
+                    message = appendState.error.localizedMessage ?: "Failed to load more",
+                    onRetry = { pagingItems.retry() }
+                )
+            }
+            is LoadState.NotLoading -> Unit
+        }
+    }
+}
+```
+
+## 3. Root `Scaffold` + Type-Safe `NavHost` (Preserving Tab Scroll State)
+```kotlin
+@Serializable data object CatalogRoute
+@Serializable data class DetailRoute(val productId: Long)
+@Serializable data object WishlistRoute
+
+@Composable
+fun LenskartApp(navController: NavHostController = rememberNavController()) {
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestination = backStackEntry?.destination
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = currentDestination?.hasRoute<CatalogRoute>() == true,
+                    onClick = {
+                        navController.navigate(CatalogRoute) {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
+                    icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                    label = { Text("Catalog") }
+                )
+                NavigationBarItem(
+                    selected = currentDestination?.hasRoute<WishlistRoute>() == true,
+                    onClick = {
+                        navController.navigate(WishlistRoute) {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
+                    icon = { Icon(Icons.Default.Favorite, contentDescription = null) },
+                    label = { Text("Wishlist") }
+                )
+            }
+        }
+    ) { innerPadding ->
+        NavHost(
+            navController = navController,
+            startDestination = CatalogRoute,
+            modifier = Modifier.padding(innerPadding)
+        ) {
+            composable<CatalogRoute> {
+                CatalogRouteScreen(onProductClick = { id -> navController.navigate(DetailRoute(id)) })
+            }
+            composable<DetailRoute> {
+                ProductDetailRoute(onBackClick = { navController.popBackStack() })
+            }
+            composable<WishlistRoute> {
+                WishlistScreen(onProductClick = { id -> navController.navigate(DetailRoute(id)) })
+            }
+        }
+    }
+}
+```
+
+## Capstone Build Challenge
+Extend this blueprint with a `CartScreen` that:
+1. Persists line items in a Room `CartDao` observed via `Flow` → `stateIn(WhileSubscribed(5_000))`.
+2. Animates subtotal changes smoothly using `animateIntAsState` and row updates via `Modifier.animateItem()`.
+3. Validates a coupon code (`LENS20`) inside an `OutlinedTextField` with `KeyboardActions(onDone = ...)`.
+4. Verifies `"LENS20"` drops the displayed total from `₹2,000` to `₹1,600` in a `ComposeTestRule` UI test.
+
+## Quick revision
+- Reusable UI library (`:core:designsystem`): pure stateless components (`LkPrimaryButton`) + `@Immutable` tokens.
+- Login Screen: controlled inputs, `FocusRequester`, `PasswordVisualTransformation`, and `imePadding()`.
+- News / Catalog Pagination: `Paging 3` `collectAsLazyPagingItems()`, `itemKey`, `itemContentType`, and inline `LoadState.Error` retry footer.
+- Multi-tab Navigation: `@Serializable` routes + `saveState = true` / `launchSingleTop = true` / `restoreState = true` to preserve scroll positions.
+
+<QuickCheck
+  question="In a bottom-navigation Compose app using NavHost, which navigation options prevent duplicate tab screens AND preserve each tab's LazyList scroll position?"
+  options={[
+    "navController.navigate(route) with no NavOptions",
+    "popUpTo(graph.findStartDestination().id) { saveState = true }, launchSingleTop = true, and restoreState = true",
+    "Calling navController.popBackStack() twice",
+    "Wrapping NavHost in rememberSaveable"
+  ]}
+  correctIndex={1}
+  explanation="saveState = true saves the popped tab's back stack and rememberSaveable state (including LazyListState), launchSingleTop prevents duplicate top entries, and restoreState = true restores the saved tab state when returning."
+/>
+
+## References
+- [Paging 3 with Jetpack Compose](https://developer.android.com/reference/kotlin/androidx/paging/compose/package-summary)
+- [Bottom navigation with Navigation Compose](https://developer.android.com/develop/ui/compose/navigation#bottom-nav)
+- [Text & forms best practices](https://developer.android.com/develop/ui/compose/text/user-input)

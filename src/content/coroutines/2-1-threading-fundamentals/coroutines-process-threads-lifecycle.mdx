@@ -1,0 +1,130 @@
+export const meta = {
+  slug: 'coroutines-process-threads-lifecycle',
+  title: 'Processes, Threads, Lifecycle, ThreadPools & ExecutorService',
+  module: '2-1-threading-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 10,
+  tags: ['process', 'thread', 'lifecycle', 'threadpool', 'executorservice', 'runnable', 'callable'],
+  prerequisites: [],
+  related: ['coroutines-synchronization-locks-memory', 'coroutines-threads-vs-coroutines'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.1',
+  order: 1,
+}
+
+# Processes, Threads, Lifecycle, `ThreadPool` & `ExecutorService`
+
+## Concept
+Before diving into Kotlin Coroutines, every Senior Android engineer needs a clear mental model of the operating-system units underneath them: **Processes** (isolated Linux memory sandboxes), **Threads** (CPU scheduling units sharing process heap while owning private ~1 MB stacks), the **6 JVM `Thread.State` transitions**, and **`ThreadPoolExecutor` / `ExecutorService`** reusing OS threads via `Runnable` and `Callable<V>`.
+
+<Callout type="memory" title="Memory Hook: Process = House, Thread = Worker, Pool = Shift Crew">
+- **Process**: Isolated Linux address space (`android:process`). One crash kills that process without corrupting sibling processes.
+- **Thread**: Shares the process **Heap** (`data`, caches), while keeping a private **Stack** (~1 MB for local variables and call frames).
+- **Main Thread (Looper)**: Single UI event loop drawing frames every **16.6 ms (60Hz)** or **8.3 ms (120Hz)**—stalling it for 5 seconds triggers an **ANR** (Application Not Responding).
+</Callout>
+
+## Why
+Every Kotlin `CoroutineDispatcher` (`Dispatchers.Default`, `Dispatchers.IO`, `Dispatchers.Main`) schedules work onto OS threads and Android's `MainLooper`. Understanding why creating raw threads harms mobile RAM, how `ThreadPoolExecutor` queues tasks before scaling worker counts, and why `Thread.stop()` was deprecated makes coroutine scheduling and cooperative cancellation effortless to reason about.
+
+## How it works
+
+### 1. Process vs Thread in Android
+- Launching an app forks one Linux process from **Zygote**, with its own ART managed heap, security UID, and file descriptors. Components declaring `android:process=":remote"` spawn a second process with a separate RAM budget and separate `Application` instance.
+- Threads inside the same process communicate quickly through shared heap memory (`@Volatile`, `Mutex`, `Handler`), avoiding cross-process **Binder IPC** serialization overhead.
+
+### 2. Main Thread vs Background Threads
+- Android's **Main Thread** initializes `Looper.prepareMainLooper()` and runs `Looper.loop()`, draining a `MessageQueue` containing `Choreographer` vsync frame callbacks, touch input, and `Activity`/`Fragment` lifecycle transitions.
+- Disk reads, network requests, JSON decoding, and bitmap resizing must run on background threads (`ThreadPoolExecutor`, `Dispatchers.IO`, or `Dispatchers.Default`) so frames never drop.
+
+### 3. Thread Lifecycle (`Thread.State`)
+1. **`NEW`**: Allocated via `Thread { ... }` before calling `.start()`.
+2. **`RUNNABLE`**: Actively executing on a CPU core or ready in the OS scheduler queue.
+3. **`BLOCKED`**: Waiting to acquire a `synchronized` monitor lock held by another thread.
+4. **`WAITING`**: Suspended indefinitely via `Object.wait()`, `Thread.join()`, or `LockSupport.park()`.
+5. **`TIMED_WAITING`**: Suspended with a deadline (`Thread.sleep(ms)`, `wait(timeout)`, `tryLock(timeout)`). *(Note: `Thread.sleep()` keeps holding any `synchronized` locks, whereas `Object.wait()` releases the monitor lock.)*
+6. **`TERMINATED`**: Returned from `run()` or exited via uncaught exception. Calling `.start()` twice on the same `Thread` throws `IllegalThreadStateException`, and calling `.run()` directly runs synchronously on the caller thread.
+
+### 4. `ThreadPoolExecutor`, `ExecutorService`, `Runnable` & `Callable`
+Spawning `Thread { ... }.start()` per task creates kernel threads repeatedly (~1 MB stack each). **`ExecutorService`** keeps worker threads alive and pulls tasks from a queue:
+- **Queue-before-scale rule**: `ThreadPoolExecutor` spawns threads up to `corePoolSize`, then pushes incoming tasks into **`workQueue`**, and only creates extra threads up to `maximumPoolSize` once `workQueue` is full! Using an unbounded `LinkedBlockingQueue` traps the pool permanently at `corePoolSize`.
+- **Factory presets**: `newFixedThreadPool(n)` uses `n` threads + unbounded queue (watch memory growth); `newCachedThreadPool()` scales up to `Integer.MAX_VALUE` threads (risks `pthread_create failed` OOM on slow networks); `newSingleThreadExecutor()` serializes tasks FIFO; `newScheduledThreadPool(n)` handles delayed work.
+- **`Runnable` vs `Callable<V>`**: `Runnable.run()` returns `Unit` and cannot throw checked exceptions. `Callable<V>.call()` returns `V` wrapped in a `Future<V>`, where `future.get()` **blocks** the calling thread until ready. Kotlin Coroutines replace blocking `Future.get()` with non-blocking `Deferred<T>.await()`.
+
+<CoroutinesDiagram
+  type="thread-lifecycle-pool"
+  caption="Inspect all 6 JVM Thread.State transitions and synchronization primitives."
+/>
+
+## Code example
+```kotlin
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Callable
+import java.util.concurrent.Future
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+// Custom bounded ThreadPoolExecutor: explicit queue limit prevents thread/queue OOM
+val boundedPool = ThreadPoolExecutor(
+    2,                                      // corePoolSize
+    4,                                      // maximumPoolSize (reached only after queue fills!)
+    30L, TimeUnit.SECONDS,                  // idle worker keep-alive
+    ArrayBlockingQueue(64),                 // bounded workQueue
+    ThreadFactory { r -> Thread(r, "app-worker").apply { isDaemon = true } },
+    ThreadPoolExecutor.CallerRunsPolicy()   // Backpressure: caller runs if saturated
+)
+
+fun runWithExecutors(): String {
+    // Runnable: fire-and-forget, returns Unit
+    boundedPool.execute {
+        println("Running task on ${Thread.currentThread().name}")
+    }
+
+    // Callable + Future: returns typed result; .get() blocks calling thread
+    val future: Future<String> = boundedPool.submit(Callable {
+        Thread.sleep(50)
+        "Calibration(-1.75)"
+    })
+
+    return future.get(2, TimeUnit.SECONDS)
+}
+```
+
+## Real-world Android scenario
+When legacy camera or barcode SDKs rely on callback-based `ExecutorService` pools alongside Jetpack Compose screens, sizing a custom `ThreadPoolExecutor` with `ArrayBlockingQueue(64)` and `CallerRunsPolicy` prevents thread exhaustion (`pthread_create failed`) on low-RAM 3 GB devices—and calling `boundedPool.asCoroutineDispatcher()` lets structured coroutines interoperate safely until migration finishes.
+
+## Common mistakes & best practices
+- **Assuming `maximumPoolSize` scales before `workQueue` fills**: Always pair `maximumPoolSize > corePoolSize` with a bounded queue like `ArrayBlockingQueue`.
+- **Calling `future.get()` on Android's Main thread**: Blocks `MainLooper`, dropping frames or triggering ANRs.
+- **Calling deprecated `Thread.stop()` / `Thread.suspend()`**: Forcibly killing or freezing a thread holding locks corrupts shared data permanently.
+- **Forgetting `.shutdown()` on custom non-daemon pools**: Non-daemon worker threads keep the JVM process alive after work completes.
+
+## Internals & performance
+- **Context switching cost**: Preempting an OS thread saves CPU registers, switches kernel page tables, and invalidates hot CPU caches (microseconds). Resuming a coroutine is a normal method call (`invokeSuspend`) on an already running worker thread (nanoseconds).
+- **Thread stack memory**: On 64-bit Android ART, reserving virtual stack space for hundreds of idle threads wastes address space and native memory even before CPU work happens.
+
+## Quick revision
+- Process = isolated memory sandbox; Thread = shared heap + private ~1 MB stack.
+- 6 states: `NEW` -> `RUNNABLE` ↔ `BLOCKED`/`WAITING`/`TIMED_WAITING` -> `TERMINATED`.
+- `ThreadPoolExecutor` order: `corePoolSize` -> `workQueue` -> `maximumPoolSize` -> `RejectedExecutionHandler`.
+- `Runnable` returns `Unit`; `Callable<V>` returns `Future<V>` (Kotlin replaces blocking `.get()` with `Deferred<V>.await()`).
+
+<QuickCheck
+  question={'In `ThreadPoolExecutor(core = 2, max = 8, keepAlive = 60s, queue = LinkedBlockingQueue())`, how many worker threads run when 100 tasks are submitted concurrently?'}
+  options={[
+    '8 worker threads spawn immediately',
+    '100 worker threads spawn dynamically',
+    'Only 2 worker threads run because an unbounded LinkedBlockingQueue never fills to trigger scaling beyond corePoolSize',
+    'Throws RejectedExecutionException at task #9'
+  ]}
+  correctIndex={2}
+  explanation="ThreadPoolExecutor only expands from corePoolSize toward maximumPoolSize after workQueue is full. An unbounded LinkedBlockingQueue traps the pool permanently at 2 threads."
+/>
+
+## References
+- [Java Thread.State Documentation](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/Thread.State.html)
+- [ThreadPoolExecutor Internals](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/concurrent/ThreadPoolExecutor.html)
+- [Android Processes and Threads](https://developer.android.com/guide/components/processes-and-threads)

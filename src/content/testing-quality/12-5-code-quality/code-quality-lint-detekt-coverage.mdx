@@ -1,0 +1,244 @@
+export const meta = {
+  slug: 'code-quality-lint-detekt-coverage',
+  title: 'Code Quality: Clean Code, SOLID, Android Lint, Detekt, Kover Coverage & Tech Debt',
+  module: '12-5-code-quality',
+  difficulty: 'intermediate',
+  estimatedMinutes: 13,
+  tags: [
+    'code-quality',
+    'clean-code',
+    'solid',
+    'static-analysis',
+    'android-lint',
+    'uast',
+    'detekt',
+    'kover',
+    'jacoco',
+    'code-coverage',
+    'code-review',
+    'technical-debt',
+  ],
+  prerequisites: [
+    'unit-testing-junit-mockk-test-doubles',
+    'arch-solid-design-principles',
+  ],
+  related: [
+    'testing-fundamentals-pyramid-tdd',
+    'clean-architecture-layers-usecases',
+    'testing-practical-projects-suite',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 12',
+  guideTopic: '12.5',
+  order: 1,
+}
+
+# Code Quality: Clean Code, SOLID, Android Lint, Detekt, Kover Coverage & Tech Debt
+
+## Concept
+Testing alone cannot keep a multi-year Android codebase healthy if classes grow into 900-line "god objects" or silent concurrency anti-patterns slip through pull requests. **Code quality engineering** automates bug prevention through **static analysis** (**Android Lint** + custom **UAST** detectors and **Detekt** with Compose rules), measures meaningful test protection with **Kotlin Kover**, enforces clean **SOLID** boundaries that keep tests cheap, and manages **technical debt** deliberately.
+
+Think of automated static analysis as airport security scanners: human code reviewers (**architecture & logic checks**) should never waste mental energy catching trailing whitespace, `GlobalScope.launch`, or missing Compose `Modifier` parameters when automated tools catch them deterministically before a review even begins.
+
+<Callout type="memory" title="Memory Hook: Automate Guardrails, Measure Risk, Pay Debt Intentionally">
+- **Android Lint (UAST)**: Understands AndroidManifest, XML, API levels (`NewApi`), and custom rules across Kotlin + Java (`UastScanner`).
+- **Detekt + `compose-rules`**: Catches Kotlin complexity, `CancellationException` swallowing, and Compose traps (`ModifierMissing`, `UnstableCollections`).
+- **Kover vs JaCoCo**: Prefer **Kotlin Kover**—understands `suspend`, `inline`, and data classes natively and supports Gradle Configuration Cache.
+- **Coverage Discipline**: Never chase vanity 100% metrics; gate high-risk `:domain` / ViewModel logic (`koverVerify`).
+</Callout>
+
+## Why
+As Android teams scale from 5 to 40+ engineers, manual conventions in Notion docs fail: developers accidentally call `GlobalScope.launch`, inject `ViewModel` deeply inside reusable Composables, catch `Throwable` and swallow coroutine `CancellationException`, or copy-paste legacy Java patterns. Without CI static gates, technical debt compounds into slow builds, brittle PRs, and recurring production ANRs. Automated analysis + thoughtful engineering review scales quality without slowing feature delivery.
+
+## How it works
+
+### 1. Clean Code & Maintainability in Kotlin
+Maintainable code optimizes for **reading and safe modification**, not clever one-liners:
+- **Small, cohesive functions & shallow nesting**: Use early returns (`if (!isValid) return`) instead of four-level `if/else` pyramids.
+- **Explicit data flow & immutability**: Prefer `val`, immutable `data class` states (`List` instead of `MutableList` in UI models), and side-effect-free mappers.
+- **Consistent domain terminology**: Name classes after domain concepts (`OrderCancellationPolicy`), not technical noise (`OrderHelper`, `OrderUtils`).
+
+### 2. SOLID Principles Recap (Through a Quality & Testability Lens)
+As covered architecturally in [SOLID & Design Principles](/topics/arch-solid-design-principles), each SOLID principle directly drives **lower test cost and higher maintainability**:
+- **Single Responsibility (SRP)**: Splitting state coordination (`ViewModel`) from mapping and API transport keeps test setups small (2 dependencies instead of 11).
+- **Open/Closed (OCP)**: Adding a new payment gateway or analytics sink adds a new tested class without destabilizing existing tested code.
+- **Liskov Substitution (LSP)**: Guarantees every production implementation and Fake passes the same Contract Test invariants.
+- **Interface Segregation (ISP)**: Narrow interfaces (`TokenReader` vs 18-method `SessionManager`) prevent Fakes from needing 15 `TODO()` stubs.
+- **Dependency Inversion (DIP)**: Keeps `:domain` free of Android dependencies so tests run on pure JVM.
+
+### 3. Static Code Analysis
+**Static analysis** inspects source code, ASTs, or compiled bytecode *without executing the app*, catching defects in seconds during `./gradlew check`:
+- Compiler warnings treated as errors (`allWarningsAsErrors` on critical modules)
+- Formatting (`ktlint` / Spotless)
+- Kotlin semantic/complexity rules (**Detekt**)
+- Android platform, resource, and architecture rules (**Android Lint**)
+
+### 4. Android Lint & Custom UAST `Detector`s
+**Android Lint** is uniquely Android-aware—it inspects Kotlin/Java source alongside `AndroidManifest.xml`, Gradle dependencies, XML layouts, and Compose APIs:
+- **Built-in critical checks**: `NewApi` (calling API 33 methods without version guards), `UnusedResources`, `HardcodedText`, `MissingPermission`, and Compose lint rules bundled inside Jetpack artifacts.
+- **Custom Lint Rules via UAST (`UastScanner`)**: Write custom rules in a pure JVM `:lint` module (`api("com.android.tools.lint:lint-api:...")`) using **UAST (Universal Abstract Syntax Tree)** so one detector inspects **both Kotlin and Java** seamlessly!
+  - Examples of high-ROI custom Lint rules: forbidding `GlobalScope.launch`, banning raw `SimpleDateFormat` (suggesting `java.time.format.DateTimeFormatter`), or blocking direct `SharedPreferences` usage outside `:core:storage`.
+  - Wire via `lintChecks(project(":lint"))` in app/library modules.
+
+### 5. Detekt (+ Compose Rules & Baseline Paydown)
+**Detekt** analyzes Kotlin code structure, bugs, and complexity:
+- **Core rule sets**: `CyclomaticComplexMethod`, `LongParameterList`, `SwallowedException` (catches `catch (e: Exception)` dropping errors or `CancellationException`), and `ForbiddenMethodCall` (configured in `detekt.yml` without writing custom Java bytecode).
+- **Jetpack Compose Rules (`io.nlopez.compose.rules:detekt`)**: Enforces Compose best practices automatically (`ModifierMissing` on public content-emitting Composables, `MultipleEmitters`, `ViewModelInjection` inside leaf UI, `UnstableCollections`, `ContentEmitterReturningValues`).
+- **Type Resolution (`detektMain`) vs Syntactic Mode**: Standard `detekt` parses syntax quickly; `detektMain` uses Kotlin compiler type resolution for deeper checks (like verifying exact `Flow` or `CoroutineExceptionHandler` types).
+- **Managing Legacy Code with `detektBaseline`**: Generating `detekt-baseline.xml` snapshots existing violations so CI blocks **zero old debt from stalling today's PRs** while failing **every newly introduced violation** immediately.
+
+### 6. Code Coverage (`Kover` vs `JaCoCo`)
+Code coverage tracks which lines/branches executed during test runs—helping spot **completely untested critical flows**, never proving bug-free code by itself.
+
+| Dimension | JaCoCo | Kotlin Kover (`org.jetbrains.kotlinx.kover`) |
+| :--- | :--- | :--- |
+| **Language Focus** | Java bytecode first; struggles on Kotlin idioms | Built by JetBrains specifically for Kotlin bytecode |
+| **`suspend` / `inline` / `data class`** | Frequently flags synthetic branches/null-checks as "missed" | Understands Kotlin compiler constructs cleanly |
+| **Multi-Module Android** | Complex manual variant + execution-file aggregation | Native multi-module report & `koverVerify` aggregation |
+| **Gradle Configuration Cache** | Historically fragile across AGP updates | Compatible with Gradle Configuration Cache |
+
+- **Avoid the 100% Coverage Vanity Trap**: Chasing 100% global coverage pressures engineers into writing useless tests on generated `data class` getters, Hilt modules, or brittle assertions with zero verification (`assertNotNull(result)`). Exclude generated code (`*Args`, `*Directions`, `Hilt_*`, `BuildConfig`) and enforce targeted thresholds (e.g., **80–90% on `:core:domain` and feature ViewModels** via `koverVerify`).
+
+### 7. Code Review & Technical Debt Management
+- **High-Leverage Code Review**: Once `ktlint`, `Detekt`, `Android Lint`, and `Kover` pass on CI, Senior reviewers focus purely on what tools miss: lifecycle leaks, coroutine cancellation & `Mutex` deadlocks, backward-compatible DB/API contracts, test quality (are Fakes accurate?), and over-engineering.
+- **Technical Debt Strategy**: Treat debt like financial leverage—document intentional tactical shortcuts with a ticket and owner, burn down `lint-baseline.xml` / `detekt-baseline.xml` incrementally via the Boy Scout Rule on touched files, and tie large refactors to measurable engineering outcomes (crash rate, ANR reduction, Gradle build time).
+
+## Code example
+Below are three practical quality gates: (1) a Custom Android Lint UAST `Detector` banning `GlobalScope`, (2) `detekt.yml` Compose rules, and (3) `Kover` verification rules in `build.gradle.kts`.
+
+```kotlin
+// 1. Custom Android Lint Detector (:lint module) banning GlobalScope via UAST
+import com.android.tools.lint.client.api.UElementHandler
+import com.android.tools.lint.detector.api.Category
+import com.android.tools.lint.detector.api.Detector
+import com.android.tools.lint.detector.api.Implementation
+import com.android.tools.lint.detector.api.Issue
+import com.android.tools.lint.detector.api.JavaContext
+import com.android.tools.lint.detector.api.Scope
+import com.android.tools.lint.detector.api.Severity
+import com.android.tools.lint.detector.api.SourceCodeScanner
+import org.jetbrains.uast.UElement
+import org.jetbrains.uast.USimpleNameReferenceExpression
+
+class GlobalScopeUsageDetector : Detector(), SourceCodeScanner {
+
+    override fun getApplicableUastTypes(): List<Class<out UElement>> =
+        listOf(USimpleNameReferenceExpression::class.java)
+
+    override fun createUastHandler(context: JavaContext) = object : UElementHandler() {
+        override fun visitSimpleNameReferenceExpression(node: USimpleNameReferenceExpression) {
+            if (node.identifier == "GlobalScope") {
+                val resolved = node.resolve()
+                if (resolved?.toString()?.contains("GlobalScope") == true) {
+                    context.report(
+                        issue = ISSUE,
+                        scope = node,
+                        location = context.getLocation(node),
+                        message = "Avoid GlobalScope; inject an application CoroutineScope or use viewModelScope.",
+                    )
+                }
+            }
+        }
+    }
+
+    companion object {
+        val ISSUE: Issue = Issue.create(
+            id = "ForbiddenGlobalScope",
+            briefDescription = "Prohibits unstructured GlobalScope usage",
+            explanation = "GlobalScope bypasses structured concurrency and leaks work across tests and lifecycles.",
+            category = Category.CORRECTNESS,
+            priority = 8,
+            severity = Severity.ERROR,
+            implementation = Implementation(
+                GlobalScopeUsageDetector::class.java,
+                Scope.JAVA_FILE_SCOPE,
+            ),
+        )
+    }
+}
+```
+
+```yaml
+# 2. config/detekt/detekt.yml — Compose & Coroutine safety rules
+style:
+  FunctionNaming:
+    active: true
+    ignoreAnnotated: ['Composable'] # Allow PascalCase Composable functions
+
+exceptions:
+  SwallowedException:
+    active: true
+
+compose:
+  ModifierMissing:
+    active: true
+  MultipleEmitters:
+    active: true
+  ViewModelInjection:
+    active: true
+  UnstableCollections:
+    active: true
+```
+
+```kotlin
+// 3. app/build.gradle.kts — Kotlin Kover coverage gate excluding generated/DI code
+/*
+plugins {
+    id("org.jetbrains.kotlinx.kover")
+}
+
+kover {
+    reports {
+        filters {
+            excludes {
+                classes("*_Factory*", "*_HiltModules*", "Hilt_*", "*BuildConfig")
+                annotatedBy("androidx.compose.runtime.Composable", "dagger.Module")
+            }
+        }
+        verify {
+            rule("Domain & ViewModel minimum line coverage") {
+                minBound(80)
+            }
+        }
+    }
+}
+*/
+```
+
+## Common mistakes & Best practices
+- **Mistake — Enabling Strict Detekt/Lint Without a Baseline on a 200k-LOC Legacy App**: Generating 4,000 immediate CI errors guarantees someone adds `continue-on-error: true` and everyone ignores static analysis forever. Capture a baseline once, then enforce zero regressions on new code.
+- **Mistake — Enforcing 90%+ Coverage on UI/DI Wiring Modules**: Forcing engineers to write tests for Hilt `@Provides` boilerplate or Compose theme objects creates busywork tests that break on trivial UI tweaks while missing edge cases in business logic.
+- **Best Practice — Use `lintTest` (`TestLintTask`) on Custom Lint Detectors**: Always unit-test custom Android Lint detectors with `lint().files(kotlin(...)).run().expectErrorCount(1)` so compiler/UAST upgrades never silently break your rules.
+- **Best Practice — Run `detekt` + `lintDebug` + `koverVerify` in Parallel CI Jobs**: Keep static analysis fast in CI by caching Gradle build outputs and running `detekt` / `ktlint` as separate lightweight steps alongside unit tests.
+
+## Internals & performance
+- **Syntactic vs Type-Resolved Analysis Cost**: Pure syntax checks (`ktlint` or basic `detekt`) parse single files in parallel in seconds without resolving full classpath symbols. **Android Lint** and **`detektMain`** invoke Kotlin's compiler frontend (**PSI / Kotlin Analysis API / K2**) to resolve symbol types across module boundaries—making them much smarter (catching `NewApi` or `CancellationException` types) at higher RAM and CPU cost, so run them on CI and modified Gradle modules incrementally (`lintAnalyzeDebug`).
+- **Kover Bytecode Instrumentation**: Kover instruments JVM classfiles on-the-fly during test execution via IntelliJ's coverage agent, inserting lightweight probe counters rather than slow AST rewrites, keeping JVM test overhead low and compatible with Gradle Configuration Cache.
+
+## Quick revision
+- **Clean Code & SOLID** minimize test dependencies and isolate volatile Android/I/O frameworks behind clean boundaries.
+- **Android Lint** uses **UAST** (`UastScanner`) so custom detectors analyze Kotlin and Java in one pass.
+- **Detekt + `compose-rules`** enforce complexity, coroutine safety, and Compose modifier/stability conventions; use **baselines** to onboard legacy codebases smoothly.
+- **Kotlin Kover** beats JaCoCo on Kotlin `suspend`/`inline`/`data class` accuracy and multi-module Gradle setup—focus thresholds on high-risk logic, not 100% vanity targets.
+- **Technical Debt** should be tracked explicitly, burned down opportunistically, and kept clear of critical bugs via CI gates.
+
+<QuickCheck
+  question={'Why is Kotlin Kover generally preferred over legacy JaCoCo for modern Jetpack Compose and Coroutines Android codebases?'}
+  options={[
+    'Kover eliminates the need to write unit tests completely',
+    'Kover is built by JetBrains to understand Kotlin compiler idioms (suspend state machines, inline functions, data classes) natively and works cleanly with multi-module Gradle builds and Configuration Cache',
+    'JaCoCo only works on physical Android devices and fails on the JVM',
+    'Kover enforces 100% code coverage automatically without exclusions'
+  ]}
+  correctIndex={1}
+  explanation={'JaCoCo was designed around Java bytecode and frequently misreports synthetic Kotlin compiler branches (like suspend continuations or data class helpers). Kotlin Kover natively understands Kotlin constructs and supports clean multi-module Android aggregation and Configuration Cache.'}
+/>
+
+## References
+- [Improve your code with Android Lint checks](https://developer.android.com/studio/write/lint)
+- [Android Lint API / Custom Rules Guide](https://googlesamples.github.io/android-custom-lint-rules/api-guide.html)
+- [Detekt Static Analysis for Kotlin](https://detekt.dev/)
+- [Compose Rules for Detekt & ktlint](https://mrmans0n.github.io/compose-rules/)
+- [Kotlin Kover Gradle Plugin](https://kotlin.github.io/kotlinx-kover/gradle-plugin/)

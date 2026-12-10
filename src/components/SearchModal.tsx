@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react'
-import { Search, X, ArrowRight } from 'lucide-react'
+import { Search, X, ArrowRight, Star } from 'lucide-react'
 import { SubjectIcon } from './SubjectIcon'
+import { ImportantBadge } from './ImportantBadge'
 import type { Module } from '../utils/content'
-import { formatTitle, getModuleLabel } from '../utils/content'
+import { formatTitle, getModuleLabel, isTopicImportant } from '../utils/content'
 import { ACTIVE_SUBJECTS, getSubjectBySlug, type ActiveSubjectSlug } from '../utils/subjects'
 import { useSearch } from '../hooks/useSearch'
 
@@ -18,6 +19,8 @@ export function SearchModal({ open, onClose, modules }: SearchModalProps) {
     query,
     subjectFilter,
     setSubjectFilter,
+    importantOnly,
+    toggleImportantOnly,
     performSearch,
     results,
     selectedIndex,
@@ -38,11 +41,19 @@ export function SearchModal({ open, onClose, modules }: SearchModalProps) {
 
   const scopedQuickModules =
     subjectFilter === 'all' ? modules : modules.filter((m) => m.subject === subjectFilter)
-  const quickTopics = scopedQuickModules.slice(0, 4).flatMap((m) => m.topics.slice(0, 2))
+  const quickTopics = scopedQuickModules
+    .flatMap((m) => m.topics)
+    .filter((t) => isTopicImportant(t))
+    .slice(0, 6)
+
+  const fallbackQuick =
+    quickTopics.length > 0
+      ? quickTopics
+      : scopedQuickModules.slice(0, 4).flatMap((m) => m.topics.slice(0, 2))
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4 bg-slate-950/60 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[10vh] px-4 bg-slate-950/60 backdrop-blur-sm"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -67,7 +78,7 @@ export function SearchModal({ open, onClose, modules }: SearchModalProps) {
                 handleKeyDown(e)
               }
             }}
-            placeholder="Search Kotlin, Compose & Coroutines lessons, internals, tags…"
+            placeholder="Search lessons, topics, tags, or question ID (e.g. Q15, Q109)…"
             className="flex-1 bg-transparent text-sm text-[var(--color-fg)] placeholder-[var(--color-fg-subtle)] focus:outline-none"
             autoComplete="off"
           />
@@ -80,51 +91,56 @@ export function SearchModal({ open, onClose, modules }: SearchModalProps) {
           </button>
         </div>
 
-        {/* Subject Scope Pills */}
-        <div className="px-4 py-2 border-b border-[var(--color-border)] bg-[var(--color-bg-subtle)]/50 flex flex-wrap items-center gap-1.5 text-xs">
+        {/* Group Scope & Star Filter */}
+        <div className="px-4 py-2 border-b border-[var(--color-border)] bg-[var(--color-bg-subtle)]/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+            <span className="text-[11px] font-semibold text-[var(--color-fg-muted)]">Group:</span>
+            <select
+              value={subjectFilter}
+              onChange={(e) => setSubjectFilter(e.target.value as 'all' | ActiveSubjectSlug)}
+              aria-label="Filter search by topic group"
+              className="flex-1 max-w-[260px] px-2.5 py-1 rounded-lg bg-[var(--color-bg-elevated)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-fg)] focus:outline-none focus:border-[var(--color-accent)]"
+            >
+              <option value="all">All 19 Topic Groups</option>
+              {ACTIVE_SUBJECTS.map((subj) => (
+                <option key={subj.slug} value={subj.slug}>
+                  {String(subj.groupNumber).padStart(2, '0')} · {subj.title}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <button
             type="button"
-            onClick={() => setSubjectFilter('all')}
-            className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
-              subjectFilter === 'all'
-                ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]'
-                : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
+            onClick={() => toggleImportantOnly()}
+            aria-pressed={importantOnly}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors ${
+              importantOnly
+                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/40'
+                : 'bg-[var(--color-bg-elevated)] text-[var(--color-fg-muted)] border-[var(--color-border)] hover:text-[var(--color-fg)]'
             }`}
           >
-            All Subjects
+            <Star size={12} fill={importantOnly ? 'currentColor' : 'none'} />
+            <span>★ Most Asked Only</span>
           </button>
-          {ACTIVE_SUBJECTS.map((subj) => (
-            <button
-              key={subj.slug}
-              type="button"
-              onClick={() => setSubjectFilter(subj.slug as ActiveSubjectSlug)}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium transition-colors ${
-                subjectFilter === subj.slug
-                  ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]'
-                  : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]'
-              }`}
-            >
-              <SubjectIcon
-                slug={subj.slug}
-                size={12}
-                variant={subjectFilter === subj.slug ? 'mono' : 'brand'}
-              />
-              <span>{subj.title}</span>
-            </button>
-          ))}
         </div>
 
         {/* Results */}
         <div className="max-h-[52vh] overflow-y-auto p-2">
-          {query.trim() ? (
+          {query.trim() || importantOnly ? (
             results.length === 0 ? (
               <div className="py-10 px-4 text-center text-sm text-[var(--color-fg-muted)]">
-                No lessons matched <span className="font-medium text-[var(--color-fg)]">"{query}"</span>
+                No lessons matched{' '}
+                {query.trim() ? (
+                  <span className="font-medium text-[var(--color-fg)]">"{query}"</span>
+                ) : (
+                  'current filters'
+                )}
               </div>
             ) : (
               <ul role="listbox" className="space-y-1">
                 {results.map((result, index) => {
-                  const subjTitle = getSubjectBySlug(result.subject)?.shortTitle
+                  const subjInfo = getSubjectBySlug(result.subject)
                   return (
                     <li key={result.slug}>
                       <button
@@ -141,22 +157,27 @@ export function SearchModal({ open, onClose, modules }: SearchModalProps) {
                         aria-selected={index === selectedIndex}
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="text-sm font-medium truncate">
-                            {formatTitle(result.title)}
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-medium truncate">
+                              {formatTitle(result.title)}
+                            </span>
+                            {result.isImportant && (
+                              <ImportantBadge
+                                interviewQuestions={result.interviewQuestions}
+                                compact
+                              />
+                            )}
                           </div>
                           <div className="flex items-center gap-2 text-xs text-[var(--color-fg-muted)] mt-0.5 truncate">
-                            {subjTitle && (
+                            {subjInfo && (
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-[var(--color-bg-subtle)] text-[var(--color-fg)] border border-[var(--color-border)] text-[10px] font-semibold">
                                 <SubjectIcon slug={result.subject} size={11} />
-                                <span>{subjTitle}</span>
+                                <span>
+                                  {String(subjInfo.groupNumber).padStart(2, '0')} · {subjInfo.shortTitle}
+                                </span>
                               </span>
                             )}
                             <span>{getModuleLabel(result.module)}</span>
-                            {result.tags.length > 0 && (
-                              <span className="hidden sm:inline font-mono text-[11px] text-[var(--color-fg-subtle)] truncate">
-                                · {result.tags.slice(0, 3).join(', ')}
-                              </span>
-                            )}
                           </div>
                         </div>
                         <ArrowRight size={15} className="flex-shrink-0 opacity-60" />
@@ -169,11 +190,12 @@ export function SearchModal({ open, onClose, modules }: SearchModalProps) {
           ) : (
             <div className="p-2">
               <div className="px-2 pb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--color-fg-subtle)]">
-                Quick Jump
+                Most-Asked Quick Jump
               </div>
               <ul className="space-y-1">
-                {quickTopics.map((topic) => {
-                  const subjTitle = getSubjectBySlug(topic.subject)?.shortTitle
+                {fallbackQuick.map((topic) => {
+                  const subjInfo = getSubjectBySlug(topic.subject)
+                  const imp = isTopicImportant(topic)
                   return (
                     <li key={topic.slug}>
                       <button
@@ -185,6 +207,8 @@ export function SearchModal({ open, onClose, modules }: SearchModalProps) {
                             subject: topic.subject,
                             excerpt: '',
                             tags: topic.tags,
+                            isImportant: imp,
+                            interviewQuestions: topic.interviewQuestions,
                           })
                           onClose()
                         }}
@@ -192,16 +216,22 @@ export function SearchModal({ open, onClose, modules }: SearchModalProps) {
                       >
                         <span className="flex items-center gap-2.5 min-w-0">
                           <SubjectIcon slug={topic.subject} size={14} />
-                          <span className="text-sm font-medium truncate">{formatTitle(topic.title)}</span>
+                          <span className="text-sm font-medium truncate">
+                            {formatTitle(topic.title)}
+                          </span>
+                          {imp && (
+                            <ImportantBadge
+                              interviewQuestions={topic.interviewQuestions}
+                              compact
+                            />
+                          )}
                         </span>
                         <span className="flex items-center gap-1.5 text-xs text-[var(--color-fg-subtle)] flex-shrink-0">
-                          {subjTitle && (
+                          {subjInfo && (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-[var(--color-bg-subtle)] border border-[var(--color-border)] text-[10px] font-semibold text-[var(--color-fg-muted)]">
-                              <SubjectIcon slug={topic.subject} size={10} />
-                              <span>{subjTitle}</span>
+                              <span>{subjInfo.groupCode}</span>
                             </span>
                           )}
-                          <span className="hidden sm:inline">{getModuleLabel(topic.module)}</span>
                         </span>
                       </button>
                     </li>

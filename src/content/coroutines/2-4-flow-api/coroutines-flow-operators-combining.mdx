@@ -1,0 +1,310 @@
+export const meta = {
+  slug: 'coroutines-flow-operators-combining',
+  title: 'Flow Operators: Transform, flatMap*, combine vs zip vs merge, catch & retry',
+  module: '2-4-flow-api',
+  difficulty: 'intermediate',
+  estimatedMinutes: 14,
+  tags: ['flow-operators', 'flatmapconcat', 'flatmapmerge', 'flatmaplatest', 'combine', 'zip', 'merge', 'catch', 'retry', 'Q16', 'Q18'],
+  prerequisites: ['coroutines-flow-fundamentals-internals'],
+  related: ['coroutines-flow-context-backpressure', 'coroutines-practical-search-pagination-mvi', 'error-handling'],
+  isImportant: true,
+  interviewQuestions: ['Q16', 'Q18'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.4',
+  order: 2,
+}
+
+# Flow Operators: `transform`, `flatMap*`, `combine` vs `zip` vs `merge`, `catch` & `retry`
+
+## Concept
+Mastering Flow operators means knowing when intermediate streams run sequentially, concurrently, or cancellably, how multi-stream combinators react to emission timing, and why Flow error recovery is **strictly upstream**. Senior interviews center heavily on `flatMapConcat` vs `flatMapMerge` vs `flatMapLatest`, `combine` vs `zip` vs `merge`, `transform`, and `.catch` / `.retryWhen`.
+
+<Callout type="memory" title="Memory Hook: Combine = Any Update, Zip = Strict Pair, FlatMapLatest = Search">
+- **`combine(A, B)`**: Emits whenever **either** stream updates after both emit at least once (filters + sort + cart count).
+- **`zip(A, B)`**: Pairs `(A[i], B[i])` strictly **1-to-1** and stops as soon as the shorter flow finishes.
+- **`merge(A, B)`**: Interleaves multiple `Flow<T>` streams immediately without pairing.
+- **`flatMapConcat` / `Merge` / `Latest`**: Sequential / Concurrent (`16` default) / Cancel previous (`SearchBar`).
+</Callout>
+
+## Why
+Using `zip` instead of `combine` for UI filters stalls the screen whenever one stream emits more often than another. Using `flatMapConcat` for live search queues slow obsolete queries serially instead of cancelling them with `flatMapLatest`. And placing `.catch { }` in the wrong spot kills a search pipeline permanently on the very first offline blip.
+
+## How it works
+1. **Intermediate vs Terminal Operators**:
+   - **Intermediate** (`map`, `filter`, `transform`, `take`, `onEach`, `distinctUntilChanged`, `debounce`): Cold and lazy—returning a decorated `Flow` without running upstream.
+   - **Terminal** (`collect`, `first`, `firstOrNull`, `single`, `toList`, `fold`, `reduce`, `count`, `launchIn(scope)`): Suspending functions (except `launchIn` returning a `Job`) that actually trigger collection!
+2. **`map`, `filter`, and `transform`**:
+   - `map` converts 1-to-1; `filter` drops non-matching items; **`transform { value -> ... }`** can call `emit(...)` 0, 1, or multiple times per upstream value (for instance, emitting `Loading` before `Success`).
+3. **Flattening Streams (`Flow<Flow<R>>` -> `Flow<R>`)**:
+   - **`flatMapConcat`**: Collects each inner flow to completion in order before starting the next.
+   - **`flatMapMerge(concurrency = DEFAULT_CONCURRENCY)`**: Collects up to `16` inner flows concurrently and emits items as they arrive (order is non-deterministic).
+   - **`flatMapLatest`**: Cancels the previous unfinished inner flow immediately whenever a new upstream value arrives.
+4. **Multi-Stream Combinators**:
+   - **`combine`**: Waits for 1 item from each flow, then recalculates on any new emission using the latest values of all others.
+   - **`zip`**: Lockstep 1-to-1 pairing; terminates when the shorter stream ends.
+   - **`merge`**: Emits values from all source `Flow<T>` streams concurrently as soon as any emits.
+5. **Error Handling (`catch`, `retry`, `retryWhen`)**:
+   - `.catch { }` catches **upstream exceptions only** (above `.catch` in the chain) and **never catches `CancellationException`**.
+   - `.retry(n)` / `.retryWhen { cause, attempt -> ... }` re-collect upstream from scratch when upstream throws (ignoring `CancellationException` automatically).
+
+## Code example
+```kotlin
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.retryWhen
+import java.io.IOException
+
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+fun searchWithStates(
+    queries: Flow<String>,
+    api: suspend (String) -> List<String>
+): Flow<UiState> = queries
+    .debounce(300)
+    .distinctUntilChanged()
+    .flatMapLatest { q ->
+        flow {
+            emit(UiState.Loading)
+            emit(UiState.Loaded(api(q)))
+        }.retryWhen { cause, attempt ->
+            if (cause is IOException && attempt < 2) {
+                delay(500L * (attempt + 1))
+                true
+            } else {
+                false
+            }
+        }.catch { err ->
+            // Placed INSIDE flatMapLatest so outer query stream never terminates on error
+            emit(UiState.Failed(err.message ?: "Network error"))
+        }
+    }
+
+fun buildScreenState(
+    filters: Flow<String>,
+    products: Flow<List<String>>,
+    sortMode: Flow<Int>
+): Flow<ScreenModel> = combine(filters, products, sortMode) { f, list, sort ->
+    ScreenModel(activeFilter = f, items = if (sort == 0) list else list.reversed())
+}
+
+sealed interface UiState {
+    data object Loading : UiState
+    data class Loaded(val items: List<String>) : UiState
+    data class Failed(val error: String) : UiState
+}
+data class ScreenModel(val activeFilter: String, val items: List<String>)
+```
+
+## Real-world Android scenario
+A catalog listing screen combines four independent streams (`categoryFlow`, `priceRangeFlow`, `sortOrderFlow`, `wishlistIdsFlow`) using **`combine`** so toggling any single chip recomputes visible products using cached latest values from the other three streams, while analytics and server push events interleave cleanly via **`merge`**.
+
+## Common mistakes & best practices
+- **Expecting `.catch { }` to catch errors inside `.collect { }`**: `.catch` sits above terminal `.collect` and handles upstream throws only. Move throwing post-processing into `.onEach { ... }` *above* `.catch { }` when needed.
+- **Using `zip` on `StateFlow`s**: Because `StateFlow` updates independently at uneven rates, `zip` pauses waiting for matching counts—always use **`combine`**.
+- **Placing `.catch { }` outside `flatMapLatest`**: Kills the entire outer search `Flow` permanently on the first failed query; always put `.catch` inside `flatMapLatest`.
+
+## Internals & performance
+Short-circuiting operators (`take(n)`, `first()`) cancel upstream immediately by throwing an internal `AbortFlowException(owner)` checked by reference ownership inside `collect`, cleanly closing upstream without surfacing an app error.
+
+## Interview Q&A
+
+### Q16. Explain `flatMapConcat`, `flatMapMerge`, and `flatMapLatest`.
+All three flatten a `Flow<T>` where each element triggers an inner `Flow<R>` (`Flow<Flow<R>>` -> `Flow<R>`), differing in concurrency and cancellation:
+- **`flatMapConcat`**: Executes inner flows **sequentially**—waits for item 1's inner flow to complete before even subscribing to item 2's inner flow. Preserves strict order.
+- **`flatMapMerge(concurrency = 16)`**: Subscribes to up to `concurrency` inner flows **in parallel** using an internal `ChannelFlow` merge, forwarding elements as each completes (order is not preserved).
+- **`flatMapLatest`**: Launches inner flow 1, and the instant a newer upstream value 2 arrives, **cancels inner flow 1** cleanly via `ChannelFlowTransformLatest` before starting inner flow 2.
+
+Trade-off: use `flatMapConcat` when strict ordering or sequential side effects matter, `flatMapMerge` for parallel independent lookups with bounded concurrency, and `flatMapLatest` for UI-driven requests (search, filter switching) where stale in-flight requests should abort.
+
+#### Simple Example
+```kotlin
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flatMapConcat
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flatMapMerge
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.toList
+
+@OptIn(ExperimentalCoroutinesApi::class)
+suspend fun compareFlatMaps() {
+    val source = flowOf("A", "B", "C").onEach { delay(20) }
+    val inner: (String) -> kotlinx.coroutines.flow.Flow<String> = { ch ->
+        flow { delay(50); emit(ch) }
+    }
+
+    println(source.flatMapConcat(inner).toList()) // [A, B, C] sequentially (~210ms)
+    println(source.flatMapMerge(concurrency = 3, transform = inner).toList()) // Concurrent
+    println(source.flatMapLatest(inner).toList()) // [C] (A and B cancelled at 20ms)
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+
+// Classic Android search-as-you-type pipeline: stale requests abort cleanly
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+fun observeSearchResults(
+    queryFlow: Flow<String>,
+    searchRepo: (String) -> Flow<List<String>>
+): Flow<List<String>> = queryFlow
+    .debounce(300)
+    .distinctUntilChanged()
+    .flatMapLatest { query ->
+        searchRepo(query) // Previous Retrofit/Room flow cancels automatically on new keystroke
+    }
+```
+
+#### Complex / Production Example
+```kotlin
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapMerge
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
+
+// Production trade-off:
+// flatMapMerge(concurrency = 4) speeds up syncing 50 independent store SKUs cleanly,
+// while inner `.catch` ensures 1 failed SKU doesn't abort the remaining 49 syncs.
+// Note: if strict input index order is needed instead, prefer supervisorScope + Semaphore + awaitAll().
+@OptIn(ExperimentalCoroutinesApi::class)
+suspend fun syncStoreCatalogs(
+    storeIds: List<String>,
+    fetchStore: suspend (String) -> String
+): List<Result<String>> = storeIds
+    .asFlow()
+    .flatMapMerge(concurrency = 4) { id ->
+        flow {
+            emit(Result.success(fetchStore(id)))
+        }.catch { err ->
+            emit(Result.failure(err))
+        }
+    }
+    .toList()
+```
+
+---
+
+### Q18. How do you handle errors in Kotlin Flow?
+Kotlin Flow preserves **Exception Transparency**, meaning upstream exceptions travel downstream cleanly and are handled declaratively via **`.catch { }`** (and retried via **`.retry`** / **`.retryWhen`**) rather than wrapping `emit()` in `try/catch`.
+
+Three core rules govern production Flow error handling:
+1. **`.catch { cause -> ... }` is upstream-only**: It intercepts exceptions thrown by operators *above* it and can log, rethrow, or call `emit(fallback)`—while automatically letting **`CancellationException`** pass straight through untouched. Exceptions thrown *below* `.catch` (for example inside `.collect { }`) escape normally unless placed in an `.onEach { }` above `.catch`.
+2. **Bounded retries with `.retryWhen { cause, attempt -> ... }`**: Re-subscribes upstream only for transient failures (`IOException`, HTTP `503`) with exponential backoff, never retrying `400`/`401` or `CancellationException` indefinitely.
+3. **Stream lifetime inside `flatMapLatest`**: Always attach `.catch { }` on the **inner** flow returned by `flatMapLatest`, because catching on the outer flow unsubscribes from the outer source (`queryFlow`) forever on the first network failure!
+
+#### Simple Example
+```kotlin
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
+
+suspend fun simpleFlowCatch() {
+    flow {
+        emit("Item 1")
+        throw IllegalStateException("Server failed")
+    }
+        .catch { err -> emit("Fallback: ${err.message}") }
+        .collect { println(it) }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+
+sealed interface ProductsUiState {
+    data class Success(val items: List<String>) : ProductsUiState
+    data class Error(val message: String) : ProductsUiState
+}
+
+fun observeProductsUi(productsFlow: Flow<List<String>>): Flow<ProductsUiState> =
+    productsFlow
+        .map<List<String>, ProductsUiState> { ProductsUiState.Success(it) }
+        .catch { error ->
+            // Maps upstream DB/network exception cleanly into typed UI state
+            emit(ProductsUiState.Error(error.message ?: "Unknown error"))
+        }
+```
+
+#### Complex / Production Example
+```kotlin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.retryWhen
+import java.io.IOException
+import kotlin.random.Random
+
+// Production pattern:
+// 1. Exponential backoff + jitter ONLY on transient IOException (max 3 attempts)
+// 2. Inner .catch keeps outer refreshTrigger alive across repeated offline failures
+@kotlinx.coroutines.ExperimentalCoroutinesApi
+fun resilientRefreshStream(
+    refreshTriggers: Flow<Unit>,
+    fetchRemote: suspend () -> List<String>
+): Flow<ProductsUiState> = refreshTriggers.flatMapLatest {
+    flow<ProductsUiState> {
+        emit(ProductsUiState.Success(fetchRemote()))
+    }.retryWhen { cause, attempt ->
+        if (cause is IOException && attempt < 3) {
+            val base = 500L shl attempt.toInt()
+            val jittered = (base * Random.nextDouble(0.8, 1.2)).toLong()
+            delay(jittered)
+            true
+        } else {
+            false
+        }
+    }.catch { fatal ->
+        emit(ProductsUiState.Error(fatal.message ?: "Failed after retries"))
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Answers (Q16 & Q18)">
+- **Q16**: "`flatMapConcat` runs inner flows sequentially in order; `flatMapMerge` runs up to `concurrency` inner flows in parallel without order guarantees; `flatMapLatest` cancels the active inner flow as soon as a new upstream value arrives—making it ideal for live search."
+- **Q18**: "Flow uses `.catch { }` to intercept upstream exceptions without catching downstream collector errors or `CancellationException`, and `.retryWhen { }` for bounded backoff retries on transient errors. Crucially, inside `flatMapLatest`, attach `.catch` to the inner flow so one error doesn't terminate the entire outer stream."
+</Callout>
+
+## Quick revision
+- `map` (1:1) vs `transform` (0..N emissions per item).
+- `flatMapConcat` (serial) vs `flatMapMerge` (parallel) vs `flatMapLatest` (cancel previous).
+- `combine` (latest on any update) vs `zip` (1-to-1 pair) vs `merge` (interleave).
+- `.catch {}` handles upstream errors only, skips `CancellationException`, and sits inside `flatMapLatest` for resilient streams.
+
+<QuickCheck
+  question={'Given flowA (emits 1, 2, 3 rapidly) and flowB (emits "A", then 200ms delay, then "B"), how do `combine` and `zip` differ?'}
+  options={[
+    'zip waits for updates dynamically; combine pairs 1-to-1 strictly',
+    'combine updates using the latest values whenever either stream emits, whereas zip pairs strict ordinal pairs (1,A) and (2,B) and stops when shorter flowB ends',
+    'merge drops flowA items while flowB delays',
+    'Both combine and zip stop immediately after flowA finishes'
+  ]}
+  correctIndex={1}
+  explanation="combine emits whenever either flow updates (once both have emitted at least once), whereas zip pairs strictly 1-to-1 and finishes as soon as the shorter stream finishes."
+/>
+
+## References
+- [Flow Operators & Combining Flows](https://kotlinlang.org/docs/flow.html#composing-multiple-flows)
+- [Flow Exceptions & Completion](https://kotlinlang.org/docs/flow.html#flow-exceptions)
+- [flatMapLatest API Reference](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/flat-map-latest.html)

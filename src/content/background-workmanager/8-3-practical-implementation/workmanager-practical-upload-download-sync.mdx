@@ -1,0 +1,293 @@
+export const meta = {
+  slug: 'workmanager-practical-implementation',
+  title: 'Practical WorkManager with Hilt: Uploads, Resumable Downloads, Bounded Sync & Worker Chains',
+  module: '8-3-practical-implementation',
+  difficulty: 'intermediate',
+  estimatedMinutes: 18,
+  tags: ['workmanager', 'hiltworker', 'assistedinject', 'upload', 'download', 'periodic-sync', 'retry', 'chaining', 'constraints'],
+  prerequisites: ['workmanager-architecture-internals-chaining', 'room-datastore-persistence', 'networking-retrofit-coil'],
+  related: ['background-workmanager-interview-comparisons', 'coroutines-cancellation-internals'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 08',
+  guideTopic: '8.3',
+  order: 1,
+}
+
+# Practical WorkManager with Hilt: Uploads, Resumable Downloads, Bounded Sync & Worker Chains
+
+## Concept
+Production background workflows combine **dependency injection (`@HiltWorker`)**, **resumable streaming I/O**, **explicit retry vs failure classification**, and **multi-step worker chains** so user actions survive offline gaps, OS kills, and Android 15/16 execution quotas. Think of a production worker like an **airline cargo transfer**: you break large shipments into numbered, resumable containers (`chunkIndex` / `Range` bytes), inject certified ground crews via `@AssistedInject`, attach checkpoints before takeoff, and hand off receipts cleanly to the next crew in the chain.
+
+<Callout type="memory" title="Memory Hook: Production WorkManager Patterns">
+- **`@HiltWorker` Setup**: Annotate worker with `@HiltWorker` + `@AssistedInject`, use `ksp(hilt-compiler)`, remove `WorkManagerInitializer` metadata, and override `workManagerConfiguration` with `HiltWorkerFactory`.
+- **Progress & Resume**: Report UI progress via `setProgress(workDataOf(...))`; resume uploads/downloads using byte offsets or HTTP `Range` headers in `.part` files.
+- **Retry Classification**: Retry `IOException` / `429` / `5xx`; fail immediately on permanent `4xx`; **always rethrow `CancellationException`**.
+- **Small Batches Over Monoliths**: Periodic syncs run bounded cursor batches (e.g., 50 items/run) to avoid Android 15/16 FGS/job quota kills.
+</Callout>
+
+## Why
+Sample tutorials often show trivial one-line `CoroutineWorker`s that break in real Android apps: `HiltWorkerFactory` isn't wired so the app crashes with `NoSuchMethodException`, large downloads restart from byte zero after `STOP_REASON_TIMEOUT`, permanent HTTP `400` validation errors loop forever with `Result.retry()`, or a monolithic periodic sync burns through Android 15/16's job and `dataSync` quotas. Writing production-grade workers prevents silent data loss and wasted battery.
+
+## How it works
+
+### 1. Wiring Hilt (`@HiltWorker`, `@AssistedInject` & `Configuration.Provider`)
+Because WorkManager instantiates workers dynamically at runtime via `WorkerFactory`, standard `@Inject` constructors fail unless Hilt supplies a `HiltWorkerFactory`:
+1. **Gradle (KSP)**: Add `androidx.hilt:hilt-work` and `ksp("androidx.hilt:hilt-compiler:...")` alongside core Hilt dependencies.
+2. **Manifest**: Remove only `androidx.work.WorkManagerInitializer` inside `androidx.startup.InitializationProvider` (using `tools:node="remove"`) so WorkManager does not initialize prematurely before Hilt's `Application` injects `HiltWorkerFactory`.
+3. **`Application`**: Implement `Configuration.Provider` and override `val workManagerConfiguration: Configuration` returning `.setWorkerFactory(workerFactory)`.
+4. **Worker**: Annotate the class with `@HiltWorker`, constructor with `@AssistedInject`, runtime arguments (`Context`, `WorkerParameters`) with `@Assisted`, and Hilt graph dependencies normally (workers accept `@Singleton` or unscoped bindings).
+
+### 2. Background File Upload (Chunked & Resumable with `setProgress`)
+Instead of sending a 100 MB video in a single HTTP request that restarts from 0% if Wi-Fi drops:
+- Store the `uploadSessionId` and `localUri` in a Room entity or pass lightweight IDs via `workDataOf` (remembering the **10 KB `Data` limit**).
+- Query the server or local checkpoint for `uploadedBytes`, read chunks sequentially via `InputStream`, upload each chunk with an idempotent `Content-Range` or chunk index, and emit live UI progress via `setProgress(workDataOf("progress" to percent))`.
+- For massive user-initiated transfers (>10 minutes), promote with `setForeground(ForegroundInfo(...))` or prefer Android 14+ **User-Initiated Data Transfer (UIDT) Jobs** so App Standby Buckets do not throttle the upload.
+
+### 3. Background File Download (Cancellation & `StopReason` Safety)
+When downloading files in `CoroutineWorker`:
+- Stream bytes directly from `ResponseBody.byteStream()` to a temporary `.part` file on `Dispatchers.IO` rather than buffering into RAM.
+- Query existing `.part.length()` to send an HTTP `Range: bytes=$existingBytes-` header so interrupted downloads resume instead of restarting.
+- Periodically verify coroutine health (`ensureActive()` / `!isStopped`) inside the read loop. If `JobScheduler` stops the worker (for instance `STOP_REASON_CONSTRAINT_CONNECTIVITY` or `STOP_REASON_TIMEOUT`), **`CancellationException`** fires immediately—close streams in `finally` / `use {}`, leave `.part` intact for the next retry, and **rethrow `CancellationException`** so WorkManager handles rescheduling accurately.
+
+### 4. Periodic Data Sync (Bounded Batches for FGS & Quota Compliance)
+Never pull an unbounded 10-year catalog sync inside one continuous worker or FGS loop:
+
+<AndroidGuideDiagram
+  type="offline-first-ssot"
+  caption="Room acts as Single Source of Truth while WorkManager performs bounded incremental syncs."
+/>
+
+- Schedule `PeriodicWorkRequestBuilder<CatalogSyncWorker>(6, TimeUnit.HOURS, 1, TimeUnit.HOURS)` with `ExistingPeriodicWorkPolicy.UPDATE`.
+- Fetch a **bounded batch** (for example `limit = 50` records per page using a persisted `syncCursor` in DataStore/Room), commit each page inside a Room `@Transaction`, and stop cleanly once the cursor catches up or `isStopped` turns true. Keeping each sync run under 30–60 seconds respects Android 16 job quotas (`STOP_REASON_QUOTA`) and prevents exhausting Android 15+ `dataSync` 6-hour caps.
+
+### 5. Retrying Failed API Calls Cleanly
+Not all network failures deserve a retry:
+- **Retriable (`Result.retry()`)**: `IOException`, `SocketTimeoutException`, HTTP `408` (Request Timeout), `429` (Too Many Requests), and `500..599` (Server errors)—always enforce a max `runAttemptCount` ceiling (such as `runAttemptCount >= 5`) so broken endpoints don't drain battery indefinitely.
+- **Fatal (`Result.failure()`)**: HTTP `400` (Bad Request), `401`/`403` (unless token refresh succeeded), `404` (Not Found), missing local source file, or invalid input `Data`. Retrying a malformed payload burns battery and server rate limits.
+
+### 6. Chaining Multiple Workers (`compressImage -> uploadMedia -> confirmOrder`)
+Break complex multi-stage pipelines into isolated, testable workers:
+- **Step 1 (`CompressImageWorker`)**: Compresses image to a temp file and returns `Result.success(workDataOf("compressed_uri" to outUri))`.
+- **Step 2 (`UploadMediaWorker`)**: Receives `"compressed_uri"` automatically via `inputData`, uploads chunks, and outputs `workDataOf("remote_media_id" to mediaId)`.
+- **Step 3 (`ConfirmOrderWorker`)**: Submits the final order referencing `"remote_media_id"` plus an `idempotencyKey`.
+- If `CompressImageWorker` fails, WorkManager automatically skips `UploadMediaWorker` and `ConfirmOrderWorker` without wasting network calls.
+
+### 7. Handling Network & Device Constraints
+Choose constraints to match user expectations:
+- **User-initiated order upload**: `NetworkType.CONNECTED` (works on cellular or Wi-Fi immediately).
+- **Large media backup / pre-fetch**: `NetworkType.UNMETERED` + `setRequiresBatteryNotLow(true)` + `setRequiresStorageNotLow(true)`.
+- **Avoid `setRequiresDeviceIdle(true)`** on anything the user expects within minutes or hours—Deep Doze/idle only triggers when stationary and untouched for long periods.
+
+## Code example
+Complete Hilt wiring, chunked resumable upload worker with progress/retry logic, and multi-worker `compress -> upload -> confirm` chain:
+
+```kotlin
+import android.app.Application
+import android.content.Context
+import androidx.hilt.work.HiltWorker
+import androidx.hilt.work.HiltWorkerFactory
+import androidx.work.BackoffPolicy
+import androidx.work.Configuration
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedInject
+import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+
+// 1. Application wiring HiltWorkerFactory (after removing WorkManagerInitializer in Manifest)
+@HiltAndroidApp
+class ShopApplication : Application(), Configuration.Provider {
+    @Inject lateinit var workerFactory: HiltWorkerFactory
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder()
+            .setWorkerFactory(workerFactory)
+            .build()
+}
+
+interface MediaCompressor { suspend fun compress(sourceUri: String): String }
+interface ChunkUploadApi {
+    suspend fun fetchUploadedOffset(uploadId: String): Long
+    suspend fun uploadChunk(uploadId: String, offset: Long, bytes: ByteArray): Int
+}
+interface OrderConfirmApi {
+    suspend fun confirm(orderId: String, mediaId: String, idempotencyKey: String): Int
+}
+
+// 2. Step 1: Compress Image Worker
+@HiltWorker
+class CompressImageWorker @AssistedInject constructor(
+    @Assisted appContext: Context,
+    @Assisted params: WorkerParameters,
+    private val compressor: MediaCompressor
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val rawUri = inputData.getString("raw_uri") ?: return@withContext Result.failure()
+        val compressedPath = compressor.compress(rawUri)
+        Result.success(workDataOf("compressed_path" to compressedPath))
+    }
+}
+
+// 3. Step 2: Resumable Chunked Upload Worker with Progress & HTTP Retry Classification
+@HiltWorker
+class UploadMediaWorker @AssistedInject constructor(
+    @Assisted appContext: Context,
+    @Assisted params: WorkerParameters,
+    private val uploadApi: ChunkUploadApi
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val path = inputData.getString("compressed_path") ?: return@withContext Result.failure()
+        val uploadId = inputData.getString("upload_id") ?: return@withContext Result.failure()
+        val file = File(path)
+        if (!file.exists()) return@withContext Result.failure()
+
+        try {
+            var offset = uploadApi.fetchUploadedOffset(uploadId)
+            val total = file.length().coerceAtLeast(1L)
+            val buffer = ByteArray(256 * 1024) // 256 KB chunks
+
+            file.inputStream().use { stream ->
+                stream.skip(offset)
+                while (offset < total) {
+                    ensureActive() // Cooperative cancellation on StopReason / user cancel
+                    val read = stream.read(buffer)
+                    if (read <= 0) break
+
+                    val status = uploadApi.uploadChunk(uploadId, offset, buffer.copyOf(read))
+                    when (status) {
+                        in 200..299 -> {
+                            offset += read
+                            val pct = ((offset * 100) / total).toInt().coerceIn(0, 100)
+                            setProgress(workDataOf("progress" to pct))
+                        }
+                        408, 429, in 500..599 -> {
+                            return@withContext if (runAttemptCount < 5) Result.retry() else Result.failure()
+                        }
+                        else -> return@withContext Result.failure() // 4xx client error -> stop immediately
+                    }
+                }
+            }
+            Result.success(workDataOf("remote_media_id" to "media_$uploadId"))
+        } catch (ce: CancellationException) {
+            throw ce // Preserve checkpoint on disk and let WorkManager reschedule cleanly
+        } catch (io: IOException) {
+            if (runAttemptCount < 5) Result.retry() else Result.failure()
+        }
+    }
+}
+
+// 4. Step 3: Idempotent Order Confirmation Worker
+@HiltWorker
+class ConfirmOrderWorker @AssistedInject constructor(
+    @Assisted appContext: Context,
+    @Assisted params: WorkerParameters,
+    private val orderApi: OrderConfirmApi
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val orderId = inputData.getString("order_id") ?: return@withContext Result.failure()
+        val mediaId = inputData.getString("remote_media_id") ?: return@withContext Result.failure()
+        val idempotencyKey = inputData.getString("idempotency_key") ?: orderId
+
+        return@withContext try {
+            val code = orderApi.confirm(orderId, mediaId, idempotencyKey)
+            when (code) {
+                in 200..299, 409 -> Result.success()
+                408, 429, in 500..599 -> if (runAttemptCount < 5) Result.retry() else Result.failure()
+                else -> Result.failure()
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (io: IOException) {
+            if (runAttemptCount < 5) Result.retry() else Result.failure()
+        }
+    }
+}
+
+// 5. Enqueueing the 3-step chain cleanly
+fun enqueueOrderMediaPipeline(
+    workManager: WorkManager,
+    orderId: String,
+    rawUri: String
+) {
+    val networkConnected = Constraints.Builder()
+        .setRequiredNetworkType(NetworkType.CONNECTED)
+        .build()
+
+    val compress = OneTimeWorkRequestBuilder<CompressImageWorker>()
+        .setConstraints(Constraints.Builder().setRequiresStorageNotLow(true).build())
+        .setInputData(workDataOf("raw_uri" to rawUri))
+        .build()
+
+    val upload = OneTimeWorkRequestBuilder<UploadMediaWorker>()
+        .setConstraints(networkConnected)
+        .setInputData(workDataOf("upload_id" to "upl_$orderId"))
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+        .build()
+
+    val confirm = OneTimeWorkRequestBuilder<ConfirmOrderWorker>()
+        .setConstraints(networkConnected)
+        .setInputData(workDataOf("order_id" to orderId, "idempotency_key" to "idem_$orderId"))
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+        .build()
+
+    workManager
+        .beginUniqueWork("order_pipeline_$orderId", ExistingWorkPolicy.KEEP, compress)
+        .then(upload)
+        .then(confirm)
+        .enqueue()
+}
+```
+
+## Common mistakes & Best practices
+- **Forgetting to remove `WorkManagerInitializer` in `AndroidManifest.xml`**: If default initialization runs before `Application.workManagerConfiguration` takes effect, WorkManager constructs workers with the default factory and crashes at runtime when creating `@HiltWorker`s.
+- **Using `kapt` for `androidx.hilt:hilt-compiler` or mismatching compiler artifacts**: Modern projects should configure `ksp("androidx.hilt:hilt-compiler:...")` alongside `ksp("com.google.dagger:hilt-android-compiler:...")`.
+- **Retrying HTTP `400` / `401` / `404` responses**: Calling `Result.retry()` on permanent client errors wastes backoff slots and user battery until OS throttling hits. Return `Result.failure()` immediately on non-retriable `4xx` codes.
+- **Swallowing `CancellationException` inside `try/catch (e: Exception)`**: Returning `Result.failure()` when WorkManager stops your worker mid-download cancels the entire chain permanently instead of resuming from the `.part` file on retry.
+- **Running unbounded sync loops in one worker**: Break syncs into small paged cursor batches so each run finishes well inside OS job quotas.
+
+## Internals & performance
+Why does passing `compressed_path` in `Result.success(workDataOf(...))` scale so well in multi-worker chains? Each finished `WorkerWrapper` persists its output `Data` into `WorkDatabase` (`output` column in `WorkSpec`) and immediately enqueues downstream `Dependency` nodes whose `prereq_id` count drops to zero. Keeping `Data` tiny (paths/IDs under a few hundred bytes instead of bitmaps) keeps SQLite row writes sub-millisecond, minimizes memory allocation across IPC boundaries, and lets `UploadMediaWorker` stream chunks straight from disk (`FileInputStream`) with constant ~256 KB heap usage regardless of media file size.
+
+## Quick revision
+- `@HiltWorker` requires `@AssistedInject`, `@Assisted` on `Context` & `WorkerParameters`, manifest removal of `WorkManagerInitializer`, and `Configuration.Provider` on `Application`.
+- Stream large uploads/downloads on `Dispatchers.IO` using chunk offsets or HTTP `Range` `.part` files and `setProgress()` updates.
+- Always check `ensureActive()`, rethrow `CancellationException`, and cap `runAttemptCount` while distinguishing retriable (`IOException`, `429`, `5xx`) vs fatal (`4xx`) errors.
+- Chain steps (`compress -> upload -> confirm`) with `beginUniqueWork(..., ExistingWorkPolicy.KEEP, ...)` so failures halt downstream steps cleanly.
+- Run periodic syncs in bounded cursor batches inside Room `@Transaction`s to stay within Android 15/16 FGS and `JobScheduler` quotas.
+
+<QuickCheck
+  question={'Inside a @HiltWorker CoroutineWorker downloading a 150 MB video, Android interrupts the worker with STOP_REASON_CONSTRAINT_CONNECTIVITY when Wi-Fi drops. If your catch block catches generic Exception and returns Result.failure(), what happens?'}
+  options={[
+    'WorkManager ignores Result.failure() and resumes the download automatically when Wi-Fi reconnects',
+    'CancellationException gets swallowed as a permanent Result.failure(), preventing WorkManager from rescheduling the download and cancelling downstream chained workers',
+    'HiltWorkerFactory immediately restarts the worker on Dispatchers.Main',
+    'Android automatically promotes the worker to a User-Initiated Data Transfer Job'
+  ]}
+  correctIndex={1}
+  explanation={'CancellationException is an Exception subclass. Swallowing it and returning Result.failure() tells WorkManager the work permanently failed instead of letting structured concurrency propagate cancellation and reschedule when constraints return.'}
+/>
+
+## References
+- [Inject `Worker` instances with Hilt (`@HiltWorker`)](https://developer.android.com/training/dependency-injection/hilt-jetpack#workmanager)
+- [Custom WorkManager Configuration & `InitializationProvider`](https://developer.android.com/develop/background-work/background-tasks/persistent/configuration/custom-configuration)
+- [Observing worker progress (`setProgress`)](https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/observe)
+- [Support for long-running & User-Initiated Data Transfer Jobs](https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/long-running)

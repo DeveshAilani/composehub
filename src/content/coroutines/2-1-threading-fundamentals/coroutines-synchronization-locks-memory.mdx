@@ -1,0 +1,154 @@
+export const meta = {
+  slug: 'coroutines-synchronization-locks-memory',
+  title: 'Synchronization, Locks, Race Conditions, Deadlocks, Volatile & Atomics',
+  module: '2-1-threading-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 11,
+  tags: ['synchronization', 'locks', 'race-condition', 'deadlock', 'volatile', 'atomic', 'thread-safety', 'jmm'],
+  prerequisites: ['coroutines-process-threads-lifecycle'],
+  related: ['coroutines-mutex-semaphore-confinement', 'coroutines-threads-vs-coroutines'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.1',
+  order: 2,
+}
+
+# Synchronization, Locks, Race Conditions, Deadlocks, `@Volatile` & Atomics
+
+## Concept
+When multiple threads access shared heap objects, CPU L1/L2 core caches and instruction reordering create bugs that pass unit tests and fail sporadically in production: **visibility gaps**, **race conditions**, and **deadlocks**. Mastering `@Volatile`, `AtomicInteger` (CAS), `synchronized`, `ReentrantLock`, and lock ordering gives you the foundation behind Kotlin's `Mutex` and `StateFlow`.
+
+<Callout type="memory" title="Memory Hook: Visibility Is Not Atomicity">
+- **`@Volatile`**: Guarantees cross-thread **visibility** only (bypasses stale CPU caches via memory barriers). Does **not** make `count++` atomic.
+- **`AtomicInteger` (CAS)**: Guarantees visibility plus **lock-free atomicity** for single variables (`incrementAndGet()`, `compareAndSet()`).
+- **`synchronized` / `ReentrantLock`**: Guarantees visibility plus **mutual exclusion** across multi-step blocks, parking competing OS threads.
+</Callout>
+
+## Why
+Each CPU core caches variables locally in registers and L1/L2 caches. Without **Java Memory Model (JMM) happens-before** guarantees, Thread A writing `isReady = true` or updating `cartCount++` may remain invisible to Thread B—or Thread B may overwrite Thread A's update cleanly without raising any error.
+
+## How it works
+
+### 1. Race Conditions (Two Classic Patterns)
+- **Read-Modify-Write (`count++`)**: Looks like one expression in Kotlin, yet compiles to three distinct operations: `READ count`, `ADD 1`, `WRITE count`. Two threads both reading `0` both write `1` instead of `2`.
+- **Check-Then-Act (`if (cache[k] == null) cache[k] = compute()`)**: Two threads evaluate `cache[k] == null` simultaneously and run duplicate work. `@Volatile` cannot protect check-then-act compounds.
+
+### 2. `@Volatile` and JMM Happens-Before
+- Marking a field `@Volatile` inserts CPU memory fences on every read and write, flushing CPU store buffers to main memory and preventing compiler/CPU reordering across the fence.
+- Use `@Volatile` for single-writer flags (`@Volatile var isCancelled = false`) or Double-Checked Locking (`INSTANCE` singleton) where publishing a half-constructed object must be prevented.
+
+### 3. `AtomicInteger` & `AtomicReference` (Lock-Free CAS)
+- Atomics rely on hardware **Compare-And-Swap (`CAS(expected, newValue)`)** loops: the CPU writes `newValue` only if memory still holds `expected`; otherwise it reads the updated value and retries immediately without OS thread parking or context switches.
+
+### 4. `synchronized` vs `ReentrantLock`
+- **`synchronized(lock)`**: Built-in JVM monitor lock; automatically unlocks when exiting or throwing, and supports `wait()/notify()`. It cannot time out or interrupt a thread blocked waiting for the monitor.
+- **`ReentrantLock`**: Explicit `lock.lock()` paired with `try { ... } finally { lock.unlock() }`. Adds **`tryLock(timeout)`** (escapes deadlocks), **`lockInterruptibly()`**, optional FIFO fairness (`ReentrantLock(true)`), and multiple `Condition` queues.
+
+### 5. Deadlocks & Coffman Conditions
+A deadlock happens only when all **4 Coffman conditions** hold simultaneously:
+1. **Mutual Exclusion** (exclusive lock ownership)
+2. **Hold and Wait** (holding Lock A while requesting Lock B)
+3. **No Preemption** (locks cannot be forcibly taken away)
+4. **Circular Wait** (Thread 1 holds A waiting for B; Thread 2 holds B waiting for A)
+
+Break **Circular Wait** by enforcing a consistent global **lock acquisition order** (for example, sorting locks by entity ID), using `tryLock(timeout)`, or removing shared mutable state via **thread confinement** or immutability.
+
+### 6. Achieving Thread Safety
+Rank options from simplest to heaviest:
+1. **Immutability** (`val` data classes copied rather than mutated).
+2. **Thread Confinement** (only one thread/dispatcher touches the mutable state).
+3. **Lock-free Atomics / Concurrent Collections** (`AtomicInteger`, `ConcurrentHashMap`).
+4. **Mutual Exclusion** (`synchronized`, `ReentrantLock`, or coroutine `Mutex`).
+
+## Code example
+```kotlin
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+
+class InventorySynchronizer {
+    // Broken for increments: @Volatile guarantees visibility, NOT atomic read-modify-write
+    @Volatile
+    var brokenCounter = 0
+
+    // Lock-free thread-safe counter via CPU Compare-And-Swap (CAS)
+    val atomicCounter = AtomicInteger(0)
+
+    private val lockA = ReentrantLock()
+    private val lockB = ReentrantLock()
+
+    // Timeout breaks Hold-and-Wait / Circular Wait deadlocks safely
+    fun safeTransfer(timeoutMs: Long = 200): Boolean {
+        if (!lockA.tryLock(timeoutMs, TimeUnit.MILLISECONDS)) return false
+        try {
+            if (!lockB.tryLock(timeoutMs, TimeUnit.MILLISECONDS)) return false
+            try {
+                atomicCounter.incrementAndGet()
+                return true
+            } finally {
+                lockB.unlock()
+            }
+        } finally {
+            lockA.unlock()
+        }
+    }
+
+    // Global lock ordering eliminates Circular Wait permanently
+    fun transferOrdered(
+        fromId: Long,
+        fromLock: ReentrantLock,
+        toId: Long,
+        toLock: ReentrantLock
+    ) {
+        val (first, second) = if (fromId < toId) fromLock to toLock else toLock to fromLock
+        first.lock()
+        try {
+            second.lock()
+            try {
+                // Multi-step invariant update is safe here
+            } finally {
+                second.unlock()
+            }
+        } finally {
+            first.unlock()
+        }
+    }
+}
+```
+
+## Real-world Android scenario
+In an offline POS checkout module updating local stock counts concurrently from a Bluetooth barcode scanner thread and a background Wi-Fi sync worker, using `@Volatile var stockCount` lost updates under rapid scans, while locking cart and payment repositories in opposite orders caused intermittent UI freezes. Switching single counters to `AtomicInteger` and multi-step writes to Room `@Transaction` (or ordered `Mutex` acquisition) removes both races and deadlocks.
+
+## Common mistakes & best practices
+- **Assuming `@Volatile` makes a `MutableList` or `counter++` thread-safe**: Making the list reference `volatile` does not synchronize `list.add(item)` calls.
+- **Calling `suspend` functions inside `synchronized`**: Disallowed by Kotlin because suspending may resume on another thread, breaking monitor ownership (`monitorenter`/`monitorexit`). Use `Mutex.withLock` instead.
+- **Using `ReentrantLock.lock()` without `try/finally`**: Any uncaught exception permanently leaks the lock and freezes all future callers.
+
+## Internals & performance
+- **Uncontended vs contended locks**: ART optimizes uncontended `synchronized` quickly, whereas heavy contention parks competing threads in kernel space (`BLOCKED`), triggering context switches. `AtomicInteger` and `LongAdder` stay lock-free on CPU CAS pipelines until extreme multi-core contention.
+- **Double-Checked Locking**: A lazy singleton on JVM still needs `@Volatile` on `instance` so another thread never reads a partially initialized object pointer before constructor writes publish. In Kotlin, `object` and `by lazy` (`LazyThreadSafetyMode.SYNCHRONIZED`) handle this safely.
+
+## Quick revision
+- Race conditions arise from Read-Modify-Write (`count++`) or Check-Then-Act patterns.
+- `@Volatile` = visibility only; `Atomic*` = lock-free CAS atomicity; `synchronized`/`ReentrantLock` = OS-blocking mutual exclusion.
+- Deadlock requires Mutual Exclusion, Hold and Wait, No Preemption, and Circular Wait—break Circular Wait via global lock ordering or `tryLock(timeout)`.
+- Always release `ReentrantLock` in `finally`.
+
+<QuickCheck
+  question={'Why does Double-Checked Locking for a manual JVM singleton STILL require `@Volatile` on the nullable `instance` field?'}
+  options={[
+    'Because `@Volatile` makes object initialization lock-free',
+    'Without `@Volatile`, CPU/JIT instruction reordering can publish a non-null pointer before constructor fields finish initializing, letting another thread see half-built state',
+    'Because `synchronized` locks only primitive fields',
+    'Because Kotlin forbids `synchronized` inside `companion object`'
+  ]}
+  correctIndex={1}
+  explanation="JVM instruction reordering can assign the memory reference to `instance` before constructor field writes finish. Marking `instance` `@Volatile` establishes a safe happens-before publication barrier."
+/>
+
+## References
+- [Java Memory Model (JLS 17.4)](https://docs.oracle.com/javase/specs/jls/se17/html/jls-17.html#jls-17.4)
+- [ReentrantLock API Documentation](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/concurrent/locks/ReentrantLock.html)
+- [Shared Mutable State and Concurrency in Kotlin](https://kotlinlang.org/docs/shared-mutable-state-and-concurrency.html)

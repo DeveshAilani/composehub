@@ -1,0 +1,146 @@
+export const meta = {
+  slug: 'perf-memory-gc-tuning',
+  title: 'Memory Performance: Allocation, GC Tuning, Bitmaps & Heap Analysis',
+  module: '16-4-memory-performance',
+  difficulty: 'intermediate',
+  estimatedMinutes: 13,
+  tags: ['memory-profiling', 'gc', 'bitmap', 'hprof', 'leak-prevention', 'allocations', 'oom'],
+  prerequisites: ['jvm-art-memory-allocation', 'perf-art-jit-aot-dex'],
+  related: ['perf-ui-jank-anr-rendering', 'perf-profiler-perfetto-benchmarks', 'coroutines-android-anr-leak-prevention'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 16',
+  guideTopic: '16.4',
+  order: 1,
+}
+
+# Memory Performance: Allocation, GC Tuning, Bitmaps & Heap Analysis
+
+## Concept
+Memory performance on Android is about two distinct goals: keeping your **live heap footprint** small enough to avoid `OutOfMemoryError` and background process kills (`lmkd`), and minimizing **short-lived allocation churn** inside tight loops so ART's Garbage Collector (GC) does not steal CPU time from frame rendering.
+
+<Callout type="memory">
+- **Churn vs Leaks:** **Allocation churn** triggers frequent GC cycles and UI jank; **memory leaks** pin unreachable-looking objects to GC Roots until OOM or Low Memory Killer strikes.
+- **Bitmaps since Android 8.0 (Oreo):** Pixel buffers live in **Native Heap** (not Java heap), and `Bitmap.Config.HARDWARE` keeps pixels directly in immutable GPU memory—though native OOMs still crash your process.
+- **Heap metrics:** **Shallow Size** is an object's own fields; **Retained Size** is all memory freed if that object is garbage-collected.
+- **Android-specific collections:** Prefer `SparseArray` / `LongSparseArray` and `ArrayMap` over small `HashMap<Int, T>` instances to eliminate autoboxing.
+</Callout>
+
+## Why
+Low-memory pressure does not just trigger `OutOfMemoryError`—on Android, bloated RSS/PSS memory triggers Android's **Low Memory Killer (`lmkd`)** the moment the user switches to a camera or browser app, turning what should have been a warm start back into a slow cold start. Meanwhile, allocating megabytes of temporary strings or boxed primitives during list scrolling keeps ART's background GC busy and burns battery.
+
+## How it works
+
+### 1. Memory Profiling & Allocation Tracking
+Android divides process RAM into **Java/Kotlin Managed Heap**, **Native Heap** (Bitmaps, C++/NDK, Skia), **Code** (`.dex`/`.oat`/`.so` mmap pages), and **Graphics** (GPU textures/surfaces).
+- **PSS (Proportional Set Size):** Your private RAM plus a proportional share of shared Zygote/library pages—the primary metric Android uses when deciding which background app `lmkd` terminates first.
+- **Android Studio Memory Profiler:** Use **Track Memory Consumption (Allocation Tracking)** during a scroll or network sync to count temporary object allocations per second, and capture an **HPROF Heap Dump** whenever baseline memory climbs steadily after navigating back and forth (`Q54` in Group 11 covers full leak-investigation workflows).
+
+### 2. Object Allocation & Garbage Collection Optimization
+ART's **RegionTLAB** allocates small objects rapidly, yet freeing millions of short-lived objects still forces frequent Young-Gen collections and write/read-barrier work:
+- **Eliminate autoboxing:** Replace `HashMap<Int, Item>` with `SparseArray<Item>` (AndroidX `collection` / `android.util.SparseArray`), and use `IntArray` / `FloatArray` over `Array<Int>`.
+- **Reuse allocations on hot paths:** Never instantiate `Paint`, `Path`, `Rect`, `Regex`, or `DateTimeFormatter` inside `onDraw()`, `onBindViewHolder()`, or Compose draw blocks—hoist them or cache inside `Modifier.drawWithCache { }`.
+- **Pool heavy buffers cleanly:** Reuse fixed-size byte buffers or pooled objects via `Pools.SynchronizedPool<T>` where appropriate, and trim non-essential in-memory caches inside `ComponentCallbacks2.onTrimMemory(level)` (e.g., `TRIM_MEMORY_UI_HIDDEN`, `TRIM_MEMORY_BACKGROUND`).
+
+### 3. Bitmap Optimization
+Images are usually the single largest memory consumer in an Android app. A single 4000×3000 camera photo decoded at `ARGB_8888` (4 bytes/pixel) consumes **48 MB**—even inside an `80dp` thumbnail!
+- **Downsample before decoding (`inSampleSize`):** Calculate target view pixel dimensions and set `BitmapFactory.Options.inSampleSize` (or Android 9+ **`ImageDecoder.setTargetSize(w, h)`**) so the decoder scales pixels on the fly rather than allocating the full buffer first.
+- **Choose compact pixel formats:** Use `RGB_565` (2 bytes/pixel, 50% savings) for opaque images lacking alpha, or `Bitmap.Config.HARDWARE` (default in Coil/Glide on Android 8+) when pixel manipulation on CPU isn't required—avoiding redundant CPU-to-GPU copies.
+- **Use Coil or Glide properly:** Always supply exact target dimensions (`Modifier.size(...)` or `View` bounds) so image loaders auto-downsample and store decoded Bitmaps in a bounded `LruCache` (typically 15–25% of available `ActivityManager.memoryClass`).
+
+### 4. Memory Leak Prevention
+A memory leak occurs when a long-lived **GC Root** (static field, singleton, running thread, system service listener) holds a transitive reference to a short-lived UI object (`Activity`, `Fragment`, `View`, `Context`):
+- **Use `applicationContext`** inside singletons, Repositories, Room, and WorkManager—never store an `Activity` context in a singleton.
+- **Clear `ViewBinding` in `Fragment.onDestroyView()`:** Fragments live longer than their Views on the back stack; leaving `_binding` non-null retains the entire detached View hierarchy.
+- **Cancel callbacks & scopes:** Clean up `Handler` messages (`removeCallbacksAndMessages(null)`), `BroadcastReceiver`s, and listeners in `onStop()`/`onDestroy()`, and bind coroutines to `viewModelScope` or `lifecycleScope` (`repeatOnLifecycle`).
+- **Avoid implicit outer references (`this$0`):** Always declare nested classes as `class` (static in Java), never `inner class`, and wrap unavoidable callbacks with `WeakReference<T>` only as a last resort when lifecycle unregistration isn't possible.
+
+### 5. Heap Analysis (HPROF & Dominator Tree)
+When inspecting an HPROF dump in **Android Studio Memory Profiler** or **LeakCanary** (`Shark`):
+1. Filter by `Activity` or `Fragment` instances to verify count equals active screens (seeing 3 instances of `ProductDetailActivity` after pressing Back twice indicates a leak).
+2. Sort by **Retained Size** (total memory freed if this instance died) to catch the largest offenders, not just Shallow Size.
+3. Follow **Shortest Strong Reference Path to GC Root** (or **Dominator Tree**) to pinpoint the exact field holding the leaked object (e.g., `AnalyticsManager.listeners -> MainActivity$callback -> this$0`).
+
+## Code example
+```kotlin
+// Efficient Bitmap downsampling using ImageDecoder (API 28+) with BitmapFactory fallback
+fun decodeScaledBitmap(
+    context: Context,
+    uri: Uri,
+    reqWidth: Int,
+    reqHeight: Int
+): Bitmap {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val source = ImageDecoder.createSource(context.contentResolver, uri)
+        return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            val (srcW, srcH) = info.size.width to info.size.height
+            val scale = minOf(
+                reqWidth.toFloat() / srcW.coerceAtLeast(1),
+                reqHeight.toFloat() / srcH.coerceAtLeast(1),
+                1f
+            )
+            decoder.setTargetSize(
+                (srcW * scale).toInt().coerceAtLeast(1),
+                (srcH * scale).toInt().coerceAtLeast(1)
+            )
+            // Keep bitmap in GPU hardware memory when CPU pixel access is unneeded
+            decoder.allocator = ImageDecoder.ALLOCATOR_HARDWARE
+        }
+    }
+
+    // Legacy fallback: bounds pass first, then subsampled decode
+    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, boundsOpts)
+    }
+
+    var sampleSize = 1
+    while (boundsOpts.outWidth / sampleSize > reqWidth * 2 &&
+        boundsOpts.outHeight / sampleSize > reqHeight * 2
+    ) {
+        sampleSize *= 2
+    }
+
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.RGB_565
+    }
+    return context.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, decodeOpts)
+    } ?: error("Failed to decode bitmap from $uri")
+}
+```
+
+## Common mistakes & Best practices
+- **Decoding full-resolution camera images before resizing:** Calling `Bitmap.createScaledBitmap(fullBitmap, ...)` still allocates the massive 48 MB original Bitmap first—always downsample *during* decoding via `ImageDecoder.setTargetSize` or `inSampleSize`.
+- **Setting `largeHeap="true"` as a crutch:** `android:largeHeap="true"` increases Java heap cap, making GC cycles longer and increasing `lmkd` kills for background apps without fixing leaks or Bitmap bloat.
+- **Using `WeakReference` as a substitute for lifecycle cleanup:** `WeakReference` masks broken observer registrations (`registerListener` without `unregisterListener`) and causes erratic non-deterministic bugs when GC runs. Always register/unregister explicitly using `LifecycleObserver` or `DisposableEffect`.
+
+## Internals & performance
+- **Why `Bitmap.Config.HARDWARE` speeds up rendering:** Standard mutable Bitmaps occupy a copy in Native Heap *and* get uploaded into an OpenGL/Vulkan GPU texture during first draw—doubling memory usage. `HARDWARE` Bitmaps allocate once in Ashmem/GPU-accessible memory (`GraphicBuffer`), halving RAM and eliminating upload latency (note: they cannot be drawn onto a software `Canvas` or modified via `setPixel`).
+- **Large Object Space (LOS):** ART routes single allocations >= 32 KB (like `ByteArray` buffers or large primitive arrays) into a separate non-moving Large Object Space backed by `mmap`, avoiding expensive object copies during Young-Gen compaction.
+
+## Quick revision
+- Minimize **allocation churn** (`SparseArray`, `IntArray`, `Enum.entries`, cached `Paint`/`Path`) to keep ART GC pauses invisible.
+- Downsample Bitmaps **during decode** (`ImageDecoder.setTargetSize`, `inSampleSize`) and use **`HARDWARE`** or **`RGB_565`** formats.
+- Prevent leaks with **`applicationContext`**, clearing `Fragment` `ViewBinding` in `onDestroyView()`, and avoiding `inner class` `this$0` captures.
+- Diagnose leaks via **HPROF Heap Dump → Retained Size → Shortest Path to GC Root** (or **LeakCanary**).
+
+<QuickCheck
+  question={'A Fragment holds a ViewBinding reference inside a field that is never nulled out in onDestroyView(). What happens when the Fragment is pushed onto the FragmentManager back stack?'}
+  options={[
+    "Nothing, Android automatically nulls out all Fragment fields",
+    "The Fragment instance survives on the back stack and leaks its entire detached View tree (and Context references) until popped",
+    "ART automatically moves ViewBinding to WeakReference",
+    "Only Bitmap pixels leak, not Views"
+  ]}
+  correctIndex={1}
+  explanation="A Fragment on the back stack remains alive without its View. Retaining a strong reference to ViewBinding keeps the entire detached View hierarchy pinned in memory until onDestroyView() explicitly sets binding = null."
+/>
+
+## References
+- [Overview of Android memory management](https://developer.android.com/topic/performance/memory-overview)
+- [Handling Bitmaps efficiently](https://developer.android.com/topic/performance/graphics/load-bitmap)
+- [Memory Profiler & Heap Dumps](https://developer.android.com/studio/profile/memory-profiler)
+- [LeakCanary Fundamentals](https://square.github.io/leakcanary/fundamentals-how-leakcanary-works/)

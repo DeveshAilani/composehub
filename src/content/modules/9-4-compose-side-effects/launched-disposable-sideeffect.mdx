@@ -1,0 +1,269 @@
+export const meta = {
+  slug: 'launched-disposable-sideeffect',
+  title: 'Side Effects: LaunchedEffect, DisposableEffect & SideEffect',
+  module: '9-4-compose-side-effects',
+  difficulty: 'intermediate',
+  estimatedMinutes: 12,
+  tags: ['side-effects', 'launchedeffect', 'disposableeffect', 'sideeffect', 'producestate', 'snapshotflow', 'rememberobserver', 'q42'],
+  prerequisites: ['remember-mutablestate'],
+  related: ['remember-coroutine-updated', 'coroutines-flow-integration'],
+  isImportant: true,
+  interviewQuestions: ['Q42'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.4',
+  order: 1,
+}
+
+# Side Effects: `LaunchedEffect`, `DisposableEffect`, `SideEffect` & Effect APIs
+
+## Concept
+A **side effect** is any change to app state that escapes the scope of a composable function—launching coroutines, registering listeners, showing snackbars, or syncing analytics. Because `@Composable` functions can run repeatedly, concurrently, or get cancelled midway, Compose enforces dedicated **Effect APIs** so side effects run strictly at committed lifecycle boundaries.
+
+<Callout type="memory">
+- **`LaunchedEffect(key)`:** Runs a composition-scoped coroutine on enter or key change.
+- **`DisposableEffect(key)`:** Runs synchronous setup + guaranteed `onDispose { }` cleanup.
+- **`SideEffect { }`:** Runs synchronously after every successful composition commit (non-suspending).
+- **`rememberCoroutineScope()`:** Returns a scope to launch coroutines inside event callbacks.
+</Callout>
+
+## Why
+Calling `viewModel.loadProduct()` or `analytics.logImpression()` directly inside a `@Composable` function body executes unpredictably: it fires on every recomposition, can run on background threads during parallel composition, and still fires even if the frame is discarded before rendering. Effect APIs bind side effects safely to the composition lifecycle.
+
+## How it works
+Every Compose effect API is implemented on top of `RememberObserver` (`onRemembered`, `onForgotten`, `onAbandoned`) so effects only execute after composition successfully commits:
+1. **`LaunchedEffect(key1, ...)`:** Launches a coroutine in the Composition's `CoroutineContext` upon entering composition. If any `key` changes, Compose cancels the previous coroutine and starts a fresh one; when the composable leaves composition, the coroutine is cancelled.
+2. **`DisposableEffect(key1, ...)`:** Registers imperative non-coroutine resources (listeners, `LifecycleEventObserver`, `BroadcastReceiver`, `ExoPlayer`) and guarantees `onDispose { }` executes before a key change re-runs setup or when the composable leaves composition.
+3. **`SideEffect { }`:** Synchronizes Compose state with external non-Compose objects (such as Firebase Analytics user properties or legacy UI libraries) strictly **after** every successful recomposition commit.
+4. **`rememberCoroutineScope()`:** Gives you a composition-bound `CoroutineScope` safe to use inside click, gesture, and scroll callbacks (never call `scope.launch` directly in the composable body!).
+5. **`rememberUpdatedState(value)`:** Keeps a changing lambda or value fresh inside a long-lived `LaunchedEffect` without restarting the coroutine.
+6. **`produceState(initialValue, key)`:** Launches a `LaunchedEffect`-backed coroutine that emits values into a returned `State<T>`, ideal for adapting cold Flows or callback APIs.
+7. **`snapshotFlow { ... }`:** Converts Snapshot `State` reads inside Compose into a cold Kotlin `Flow` so you can apply `debounce`, `distinctUntilChanged`, or `filter`.
+
+<ComposeDiagram
+  type="side-effects-lifecycle"
+  caption="Comparison of LaunchedEffect, DisposableEffect, and SideEffect across the composition lifecycle."
+/>
+
+## Code example
+```kotlin
+@Composable
+fun ProductDetailEffects(
+    productId: Long,
+    onSaleExpired: () -> Unit,
+    lifecycleOwner: LifecycleOwner = LocalLifecycleOwner.current,
+    viewModel: ProductViewModel = hiltViewModel()
+) {
+    val latestOnSaleExpired by rememberUpdatedState(onSaleExpired)
+    val listState = rememberLazyListState()
+
+    // 1. LaunchedEffect: suspends & automatically cancels/restarts when productId changes
+    LaunchedEffect(productId) {
+        viewModel.loadProduct(productId)
+    }
+
+    // 2. DisposableEffect: non-coroutine observer with mandatory onDispose cleanup
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshFlashSaleTimer()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 3. SideEffect: runs after every successful commit (sync non-Compose analytics state)
+    SideEffect {
+        analytics.setUserProperty("last_viewed_product", productId.toString())
+    }
+
+    // 4. snapshotFlow + LaunchedEffect: observe Compose scroll state as Flow
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex > 2 }
+            .distinctUntilChanged()
+            .collect { pastFold -> if (pastFold) analytics.track("scrolled_reviews") }
+    }
+
+    // 5. produceState: convert async call into Compose State<Boolean>
+    val saleActive by produceState(initialValue = true, productId) {
+        delay(60_000)
+        value = false
+        latestOnSaleExpired()
+    }
+}
+```
+
+## Lenskart-inspired scenario
+- **Live flash-sale timer:** `DisposableEffect(lifecycleOwner)` attaches a `LifecycleEventObserver` to pause/resume countdown ticks with the Activity lifecycle and removes it cleanly in `onDispose`.
+- **Route parameter change:** Navigating from Frame A (`productId = 10`) to Frame B (`productId = 20`) inside the same destination cancels Frame A's `LaunchedEffect(productId)` work and starts Frame B's load cleanly.
+
+## Common mistakes
+- **Triggering initial `ViewModel` network fetches in `LaunchedEffect(Unit)`:** Every screen rotation recreates the composition, causing `LaunchedEffect(Unit)` to re-fire duplicate API calls! Trigger screen-startup loads inside `ViewModel.init { }` or `stateIn(WhileSubscribed(5_000))`.
+- **Launching work inside `DisposableEffect` without `onDispose` cleanup:** `DisposableEffect` won't even compile without a trailing `onDispose { }` block—always release every registered listener, receiver, or player inside it.
+- **Putting slow work or network calls in `SideEffect`:** `SideEffect` runs synchronously on the main thread after **every** successful recomposition—keep it fast and non-suspending.
+- **Calling `rememberCoroutineScope().launch { }` directly in composition:** Launches duplicate coroutines on every recomposition. Only launch inside event handlers (`onClick`, `onDragEnd`).
+
+## Internals & performance
+```text
+Frame Effect Execution Order:
+  1. Composition executes -> remembers effects (RememberObserver created)
+  2. Snapshot commits -> Applier updates LayoutNode tree
+  3. RememberObserver.onRemembered() fires:
+       - DisposableEffect.setup runs (top-down)
+       - LaunchedEffect launches coroutine
+       - SideEffect runs synchronously
+  4. On key change or removal from composition:
+       - RememberObserver.onForgotten() fires (bottom-up):
+         -> DisposableEffect.onDispose() runs
+         -> LaunchedEffect coroutine is cancelled
+```
+
+## Interview Q&A
+
+### Q42. What is the difference between `LaunchedEffect`, `DisposableEffect`, and `rememberCoroutineScope`?
+
+All three are tied to the **composition lifecycle** (they clean up automatically when the composable leaves the tree), but they serve distinct purposes:
+
+| API | Runs When? | Supports `suspend`? | Cleanup Mechanism | Primary Use Case |
+|---|---|---|---|---|
+| **`LaunchedEffect(keys)`** | Automatically when composition commits & whenever any `key` changes | Yes | Cancels previous coroutine automatically | Collecting `SharedFlow` events, running key-driven animations, scroll/snackbar reactions tied to state |
+| **`DisposableEffect(keys)`** | Automatically when composition commits & whenever any `key` changes | No (synchronous) | Mandatory `onDispose { }` block | Registering/unregistering `LifecycleEventObserver`, `BroadcastReceiver`, system callbacks, native players |
+| **`rememberCoroutineScope()`** | Manually when your event callback calls `scope.launch { }` | Yes (inside `.launch`) | Cancels all child jobs when composable leaves composition | User-initiated async UI actions: `snackbarHostState.showSnackbar()`, `drawerState.close()`, `listState.animateScrollToItem()` |
+
+**Senior/Lead trade-offs & failure modes:**
+- **Rotation Trap:** Never use `LaunchedEffect(Unit)` to trigger your screen's initial API fetch if a `ViewModel` owns the data—rotation destroys and recreates the composition, causing `LaunchedEffect(Unit)` to fire again. Own initial loads in `ViewModel.init {}` or `stateIn(WhileSubscribed(5_000))`.
+- **User-triggered survival:** `rememberCoroutineScope()` cancels immediately if the user navigates away or rotates mid-action. For mutations that **must complete** (checkout, wishlist API call, DB write), dispatch into `viewModelScope` instead.
+- **Stale closures:** Remember to wrap mutable callbacks read inside `LaunchedEffect(Unit)` with `rememberUpdatedState` so you don't either restart the effect or invoke an outdated lambda.
+
+#### Simple Example
+```kotlin
+@Composable
+fun EffectComparisonMini(userId: String, onShowSnack: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    // 1. Declarative coroutine tied to userId key
+    LaunchedEffect(userId) {
+        snackbarHostState.showSnackbar("Switched profile: $userId")
+    }
+
+    // 2. Synchronous setup + teardown
+    DisposableEffect(userId) {
+        SessionLogger.enter(userId)
+        onDispose { SessionLogger.exit(userId) }
+    }
+
+    // 3. Imperative coroutine launched strictly on user tap
+    Button(onClick = {
+        scope.launch { snackbarHostState.showSnackbar("Saved!") }
+    }) {
+        Text("Save")
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+@Composable
+fun CheckoutEventHost(
+    viewModel: CheckoutViewModel,
+    snackbarHostState: SnackbarHostState,
+    onNavigateToSuccess: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val latestNavigate by rememberUpdatedState(onNavigateToSuccess)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Collect ViewModel one-time events safely inside LaunchedEffect + repeatOnLifecycle
+    LaunchedEffect(viewModel, lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            withContext(Dispatchers.Main.immediate) {
+                viewModel.events.collect { event ->
+                    when (event) {
+                        is CheckoutEvent.Paid -> latestNavigate(event.orderId)
+                        is CheckoutEvent.Error -> snackbarHostState.showSnackbar(event.msg)
+                    }
+                }
+            }
+        }
+    }
+
+    // Scroll to top cleanly when user taps button using rememberCoroutineScope
+    Button(onClick = {
+        scope.launch { listState.animateScrollToItem(0) }
+    }) { Text("Review Top") }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Custom RememberObserver for a lifecycle-tied hardware/SDK object managed via remember,
+// plus DisposableEffect handling Activity Window flags safely across key switches:
+@Stable
+class FrameTryOnCameraController(
+    private val context: Context,
+    private val lensId: String
+) : RememberObserver {
+    private var activeSession: CameraSession? = null
+
+    override fun onRemembered() {
+        // Composition committed -> safe to acquire hardware camera
+        activeSession = CameraSdk.open(context, lensId)
+    }
+
+    override fun onForgotten() {
+        // Composable left tree or key changed -> release hardware immediately
+        activeSession?.release()
+        activeSession = null
+    }
+
+    override fun onAbandoned() {
+        // Composition failed before commit -> ensure no dangling handle
+        activeSession?.release()
+        activeSession = null
+    }
+}
+
+@Composable
+fun VirtualTryOnCamera(lensId: String) {
+    val context = LocalContext.current
+    val controller = remember(lensId) { FrameTryOnCameraController(context, lensId) }
+
+    // Keep screen awake only while Virtual Try-On composable is active in the tree
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+}
+```
+
+<Callout type="interview">
+**30-second spoken script:** "`LaunchedEffect` launches a coroutine automatically when composition commits and restarts it whenever its keys change—ideal for collecting event flows or key-driven suspend work. `DisposableEffect` handles non-coroutine setup and guarantees cleanup inside `onDispose` when keys change or the composable leaves the tree. `rememberCoroutineScope` returns a composition-bound scope so event callbacks like button clicks can call suspend functions without putting coroutines inside composition. For screen startup loads or durable API writes, prefer `ViewModel` and `viewModelScope` over Compose effects so rotation doesn't cancel or duplicate work."
+</Callout>
+
+## Quick revision
+- `LaunchedEffect(keys)` = declarative suspend coroutine restarted on key changes.
+- `DisposableEffect(keys)` = imperative setup + mandatory `onDispose` cleanup.
+- `SideEffect { }` = post-commit synchronous sync to non-Compose objects after every recomposition.
+- `rememberCoroutineScope()` = composition-bound scope strictly for user event callbacks.
+- `produceState` and `snapshotFlow` bridge external async state and Snapshot `State` ↔ Kotlin `Flow`.
+
+<QuickCheck
+  question="Which effect API should you use to register and unregister a BroadcastReceiver or LifecycleEventObserver?"
+  options={[
+    "SideEffect",
+    "DisposableEffect(key) { ... onDispose { ... } }",
+    "rememberCoroutineScope()",
+    "derivedStateOf"
+  ]}
+  correctIndex={1}
+  explanation="DisposableEffect runs setup on enter or key change and guarantees onDispose runs when keys change or the composable leaves composition—ideal for non-coroutine observers and listeners."
+/>
+
+## References
+- [Side-effects in Compose](https://developer.android.com/develop/ui/compose/side-effects)
+- [Lifecycle of composables](https://developer.android.com/develop/ui/compose/lifecycle)
+- [RememberObserver reference](https://developer.android.com/reference/kotlin/androidx/compose/runtime/RememberObserver)

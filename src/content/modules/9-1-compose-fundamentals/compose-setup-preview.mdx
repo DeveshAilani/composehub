@@ -1,0 +1,136 @@
+export const meta = {
+  slug: 'compose-setup-preview',
+  title: 'Compose Setup, BOM, and @Preview Workflow',
+  module: '9-1-compose-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 7,
+  tags: ['setup', 'gradle', 'bom', 'preview', 'live-edit', 'activity'],
+  prerequisites: ['compose-basics'],
+  related: ['core-ui-components', 'layouts-scaffold'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.1',
+  order: 2,
+}
+
+# Compose Setup, BOM, and `@Preview` Workflow
+
+## Concept
+Setting up Jetpack Compose requires enabling the **Compose Compiler** Kotlin plugin (`org.jetbrains.kotlin.plugin.compose`), importing the **Compose BOM** (Bill of Materials), and calling `setContent { }` inside a `ComponentActivity`. During development, `@Preview` renders stateless composables directly in Android Studio without building and installing a full APK.
+
+## Why
+- **Kotlin 2.0+ Compiler Alignment:** Since Kotlin 2.0, the Compose Compiler ships inside the Kotlin repository itself—eliminating compiler/Kotlin version-mismatch errors, and enabling **Strong Skipping Mode** by default since Kotlin 2.0.20.
+- **Compose BOM:** Keeps `ui`, `material3`, `foundation`, and `runtime` at tested compatible versions automatically.
+- **`@Preview` + `PreviewParameterProvider`:** Shrinks UI feedback loops from minutes to sub-second visual inspection across Light, Dark, and large font settings.
+
+## How it works
+
+### Gradle Setup (Kotlin DSL + Kotlin 2.0.20+)
+```kotlin
+// app/build.gradle.kts
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose) // Built-in Compose Compiler plugin
+}
+
+android {
+    buildFeatures {
+        compose = true
+    }
+}
+
+dependencies {
+    // 1. Import the Compose BOM (aligns all androidx.compose.* artifact versions)
+    val composeBom = platform("androidx.compose:compose-bom:2025.02.00")
+    implementation(composeBom)
+    androidTestImplementation(composeBom)
+
+    // 2. Core Compose libraries (omit individual versions)
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.activity:activity-compose:1.10.0")
+
+    // 3. Debug tooling only (never ship preview tooling in release APKs)
+    debugImplementation("androidx.compose.ui:ui-tooling")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+```
+
+### Entry Point, Multi-Preview & `PreviewParameterProvider`
+```kotlin
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge() // Edge-to-edge drawing behind system status/nav bars
+        setContent {
+            LenskartTheme {
+                CatalogRoute()
+            }
+        }
+    }
+}
+
+// Reusable multi-preview annotation for Light, Dark & Accessibility Font Scale
+@Preview(name = "Light", showBackground = true)
+@Preview(name = "Dark", uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+@Preview(name = "Large Font", fontScale = 1.5f, showBackground = true)
+annotation class LenskartPreviews
+
+class FramePreviewProvider : PreviewParameterProvider<String> {
+    override val values = sequenceOf("Vincent Chase Air", "John Jacobs Titanium Extra Long Frame Name")
+}
+
+@LenskartPreviews
+@Composable
+private fun EyewearCardPreview(
+    @PreviewParameter(FramePreviewProvider::class) frameName: String
+) {
+    LenskartTheme {
+        EyewearCard(
+            name = frameName,
+            price = 1999,
+            onAddToCart = {}
+        )
+    }
+}
+```
+
+<Callout type="lenskart">
+At Lenskart, designers validate every eyewear card across **Light Mode**, **Dark Mode**, and **1.5x Font Scale** simultaneously using `@LenskartPreviews`—catching price wrapping or badge clipping before code review.
+</Callout>
+
+## Common mistakes
+- **Placing `ui-tooling` in `implementation` instead of `debugImplementation`**: Ships inspection and preview tooling inside your production release APK.
+- **Passing `ViewModel` directly into `@Preview` composables**: Previews run without Hilt or networking. Split screens into a stateful `Route(viewModel)` and stateless `Screen(uiState, onAction)` composable.
+- **Forgetting `LocalInspectionMode.current`**: Heavy animations or custom native SDK views inside `@Preview` can stall rendering—branch on `if (LocalInspectionMode.current)` to display a lightweight preview stub.
+
+## Try It Yourself
+Create a custom `@DevicePreviews` annotation that previews a `FrameOfferBanner` composable on both a narrow phone (`widthDp = 320`) and a tablet (`widthDp = 700`) using `PreviewParameterProvider` instead of a `ViewModel`.
+
+<QuickCheck
+  question="Why should you use the Compose BOM in build.gradle.kts?"
+  options={[
+    "It automatically generates Navigation routes",
+    "It aligns compatible versions across all androidx.compose.* artifacts",
+    "It replaces ViewModel for state management",
+    "It enables hardware acceleration on older Android APIs"
+  ]}
+  correctIndex={1}
+  explanation="The Compose BOM (Bill of Materials) pins a tested set of compatible library versions so ui, runtime, foundation, and material3 stay in sync without manually specifying every version."
+/>
+
+## Quick revision
+- Use `org.jetbrains.kotlin.plugin.compose` + Compose BOM in `build.gradle.kts`.
+- Use `ComponentActivity.setContent { }` paired with `enableEdgeToEdge()`.
+- Keep `ui-tooling` and `ui-test-manifest` inside `debugImplementation`.
+- Separate stateless UI composables so `@Preview` and `PreviewParameterProvider` render every state cleanly without DI.
+- Combine `@Preview` annotations into reusable multi-preview classes (`Light`, `Dark`, `fontScale`).
+
+## References
+- [Compose Compiler Gradle plugin](https://developer.android.com/develop/ui/compose/compiler)
+- [Compose BOM](https://developer.android.com/develop/ui/compose/bom)
+- [Preview your UI with composable previews](https://developer.android.com/develop/ui/compose/tooling/previews)

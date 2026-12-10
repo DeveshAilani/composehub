@@ -1,0 +1,429 @@
+export const meta = {
+  slug: 'workmanager-architecture-internals-chaining',
+  title: 'WorkManager Architecture, Requests, Constraints, Chaining & Internals',
+  module: '8-2-workmanager',
+  difficulty: 'intermediate',
+  estimatedMinutes: 20,
+  tags: ['workmanager', 'coroutineworker', 'workdatabase', 'chaining', 'unique-work', 'backoff', 'expedited', 'stop-reason', 'Q26'],
+  prerequisites: ['background-execution-doze-services-limits', 'coroutines-dispatchers-scheduler', 'room-datastore-persistence'],
+  related: ['workmanager-practical-implementation', 'background-workmanager-interview-comparisons', 'coroutines-cancellation-internals'],
+  isImportant: true,
+  interviewQuestions: ['Q26'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 08',
+  guideTopic: '8.2',
+  order: 1,
+}
+
+# WorkManager Architecture, Requests, Constraints, Chaining & Internals
+
+## Concept
+**WorkManager** is Jetpack's persistent, constraint-aware background task scheduler designed for work that **must eventually finish**, even if the user closes the app, the OS kills the process, or the device reboots. Think of WorkManager like a **registered courier warehouse**: a coroutine is a hand-delivered message that vanishes if the messenger leaves the building (process death), whereas WorkManager writes every parcel into a fireproof ledger (`WorkDatabase` Room SQLite), hands it to the city postal scheduler (`JobScheduler`), and guarantees delivery attempts with retries once conditions (like Wi-Fi or battery) are met.
+
+<Callout type="memory" title="Memory Hook: WorkManager Building Blocks">
+- **Durability Engine**: Persists `WorkSpec` rows in Room (`WorkDatabase`) and delegates to `JobScheduler` (API 23+).
+- **`CoroutineWorker`**: Offloads `doWork()` off Main Thread (`Dispatchers.Default` → switch with `withContext(Dispatchers.IO)`) and cooperates with cancellation.
+- **Limits to Remember**: `PeriodicWorkRequest` min **15 min** (5 min flex); `Data` payload max **10 KB** (`10,240` bytes); min backoff **10s**.
+- **At-Least-Once Execution**: OS kills or timeouts can re-run a worker—every worker **must be idempotent**.
+</Callout>
+
+## Why
+Using raw `GlobalScope.launch` or `viewModelScope.launch` for critical tasks like uploading user receipts, syncing offline orders, or refreshing encryption keys fails silently the moment the user swipes the app away or Android reclaims memory under low RAM. Conversely, building your own SQLite retry queue on top of `JobScheduler` and `BOOT_COMPLETED` receivers requires hundreds of lines of brittle OS-version edge-case handling. WorkManager unifies persistence, constraint tracking, DAG chaining, exponential backoff, and modern Android 14–16 foreground/quota rules behind one testable API.
+
+## How it works
+
+### 1. WorkManager Architecture (`WorkDatabase` → `Schedulers` → `TaskExecutor`)
+When you call `WorkManager.getInstance(context).enqueue(request)`:
+1. **`WorkDatabase` (Room SQLite)**: WorkManager immediately writes the request (`WorkSpec`), tags (`WorkTag`), unique name (`WorkName`), dependencies (`Dependency`), and input `Data` into an internal Room database inside a transaction. That single step is why work survives process death and reboots.
+2. **Schedulers (`GreedyScheduler` + `SystemJobScheduler`)**:
+   - **`GreedyScheduler`**: If the app process is currently alive and constraints are already satisfied, it immediately launches eligible non-delayed workers in-process without waiting for `JobScheduler` IPC latency.
+   - **`SystemJobScheduler` (API 23+)**: Translates `WorkSpec` constraints, initial delays, and backoff into a `JobInfo` and schedules it with the OS `JobScheduler` via `SystemJobService` (mapping each work ID to a `SystemIdInfo` job ID). On legacy API 14–22, `SystemAlarmScheduler` falls back to `AlarmManager` + `BroadcastReceiver`.
+3. **`WorkManagerTaskExecutor`**: Provides a single-threaded serial executor (`SerialExecutorImpl`) for ordered Room database mutations and tracking, plus a `mainThreadExecutor` for dispatching `ListenableWorker.startWork()` callbacks.
+4. **`WorkerWrapper`**: Claims the `WorkSpec` (`ENQUEUED` → `RUNNING`), instantiates the worker via `WorkerFactory` (or `HiltWorkerFactory`), invokes `startWork()`, records the `Result` (`SUCCEEDED`, `FAILED`, or re-enqueued `RETRY`), and wakes dependent downstream workers in a chain.
+
+### 2. `Worker` vs `CoroutineWorker`
+- **`ListenableWorker`**: Lowest-level base class. Beware: `startWork()` is invoked on the **Main Thread** and must return a `ListenableFuture<Result>` immediately without blocking.
+- **`Worker`**: Synchronous subclass for Java/simple blocking code; automatically calls `doWork()` on `Configuration.executor` (a background thread pool). Does not support `suspend` functions or structured coroutine cancellation cleanly (`isStopped` must be polled manually).
+- **`CoroutineWorker`** (recommended default): Calls `override suspend fun doWork(): Result` on **`Dispatchers.Default`** (note: overriding `coroutineContext` is deprecated—switch threads inside `doWork()` using `withContext(Dispatchers.IO)`). Integrates directly with Kotlin structured concurrency: if WorkManager or `JobScheduler` cancels the work, the coroutine receives a **`CancellationException`** immediately so in-flight Retrofit calls or Flow collections abort cleanly.
+
+### 3. `OneTimeWorkRequest` vs `PeriodicWorkRequest`
+- **`OneTimeWorkRequest`**: Runs once (plus retries). Supports `setInitialDelay(...)`, `setInputData(workDataOf(...))`, chaining, and `setExpedited(...)`.
+  - **Payload Size Trap (`MAX_DATA_BYTES`)**: `Data` objects are serialized into `WorkDatabase` with a hard ceiling of **10,240 bytes (10 KB)**. Throwing large JSON strings or bitmaps into `workDataOf` throws `IllegalStateException`. Always store heavy payloads in Room or a file and pass only the row ID or URI!
+- **`PeriodicWorkRequest`**: Runs repeatedly on an approximate schedule.
+  - **15-Minute Minimum Interval**: `PeriodicWorkRequest.MIN_PERIODIC_INTERVAL_MILLIS` is **15 minutes** (matching `JobScheduler`). Passing smaller values is silently clamped up to 15 minutes.
+  - **Flex Interval (`flexInterval`)**: Passing `(repeatInterval, TimeUnit.HOURS, flexInterval, TimeUnit.MINUTES)` (min flex **5 minutes**) tells WorkManager to run only during the final `[repeatInterval - flexInterval, repeatInterval]` slice of each period once constraints match.
+  - Periodic work cannot be chained (`beginWith` / `then` only accept `OneTimeWorkRequest`).
+
+### 4. `Constraints`
+Attach `Constraints` to defer execution until device conditions are favorable:
+- **`NetworkType`**: `NOT_REQUIRED`, `CONNECTED`, `UNMETERED` (Wi-Fi / unmetered), `NOT_ROAMING`, `METERED`, `TEMPORARILY_UNMETERED`.
+- **Device health**: `setRequiresBatteryNotLow(true)`, `setRequiresStorageNotLow(true)`, `setRequiresCharging(true)`.
+- **Idle / Content triggers**: `setRequiresDeviceIdle(true)` (avoid for interactive user tasks—may wait hours until overnight charging!) and `addContentUriTrigger(uri, triggerForDescendants)`.
+
+### 5. Work Chaining & `InputMerger`
+Build directed acyclic graphs (DAGs) of dependent `OneTimeWorkRequest`s:
+```kotlin
+WorkManager.getInstance(context)
+    .beginWith(listOf(compressPhotoA, compressPhotoB)) // Runs in parallel
+    .then(uploadArchive)                               // Runs after BOTH succeed
+    .then(confirmOrder)
+    .enqueue()
+```
+When multiple parallel parent workers pass `outputData` into a single child worker, `InputMerger` decides how keys combine:
+- **`OverwritingInputMerger`** (default): Keys with the same name overwrite each other—the last completed parent wins, silently dropping earlier values!
+- **`ArrayCreatingInputMerger`**: Automatically collects values for matching keys into typed arrays (`Array<String>`) so the downstream worker receives every parent output without loss.
+
+### 6. Unique Work (`ExistingWorkPolicy` & `ExistingPeriodicWorkPolicy`)
+Duplicate work wastes bandwidth and corrupts server state. Always tag recurring flows with a stable unique name:
+- **`enqueueUniqueWork(uniqueName, policy, request)`**:
+  - **`KEEP`**: If pending/running work exists with `uniqueName`, ignore the new request.
+  - **`REPLACE`**: Cancel and delete the existing chain, then enqueue the new one.
+  - **`APPEND`**: Chain the new work behind the existing chain; if the existing work **fails or is cancelled**, the appended work is also cancelled!
+  - **`APPEND_OR_REPLACE`**: Chain the new work behind the existing chain, **except** if the existing chain fails or cancels—then the new work still executes cleanly as a fresh root.
+- **Updating In-Place**: Use `WorkManager.updateWork(request)` to mutate an enqueued `OneTimeWorkRequest` without breaking observers, and `ExistingPeriodicWorkPolicy.UPDATE` (`KEEP`, `CANCEL_AND_REENQUEUE`, `UPDATE`) for `enqueueUniquePeriodicWork(...)`.
+
+### 7. Retry & Backoff (`Result.retry()`, `EXPONENTIAL` vs `LINEAR`)
+Inside `doWork()`, return:
+- `Result.success(outputData)`: Marks `SUCCEEDED` and passes `outputData` downstream.
+- `Result.failure(outputData)`: Marks `FAILED` permanently and **cancels** dependent chained workers.
+- `Result.retry()`: Marks `ENQUEUED`, increments `runAttemptCount`, and reschedules after a backoff delay configured by `setBackoffCriteria(...)`:
+  - **`BackoffPolicy.EXPONENTIAL`** (default): Doubles wait time on each failure (`30s → 60s → 120s ...`), ideal for network/API congestion.
+  - **`BackoffPolicy.LINEAR`**: Adds the initial delay linearly (`15s → 30s → 45s ...`).
+  - Minimum allowed backoff delay is `WorkRequest.MIN_BACKOFF_MILLIS` (**10 seconds**); maximum cap is ~5 hours (`MAX_BACKOFF_MILLIS`).
+
+### 8. `WorkInfo` Status Observation & `StopReason`
+Observe live state (`ENQUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `BLOCKED`, `CANCELLED`), `outputData`, `progress`, and `runAttemptCount` reactively via `Flow`:
+- `workManager.getWorkInfoByIdFlow(request.id)`
+- `workManager.getWorkInfosForUniqueWorkFlow("cart_sync")`
+- **Diagnostics via `workInfo.stopReason`** (WorkManager 2.9+): Reveals *why* an active run stopped prematurely—for example `WorkInfo.STOP_REASON_TIMEOUT`, `STOP_REASON_QUOTA` (tightened in Android 16), `STOP_REASON_CONSTRAINT_CONNECTIVITY`, `STOP_REASON_APP_STANDBY`, or `STOP_REASON_CANCELLED_BY_APP`.
+
+### 9. Expedited Work (`setExpedited`) vs Long-Running `setForeground`
+- **`setExpedited(OutOfQuotaPolicy)`**: Requests immediate, high-priority execution backed by Android 12+ expedited job quotas (tolerates Doze briefly; runs in short bursts):
+  - `OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST`: Falls back to regular constraint-based scheduling if quota is exhausted.
+  - `OutOfQuotaPolicy.DROP_WORK_REQUEST`: Drops the request when out of quota.
+  - On API < 31, WorkManager falls back to a foreground service, so override `getForegroundInfo()` on your `CoroutineWorker`.
+- **`setForeground(ForegroundInfo(...))`**: Promotes a long-running (>10 min) worker into WorkManager's internal `SystemForegroundService` with a persistent notification. Remember Android 15/16 limits: if that `ForegroundInfo` specifies `FOREGROUND_SERVICE_TYPE_DATA_SYNC` or `MEDIA_PROCESSING`, the shared 6-hour/24h FGS cap still applies and kills the worker with `STOP_REASON_TIMEOUT` when exhausted!
+
+### 10. WorkManager Internals (`RescheduleReceiver`, `SystemForegroundService` & Idempotency)
+- **`RescheduleReceiver`**: Declared in WorkManager's merged manifest with `android:enabled="false"` by default. WorkManager enables it via `PackageManager` **only while pending work exists**, listening for `BOOT_COMPLETED`, `TIME_SET`, and `TIMEZONE_CHANGED` to re-register jobs after device restarts without wasting battery on every boot when idle.
+- **`SystemForegroundService`**: WorkManager's internal Foreground Service wrapper managed by `SystemForegroundDispatcher` whenever `setForeground()` (or pre-API-31 `setExpedited()`) promotes a worker.
+- **`setMaxSchedulerLimit`**: Android `JobScheduler` enforces an OS cap (~100–150 active jobs per app package). WorkManager defaults to queuing at most `20` active slots (`Configuration.Builder().setMaxSchedulerLimit(20..50)`) down into `JobScheduler` while keeping excess `WorkSpec`s safely queued in `WorkDatabase`.
+- **Worker Idempotency**: Because Android can kill a process mid-request or stop a worker with `STOP_REASON_TIMEOUT` *after* your server already processed the HTTP call, WorkManager delivers **at-least-once** execution—workers must always be safe to re-run without creating duplicate orders or charges.
+
+## Code example
+Chaining parallel workers with `ArrayCreatingInputMerger`, `APPEND_OR_REPLACE`, backoff, and `WorkInfo` + `StopReason` observation:
+
+```kotlin
+import android.content.Context
+import androidx.work.ArrayCreatingInputMerger
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+class UploadChunkWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val localUri = inputData.getString("file_uri") ?: return@withContext Result.failure()
+        // Upload file chunk safely...
+        val uploadedUrl = "https://cdn.example.com/media/${localUri.hashCode()}"
+        Result.success(workDataOf("uploaded_urls" to uploadedUrl))
+    }
+}
+
+class FinalizeAlbumWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        // ArrayCreatingInputMerger turns multiple String outputs into Array<String>
+        val urls = inputData.getStringArray("uploaded_urls") ?: return@withContext Result.failure()
+        if (urls.isEmpty()) return@withContext Result.failure()
+        // Persist finalized album on server with idempotency key
+        Result.success()
+    }
+}
+
+fun enqueuePhotoAlbumUpload(context: Context, albumId: String, uris: List<String>): UUID {
+    val networkConstraint = Constraints.Builder()
+        .setRequiredNetworkType(NetworkType.CONNECTED)
+        .setRequiresBatteryNotLow(true)
+        .build()
+
+    val uploadRequests = uris.map { uri ->
+        OneTimeWorkRequestBuilder<UploadChunkWorker>()
+            .setConstraints(networkConstraint)
+            .setInputData(workDataOf("file_uri" to uri))
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    val finalizeRequest = OneTimeWorkRequestBuilder<FinalizeAlbumWorker>()
+        .setInputMerger(ArrayCreatingInputMerger::class.java)
+        .setConstraints(networkConstraint)
+        .build()
+
+    WorkManager.getInstance(context)
+        .beginUniqueWork("album_upload_$albumId", ExistingWorkPolicy.APPEND_OR_REPLACE, uploadRequests)
+        .then(finalizeRequest)
+        .enqueue()
+
+    return finalizeRequest.id
+}
+
+fun observeUploadOutcome(context: Context, finalizeId: UUID): Flow<String> =
+    WorkManager.getInstance(context)
+        .getWorkInfoByIdFlow(finalizeId)
+        .map { info ->
+            when (info?.state) {
+                WorkInfo.State.SUCCEEDED -> "Album uploaded"
+                WorkInfo.State.FAILED -> "Failed permanently"
+                WorkInfo.State.CANCELLED -> "Stopped (reason=${info.stopReason})"
+                else -> "State=${info?.state}"
+            }
+        }
+```
+
+## Common mistakes & Best practices
+- **Passing huge payloads in `Data`**: `Data` caps at **10 KB** (`MAX_DATA_BYTES`). Pass a database ID or file URI and read the actual payload from Room or disk inside `doWork()`.
+- **Using `OverwritingInputMerger` when fanning in parallel workers**: Keys collide silently. Switch to `ArrayCreatingInputMerger` whenever multiple parent workers write the same output key.
+- **Overriding deprecated `CoroutineWorker.coroutineContext`**: WorkManager deprecated it; switch dispatchers explicitly via `withContext(Dispatchers.IO)` inside `doWork()`.
+- **Using `APPEND` when failure shouldn't block new work**: Standard `APPEND` cancels downstream work if the prior unique chain failed; use `APPEND_OR_REPLACE` when fresh work should run independently after failure.
+- **Catching generic `Exception` inside `CoroutineWorker.doWork()`**: If you catch `CancellationException` and return `Result.failure()`, you break OS rescheduling and cleanup. Always rethrow `CancellationException`.
+
+## Internals & performance
+Why does `WorkManager` separate `GreedyScheduler` from `SystemJobScheduler`? Scheduling a job through `Binder` IPC into `system_server`'s `JobScheduler` adds noticeable latency and wakes system services even when the app is open on screen. By pairing `WorkDatabase` transactions on `SerialExecutorImpl` with `GreedyScheduler`, an app already in the foreground runs constraint-ready workers immediately in-process, while `SystemJobScheduler` mirrors the `WorkSpec` to `JobScheduler` purely as a durable fallback if the user closes the app mid-execution—never exceeding `maxSchedulerLimit` (default `20` active slots) so your app never trips Android's 100/150-job package crash ceiling.
+
+## Interview Q&A
+
+### Q26. What is the difference between WorkManager and a coroutine?
+A **Kotlin coroutine** is a lightweight **in-process concurrency primitive** scoped to memory (`viewModelScope`, `lifecycleScope`, or an application `CoroutineScope`). When the user force-stops the app, Android reclaims the process under low RAM, or the device reboots, every active coroutine disappears permanently with zero automatic recovery.
+
+**WorkManager** is a **persistent, constraint-aware background task scheduler**. Every `WorkRequest` is persisted in an internal Room database (`WorkDatabase`) and backed by `JobScheduler` (API 23+) and `RescheduleReceiver` (`BOOT_COMPLETED`). Even after process termination or device restart, WorkManager restores pending tasks and schedules **eventual execution opportunities** once constraints (`NetworkType`, charging, storage) and system policies (Doze, App Standby Buckets, Android 16 quotas) allow.
+
+**Key Senior/Lead nuances & trade-offs:**
+- **Complementary, not mutually exclusive**: You don't choose *between* coroutines and WorkManager for thread switching—`CoroutineWorker` **runs a coroutine inside WorkManager** so `doWork()` suspends cleanly on `Dispatchers.Default`/`IO` and cancels cooperatively when `JobScheduler` stops the job (`STOP_REASON_TIMEOUT` or constraint lost).
+- **Execution timing**: Coroutines start immediately in memory (microseconds); WorkManager provides **eventual execution guarantees**, not exact-second timing (even `setExpedited` obeys quota limits).
+- **Idempotency mandate**: Because WorkManager guarantees *at-least-once* execution across retries and process deaths, `CoroutineWorker` implementations must always be **idempotent** (using client-generated idempotency keys or atomic Room state flags).
+
+#### Simple Example
+```kotlin
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.work.CoroutineWorker
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import kotlinx.coroutines.launch
+
+// 1. Coroutine: great for immediate UI work, lost if the process dies
+class FeedViewModel(private val repo: FeedRepo) : ViewModel() {
+    fun refreshFeed() {
+        viewModelScope.launch {
+            repo.fetchLatestFeed() // Cancelled automatically if ViewModel clears or process dies
+        }
+    }
+}
+
+// 2. WorkManager: durable across app close & process death
+class ReceiptSyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result = if (syncPendingReceipt()) Result.success() else Result.retry()
+    private suspend fun syncPendingReceipt(): Boolean = true
+}
+
+fun queueReceiptSync(context: Context) {
+    WorkManager.getInstance(context).enqueue(OneTimeWorkRequestBuilder<ReceiptSyncWorker>().build())
+}
+
+interface FeedRepo { suspend fun fetchLatestFeed() }
+```
+
+#### Mid-Level Example
+```kotlin
+import android.content.Context
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+// Durable upload surviving app exit, airplane mode, and process kills
+class ProfilePhotoUploadWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val fileUri = inputData.getString("photo_uri") ?: return@withContext Result.failure()
+        try {
+            uploadToCdn(fileUri)
+            Result.success()
+        } catch (ce: CancellationException) {
+            throw ce // Let WorkManager handle StopReason & rescheduling
+        } catch (io: IOException) {
+            Result.retry() // Transient network error -> exponential backoff
+        }
+    }
+
+    private suspend fun uploadToCdn(uri: String) { /* Retrofit multipart call */ }
+}
+
+class ProfileRepository(private val workManager: WorkManager) {
+    fun schedulePhotoUpload(uri: String): Flow<WorkInfo.State?> {
+        val req = OneTimeWorkRequestBuilder<ProfilePhotoUploadWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInputData(workDataOf("photo_uri" to uri))
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .build()
+
+        workManager.enqueueUniqueWork("profile_photo_upload", ExistingWorkPolicy.REPLACE, req)
+        return workManager.getWorkInfoByIdFlow(req.id).map { it?.state }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import android.app.Notification
+import android.content.Context
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+interface OutboxDao {
+    suspend fun getById(id: String): PendingOrder?
+    suspend fun markSynced(id: String)
+}
+interface OrderApi {
+    suspend fun submitOrder(orderId: String, idempotencyKey: String, payloadJson: String): Int
+}
+data class PendingOrder(val id: String, val idempotencyKey: String, val payloadJson: String, val synced: Boolean)
+
+// Production idempotent Worker combining WorkManager durability + CoroutineWorker cancellation safety
+class IdempotentOrderSyncWorker(
+    appContext: Context,
+    params: WorkerParameters,
+    private val outboxDao: OutboxDao,
+    private val orderApi: OrderApi
+) : CoroutineWorker(appContext, params) {
+
+    // Required on API < 31 when using setExpedited()
+    override suspend fun getForegroundInfo(): ForegroundInfo =
+        ForegroundInfo(9001, Notification())
+
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val orderId = inputData.getString("order_id") ?: return@withContext Result.failure()
+        val entry = outboxDao.getById(orderId) ?: return@withContext Result.success()
+
+        // Idempotency guard: if a prior attempt finished DB write right before process death, exit cleanly
+        if (entry.synced) return@withContext Result.success()
+
+        try {
+            val statusCode = orderApi.submitOrder(
+                orderId = entry.id,
+                idempotencyKey = entry.idempotencyKey, // Server deduplicates retries using this key
+                payloadJson = entry.payloadJson
+            )
+            when (statusCode) {
+                in 200..299, 409 -> { // 409 Conflict = server already processed earlier attempt
+                    outboxDao.markSynced(entry.id)
+                    Result.success()
+                }
+                in 400..499 -> Result.failure() // Client error: retrying won't help
+                else -> if (runAttemptCount < 6) Result.retry() else Result.failure()
+            }
+        } catch (ce: CancellationException) {
+            // Reached STOP_REASON_TIMEOUT / network drop -> throw so WorkManager reschedules cleanly
+            throw ce
+        } catch (io: IOException) {
+            if (runAttemptCount < 6) Result.retry() else Result.failure()
+        }
+    }
+
+    companion object {
+        fun enqueue(workManager: WorkManager, orderId: String) {
+            val request = OneTimeWorkRequestBuilder<IdempotentOrderSyncWorker>()
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setInputData(workDataOf("order_id" to orderId))
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                .build()
+
+            // APPEND_OR_REPLACE guarantees new order sync runs even if an older order failed
+            workManager.enqueueUniqueWork("sync_order_$orderId", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"A **coroutine** manages concurrent async work strictly inside a running process and memory scope (`viewModelScope`, `lifecycleScope`)—if Android kills the process or the device reboots, the coroutine is gone. **WorkManager** persists work requests in an internal Room `WorkDatabase` and schedules **eventual execution opportunities** via `JobScheduler` and `RescheduleReceiver`, surviving process death and reboots while honoring constraints, backoff retries, and system quotas. In practice they work together: `CoroutineWorker` runs a cancellable coroutine inside WorkManager, and because WorkManager may retry on `STOP_REASON_TIMEOUT` or kills, workers must always be **idempotent**."
+</Callout>
+
+## Quick revision
+- **WorkManager Architecture**: Enqueue writes to Room `WorkDatabase`, runs immediately via `GreedyScheduler` when foregrounded, and mirrors to `SystemJobScheduler` (`JobScheduler`) for durable execution.
+- **`CoroutineWorker`**: Executes `doWork()` off the main thread (`Dispatchers.Default`), switches via `withContext(Dispatchers.IO)`, and propagates `CancellationException`.
+- **Hard Numbers**: `PeriodicWorkRequest` min **15 min** (5 min flex); `Data` payload max **10 KB**; min backoff **10s** (`EXPONENTIAL` or `LINEAR`).
+- **Unique & Chained Work**: Use `ArrayCreatingInputMerger` for parallel fan-in; use `APPEND_OR_REPLACE` when downstream work must still run after prior failure.
+- **WorkManager vs Coroutines (Q26)**: Coroutines = in-process concurrency; WorkManager = persistent, constraint-driven eventual execution requiring idempotent workers.
+
+<QuickCheck
+  question={'Two parallel parent workers both output Result.success(workDataOf("imageUrl" to url)) into a single downstream UploadBatchWorker using the default InputMerger. What does UploadBatchWorker receive in inputData?'}
+  options={[
+    'An Array<String> containing both URLs automatically',
+    'Only one URL (whichever parent finished last overwrote the other) because the default is OverwritingInputMerger',
+    'WorkManager throws an IllegalStateException for duplicate keys at enqueue time',
+    'Both values concatenated as a comma-separated String'
+  ]}
+  correctIndex={1}
+  explanation={'WorkManager defaults to OverwritingInputMerger, where colliding keys overwrite each other. Use .setInputMerger(ArrayCreatingInputMerger::class.java) on the child OneTimeWorkRequest to collect both URLs into an Array<String>.'}
+/>
+
+## References
+- [WorkManager overview & guide](https://developer.android.com/develop/background-work/background-tasks/persistent)
+- [Threading in `CoroutineWorker`](https://developer.android.com/develop/background-work/background-tasks/persistent/threading/coroutineworker)
+- [Chaining work & `InputMerger`](https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/chain-work)
+- [Managing work, Expedited jobs & `StopReason`](https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/manage-work)
+- [Getting started with WorkManager & custom configuration](https://developer.android.com/develop/background-work/background-tasks/persistent/configuration/custom-configuration)

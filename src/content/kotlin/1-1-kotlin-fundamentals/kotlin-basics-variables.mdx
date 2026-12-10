@@ -1,0 +1,264 @@
+export const meta = {
+  slug: 'kotlin-basics-variables',
+  title: 'Variables, Data Types, Type Inference & Equality (val, var, const)',
+  module: '1-1-kotlin-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 12,
+  tags: ['basics', 'val', 'var', 'const-val', 'data-types', 'type-inference', 'primitives', 'equality', 'Q1', 'Q2'],
+  prerequisites: ['kotlin-introduction-vs-java'],
+  related: ['kotlin-operators-strings-arrays', 'kotlin-control-flow', 'kotlin-type-hierarchy', 'null-safety-operators'],
+  isImportant: true,
+  interviewQuestions: ['Q1', 'Q2'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.1',
+  order: 2,
+}
+
+# Variables, Data Types, Type Inference & Equality (`val`, `var`, `const val`)
+
+## Concept
+Kotlin separates **read-only references (`val`)**, **mutable references (`var`)**, and **compile-time constants (`const val`)**. Every value looks like an object in Kotlin source code (`Int`, `Boolean`), yet the compiler lowers non-null numeric and boolean types to fast JVM primitives (`int`, `boolean`). Kotlin also distinguishes **structural equality (`==`)** from **referential equality (`===`)** right in its operators.
+
+<Callout type="memory" title="Memory Hook: Read-Only != Immutable">
+Think of `val` as a **locked pointer** (you cannot reassign the variable to another object), not a frozen object. A `val cart = mutableListOf<Item>()` can still add or remove elements! Only `const val` is frozen at compile time and inlined into callers.
+</Callout>
+
+## Why
+Java forces developers to juggle primitives (`int`) versus boxed wrappers (`Integer`), write defensive `.equals()` checks to avoid `NullPointerException`, and repeat verbose types everywhere. Kotlin gives you clean type inference and null-safe structural equality (`==`) while keeping raw JVM primitive performance—and catches accidental numeric widening or `const` misuse at compile time.
+
+## How it works
+
+### 1. Variables: `val`, `var`, and `const val`
+- **`val` (Read-Only Reference)**: Generates a `private final` field plus a `get()` method in JVM bytecode. Note that a `val` with a custom `get()` has no backing field and can return a fresh value on every read.
+- **`var` (Mutable Reference)**: Generates a `private` field plus both `get()` and `set()` methods.
+- **`const val` (Compile-Time Constant)**: Allowed only at top level or inside `object` / `companion object` with primitive types or `String`, and cannot have a custom getter. The compiler emits `public static final` and **inlines the literal value** directly into every call site.
+
+### 2. Data Types, Unsigned Types & No Implicit Widening
+- **Signed integer & float types**: `Byte` (8-bit), `Short` (16-bit), `Int` (32-bit), `Long` (64-bit), `Float` (32-bit), `Double` (64-bit), plus `Boolean` and `Char` (16-bit UTF-16 code unit—not a number in Kotlin).
+- **Unsigned types (`UByte`, `UShort`, `UInt`, `ULong`)**: Implemented as zero-cost `@JvmInline value class` wrappers (stable since Kotlin 1.5; e.g., `val mask: UInt = 0xFFu`).
+- **No implicit numeric widening**: `val l: Long = 10` works via literal type inference, whereas `val i = 10; val l: Long = i` fails to compile. You must call `i.toLong()` explicitly, preventing silent precision loss and Java overload ambiguities.
+
+### 3. Type Inference & Explicit API Mode
+- Kotlin infers local variable types, single-expression return types (`fun double(x: Int) = x * 2`), and generic arguments from context.
+- **Public API hazard**: Relying on return-type inference for `public` SDK functions (`fun loadCart() = repo.load()`) means changing `repo.load()` later silently changes your library's binary ABI. Enable **`-Xexplicit-api=strict`** (`explicitApi()`) in library modules to require explicit visibility and return types on public declarations.
+- **Java platform type trap**: `val title = javaObj.getTitle()` infers **platform type `String!`**, suppressing null checks until a runtime crash. Always write `: String?` explicitly at Java boundaries.
+
+### 4. Equality (`==` vs `===`)
+- **`a == b` (Structural equality)**: Null-safe value comparison translated by the compiler into `a?.equals(b) ?: (b === null)`.
+- **`a === b` (Referential equality)**: Checks whether two references point to the exact same object instance in heap memory (equivalent to Java's `==` on objects). For primitives like unboxed `Int`, `===` behaves like `==` and checks value equality.
+
+## Code example
+```kotlin
+object AppConfig {
+    // Compile-time constant: inlined into callers' bytecode
+    const val BASE_URL = "https://api.example.com/"
+    const val MAX_CART_ITEMS = 10
+}
+
+class CartSummary {
+    // Read-only reference to a mutable list (contents can still change)
+    val selectedIds = mutableListOf<Long>()
+
+    // Computed val: evaluates fresh on every access with zero backing field
+    val isEmpty: Boolean
+        get() = selectedIds.isEmpty()
+
+    var couponCode: String? = null
+}
+
+fun demonstrateEqualityAndTypes() {
+    val count = 10               // Inferred Int -> JVM primitive int
+    val total: Long = count.toLong() // Explicit widening required
+
+    val a = String(charArrayOf('A', 'B'))
+    val b = String(charArrayOf('A', 'B'))
+    println("structural=${a == b}, referential=${a === b}, total=$total") // true, false
+
+    // JVM Integer Cache trap (-128..127)
+    val x: Int? = 100
+    val y: Int? = 100
+    val m: Int? = 1000
+    val n: Int? = 1000
+    println("cached=${x === y}, uncached=${m === n}") // true, false
+}
+```
+
+## Common mistakes & Best practices
+- **Assuming `val` means deeply immutable**: `val list = mutableListOf(1)` still allows `list.add(2)`. Expose `List<T>` with defensive `.toList()` snapshots or immutable collections in state models.
+- **Using `val` instead of `const val` for annotations**: Annotation arguments (`@Route(Routes.HOME)`) require compile-time `const val`.
+- **Confusing `==` with Java's `==`**: In Java `==` compares object addresses; in Kotlin `==` compares values via `equals()` and handles `null` safely.
+- **Relying on `===` with nullable `Int?`**: JVM caches boxed `Integer` objects for `-128..127`, making `===` return `true` for `100` and `false` for `1000`.
+- **Using `===` on `@JvmInline value class` instances**: Kotlin forbids `===` directly on value classes because their boxed representation has no guaranteed object identity.
+
+## Internals & performance
+- Prefer non-null `Int`, `Long`, and `Double` in hot loops and primitive arrays (`IntArray`, `LongArray`) instead of `Int?` or `Array<Int>` to avoid heap boxing (`java.lang.Integer` takes ~16 bytes + reference vs a 4-byte raw `int`).
+- Decompiled Java equivalent of `val` vs `const val`:
+
+```java
+public final class User {
+    private final String name;
+    public final String getName() { return this.name; }
+    public final String getGreeting() { return "Hi " + this.name; }
+}
+
+public final class Keys {
+    public static final String TOKEN = "auth_token"; // Inlined into callers
+}
+```
+
+- **Library binary compatibility**: Because `const val` is inlined into consuming modules at compile time, changing a `const val` in Module A requires recompiling Module B (otherwise Module B keeps the stale literal!).
+
+## Interview Q&A
+
+### Q1. What is the difference between `val`, `var`, and `const val`?
+`val` declares a **read-only reference** whose binding cannot be reassigned after initialization, though the referenced object's internal state can still mutate (and a custom `get()` can compute a new result on each read). `var` declares a **mutable reference** that generates both a getter and a setter and can be reassigned anytime. `const val` is a **compile-time constant** allowed only at top level or inside an `object`/`companion object` for primitive types and `String` with no custom getter.
+
+Under the hood, `val` compiles to a `private final` field plus a `get()` method evaluated at runtime, whereas `const val` compiles to `public static final` and its literal is **inlined directly into every call site**. Key trade-off and failure mode: because `const val` is inlined into callers' bytecode, updating a `const val` in a shared library module does not update precompiled consumer modules until those consumers recompile—use a regular `val` (or getter) for dynamic feature flags or SDK version constants shipped across independent modules.
+
+#### Simple Example
+```kotlin
+const val APP_NAME = "DroidHub" // Compile-time constant (top-level String)
+
+fun main() {
+    val maxRetries = 3          // Read-only reference (cannot reassign)
+    var currentAttempt = 0      // Mutable reference (can reassign)
+    currentAttempt += 1
+    println("$APP_NAME attempt $currentAttempt/$maxRetries")
+}
+```
+
+#### Mid-Level Example
+```kotlin
+class CartViewModel {
+    companion object {
+        const val MAX_QUANTITY = 10 // Inlined into UI/validators
+    }
+
+    // Read-only reference pointing to a mutable list (avoid exposing directly!)
+    private val _items = mutableListOf<String>()
+
+    // Computed val: runs fresh on every read without storing a backing field
+    val itemCount: Int
+        get() = _items.size
+
+    var promoCode: String? = null
+        private set
+
+    fun addItem(sku: String) {
+        if (itemCount < MAX_QUANTITY) _items += sku
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Multi-module binary compatibility trap with const val vs runtime val + Explicit API
+object BillingConstants {
+    // Compiled directly as literal `100` in every caller module's .class/.dex!
+    // If :core-billing updates this to 200 without recompiling :feature-cart,
+    // :feature-cart still sees 100 at runtime.
+    const val LEGACY_FEE_PAISE = 100
+
+    // Safe across independent binary artifacts: callers invoke getTaxRateBps() at runtime
+    val taxRateBps: Int = loadFromBuildConfig()
+
+    private fun loadFromBuildConfig(): Int = 1800
+}
+
+// Note also: val does NOT make a mutable collection safe across threads/Compose
+class ThreadSafeHolder {
+    private val mutableCache = mutableMapOf<String, String>()
+    // Snapshot copy prevents concurrent modification and Compose instability
+    fun snapshot(): Map<String, String> = mutableCache.toMap()
+}
+```
+
+### Q2. What is the difference between `==` and `===`?
+`==` checks **structural equality** (whether two values are logically equal) by calling `equals()` in a **null-safe** way: `a == b` compiles to `a?.equals(b) ?: (b === null)`. `===` checks **referential equality** (whether two variables point to the exact same object instance on the heap, matching Java's `==` on references).
+
+For business logic, Compose state comparison, and `data class` models, always use `==`. Only use `===` when exact object identity matters (such as singleton checks or short-circuiting `if (this === other) return true` inside a custom `equals()`). Watch two critical failure modes: first, **boxed `Int?`** values between `-128` and `127` are cached by JVM `Integer.valueOf()`, so `100 === 100` evaluates to `true` while `1000 === 1000` evaluates to `false`; second, **arrays** (`IntArray`, `Array<T>`) do not override `equals()`, so `intArrayOf(1) == intArrayOf(1)` performs reference comparison (`false`) unless you call `contentEquals()`!
+
+#### Simple Example
+```kotlin
+fun main() {
+    val a = String(charArrayOf('k', 't'))
+    val b = String(charArrayOf('k', 't'))
+    val alias = a
+
+    println(a == b)     // true  (same characters via equals)
+    println(a === b)    // false (two distinct String objects on heap)
+    println(a === alias)// true  (same object reference)
+}
+```
+
+#### Mid-Level Example
+```kotlin
+data class UiBanner(val id: String, val message: String)
+
+fun shouldEmitUpdate(old: UiBanner?, new: UiBanner?): Boolean {
+    // Null-safe structural equality handles old == null cleanly without NPE
+    return old != new // Negated == (equivalent to !(old == new))
+}
+
+class CustomBadge(val code: Int) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true // Fast referential identity short-circuit
+        if (other !is CustomBadge) return false
+        return code == other.code
+    }
+
+    override fun hashCode(): Int = code
+}
+```
+
+#### Complex / Production Example
+```kotlin
+fun productionEqualityTraps() {
+    // Trap 1: Boxed Integer cache (-128..127) makes === unpredictable on Int?
+    val smallA: Int? = 127
+    val smallB: Int? = 127
+    val largeA: Int? = 128
+    val largeB: Int? = 128
+    println("${smallA === smallB} | ${largeA === largeB}") // true | false
+
+    // Trap 2: String literal pool vs runtime construction
+    val lit1 = "droidhub"
+    val lit2 = "droidhub"
+    val built = StringBuilder("droid").append("hub").toString()
+    println("${lit1 === lit2} | ${lit1 === built} | ${lit1 == built}") // true | false | true
+
+    // Trap 3: Arrays inherit Object.equals() -> == checks reference, NOT elements!
+    val pixels1 = intArrayOf(255, 0, 128)
+    val pixels2 = intArrayOf(255, 0, 128)
+    println("${pixels1 == pixels2} | ${pixels1.contentEquals(pixels2)}") // false | true
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Q1 & Q2">
+"`val` is a read-only reference evaluated at runtime—it stops reassignment, not object mutation, and can have a custom getter. `var` is mutable, and `const val` is a compile-time primitive or `String` constant inlined directly into callers' bytecode. For equality, `==` is null-safe structural equality delegating to `equals()`, while `===` checks whether two references point to the exact same object in memory—just remember that arrays don't override `equals()`, and boxed `Int?` caches `-128..127`."
+</Callout>
+
+## Quick revision
+- `val` = read-only reference (not deep immutability); `var` = mutable reference.
+- `const val` = compile-time inlined primitive/`String` (top-level, `object`, or `companion object`).
+- No implicit numeric widening (`Int` requires `.toLong()` to become `Long`); use `-Xexplicit-api=strict` on public libraries.
+- `==` = null-safe structural `equals()`; `===` = heap reference identity (watch `Int?` cache `-128..127` and array `.contentEquals()`).
+
+<QuickCheck
+  question={'Which statement about val, const val, and equality is TRUE?'}
+  options={[
+    "val guarantees the referenced object's internal properties can never mutate",
+    "const val can hold a data class instance if declared inside a companion object",
+    "val with a custom get() computes on every read, while const val is inlined at compile time",
+    "a === b checks structural equality using equals()"
+  ]}
+  correctIndex={2}
+  explanation="A `val` with a custom getter runs on each access, whereas `const val` is restricted to primitives and Strings at top level or inside an `object`/`companion object` and is inlined at compile time."
+/>
+
+## References
+- [Basic syntax & variables](https://kotlinlang.org/docs/basic-syntax.html)
+- [Equality in Kotlin](https://kotlinlang.org/docs/equality.html)
+- [Compile-time constants](https://kotlinlang.org/docs/properties.html#compile-time-constants)
+- [Explicit API mode](https://kotlinlang.org/docs/whatsnew14.html#explicit-api-mode-for-library-authors)

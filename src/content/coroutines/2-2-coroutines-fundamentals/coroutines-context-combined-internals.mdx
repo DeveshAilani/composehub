@@ -1,0 +1,114 @@
+export const meta = {
+  slug: 'coroutines-context-combined-internals',
+  title: 'CoroutineContext, CombinedContext, Element & + Operator Internals',
+  module: '2-2-coroutines-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 9,
+  tags: ['coroutinecontext', 'combinedcontext', 'element', 'key', 'coroutinescope'],
+  prerequisites: ['coroutines-threads-vs-coroutines'],
+  related: ['coroutines-start-modes', 'coroutines-dispatchers-scheduler', 'coroutines-suspend-cps-internals'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.2',
+  order: 3,
+}
+
+# `CoroutineContext`, `CombinedContext`, `Element` & `+` Operator Internals
+
+## Concept
+Every coroutine carries an immutable, indexed set of configuration elements called **`CoroutineContext`**—storing its `Job`, `CoroutineDispatcher`, `CoroutineName`, and `CoroutineExceptionHandler`. Rather than allocating a heavy `HashMap`, combining elements with `+` creates an immutable linked structure called **`CombinedContext`**.
+
+<Callout type="memory" title="Memory Hook: Right-Hand Side Wins Matching Keys">
+Think of `CoroutineContext` as an **immutable map keyed by `Key<*>`**:
+- Every **`Element`** is itself a 1-element `CoroutineContext`.
+- In **`left + right`**, the **right side overrides** any element sharing the same `Key` (so `Dispatchers.Main + Dispatchers.IO` becomes `Dispatchers.IO`, since both use `ContinuationInterceptor.Key`).
+</Callout>
+
+## Why
+A coroutine needs orthogonal metadata (thread scheduler, lifecycle `Job`, debug name, exception handler, trace ID) accessible anywhere in nested `suspend` calls via `coroutineContext` without passing parameters through every function signature or allocating hash tables on every launch.
+
+## How it works
+1. **Composite Pattern (`Element : CoroutineContext`)**:
+   - `EmptyCoroutineContext`: Singleton empty base context.
+   - `Element`: Base interface for `Job`, `CoroutineDispatcher`, `CoroutineName`, and `CoroutineExceptionHandler`, each declaring a `val key: Key<*>`.
+2. **`CombinedContext(left, element)` Tree**:
+   - `Job() + Dispatchers.IO + CoroutineName("Sync")` builds `CombinedContext(CombinedContext(Job(), Dispatchers.IO), CoroutineName("Sync"))`.
+   - `CoroutineDispatcher` intentionally positions itself near the top/leaf side so `context[ContinuationInterceptor]` lookups finish in 1–3 steps.
+3. **Context Inheritance Rule in `CoroutineScope`**:
+   - Child context follows **`scope.coroutineContext + newChildJob + builderContext`**.
+   - Dispatcher, name, and exception handler inherit from the parent scope unless overridden, while a fresh child `Job` attaches underneath the parent's `Job`.
+4. **Intrinsic `coroutineContext` Property**:
+   - Inside any `suspend` function, `kotlin.coroutines.coroutineContext` compiles directly to `$completion.getContext()` with zero extra parameter passing.
+
+<CoroutinesDiagram
+  type="coroutine-context-chain"
+  caption="Toggle `+ Dispatchers.IO` to watch how CombinedContext overrides matching ContinuationInterceptor keys."
+/>
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
+
+class TraceContext(val traceId: String) : AbstractCoroutineContextElement(TraceContext) {
+    companion object Key : CoroutineContext.Key<TraceContext>
+}
+
+suspend fun logCurrentTrace(step: String) {
+    val traceId = coroutineContext[TraceContext]?.traceId ?: "none"
+    val name = coroutineContext[CoroutineName]?.name ?: "unnamed"
+    println("[$name | trace=$traceId] $step")
+}
+
+suspend fun demoContextPlus() {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineName("CartScope"))
+
+    // Overrides Dispatchers.Default and CoroutineName, while keeping SupervisorJob as parent
+    val job = scope.launch(Dispatchers.IO + CoroutineName("SyncJob") + TraceContext("REQ-901")) {
+        logCurrentTrace("Uploading prescription")
+    }
+    job.join()
+}
+```
+
+## Real-world Android scenario
+For production crash diagnostics and distributed request tracing, attaching a custom `TraceContext(requestId)` and `CoroutineName("CheckoutFlow")` to a request scope allows every nested repository, cache, and logger to read `coroutineContext[TraceContext]` automatically without polluting method signatures.
+
+## Common mistakes & best practices
+- **Confusing `CoroutineScope` with `CoroutineContext`**: `CoroutineScope` is just a one-property interface (`val coroutineContext: CoroutineContext`) used by builders to enforce parent-child ownership.
+- **Passing `Job()` or `SupervisorJob()` inside `scope.launch(...)`**: Overrides the parent `Job`, breaking structured cancellation from `viewModelScope`. Only pass dispatchers, names, handlers, or custom context elements.
+- **Expecting Java `ThreadLocal` to follow coroutines across dispatchers**: Wrap thread locals using **`threadLocal.asContextElement(value)`** (`ThreadContextElement`) so Kotlin saves and restores them whenever a coroutine hops worker threads.
+
+## Internals & performance
+- `CombinedContext` shares immutable prefix nodes across child coroutines and avoids `HashMap` bucket array allocation for typical 2–4 element contexts.
+- Accessing `coroutineContext` inside a `suspend` function compiles to a direct field getter on `$completion` with zero heap allocation.
+
+## Quick revision
+- `CoroutineContext` = immutable indexed set of `Element`s keyed by `Key<*>`.
+- `+` builds `CombinedContext`; right-hand elements overwrite matching keys.
+- Child launches inherit dispatcher/name/handler and attach a new child `Job`.
+- Use `threadLocal.asContextElement(...)` for MDC/logging `ThreadLocal` propagation across thread switches.
+
+<QuickCheck
+  question={'What is the resulting Dispatcher of `val ctx = Dispatchers.Main + CoroutineName("UI") + Dispatchers.IO`?'}
+  options={[
+    'Dispatchers.Main, because the leftmost dispatcher wins',
+    'Dispatchers.IO, because both share ContinuationInterceptor.Key and `+` gives right-hand elements precedence',
+    'Both Dispatchers run in parallel',
+    'Compile error: cannot add two Dispatchers'
+  ]}
+  correctIndex={1}
+  explanation="All dispatchers share ContinuationInterceptor.Key. Combining contexts with + replaces matching keys from the right, so Dispatchers.IO overwrites Dispatchers.Main."
+/>
+
+## References
+- [Coroutine Context and Dispatchers](https://kotlinlang.org/docs/coroutine-context-and-dispatchers.html)
+- [asContextElement API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/as-context-element.html)

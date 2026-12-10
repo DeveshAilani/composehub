@@ -9,6 +9,7 @@ import { ProgressProvider } from './contexts/ProgressContext'
 import { BookmarkProvider } from './contexts/BookmarkContext'
 import { ThemeProvider } from './contexts/ThemeContext'
 import { LayoutProvider } from './contexts/LayoutContext'
+import { SUBJECTS } from './utils/subjects'
 
 export default function App() {
   return (
@@ -33,6 +34,13 @@ export default function App() {
                   path="/coroutines-internals"
                   element={<Navigate to="/subjects/coroutines-internals" replace />}
                 />
+                {SUBJECTS.map((subj) => (
+                  <Route
+                    key={subj.slug}
+                    path={`/group-${String(subj.groupNumber).padStart(2, '0')}`}
+                    element={<Navigate to={subj.route} replace />}
+                  />
+                ))}
                 <Route path="/topics/:slug" element={<TopicPage />} />
                 <Route path="/bookmarks" element={<BookmarksPage />} />
                 <Route path="/progress" element={<ProgressPage />} />

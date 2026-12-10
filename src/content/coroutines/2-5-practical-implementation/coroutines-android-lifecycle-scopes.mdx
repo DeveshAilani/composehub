@@ -1,0 +1,117 @@
+export const meta = {
+  slug: 'coroutines-android-lifecycle-scopes',
+  title: 'Android Scopes: viewModelScope, lifecycleScope & repeatOnLifecycle',
+  module: '2-5-practical-implementation',
+  difficulty: 'intermediate',
+  estimatedMinutes: 9,
+  tags: ['android', 'viewmodelscope', 'lifecyclescope', 'repeatonlifecycle', 'compose', 'flow'],
+  prerequisites: ['coroutines-job-vs-supervisorjob'],
+  related: ['coroutines-android-anr-leak-prevention', 'coroutines-testing-scheduler', 'error-handling'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.5',
+  order: 3,
+}
+
+# Android Scopes: `viewModelScope`, `lifecycleScope` & `repeatOnLifecycle`
+
+## Concept
+Android Jetpack provides two lifecycle-bound `CoroutineScope`s out of the box—**`viewModelScope`** (survives configuration changes until `ViewModel.onCleared()`) and **`lifecycleScope`** (bound to an `Activity` or `Fragment` `Lifecycle`). To collect Flows safely without draining battery or crashing on backgrounded views, pair them with **`repeatOnLifecycle(Lifecycle.State.STARTED)`** (or Compose's **`collectAsStateWithLifecycle()`**).
+
+<Callout type="memory" title="Memory Hook: Why launchWhenStarted Was Deprecated">
+- **`launchWhenStarted` (Deprecated)**: Paused only downstream collector dispatching in background—leaving upstream Flows (GPS, Room, sockets) running and buffering!
+- **`repeatOnLifecycle(STARTED)` (Modern)**: **Cancels** upstream collection completely on `ON_STOP` and **restarts** collection automatically on `ON_START`.
+</Callout>
+
+## Why
+Collecting a high-frequency location or WebSocket stream directly inside `lifecycleScope.launch { ... }` keeps the coroutine alive after pressing Home (`onStop`), wasting battery and risking crashes if the UI touches destroyed Fragment views. `repeatOnLifecycle` restricts active collection strictly to visible lifecycle states.
+
+## How it works
+1. **`viewModelScope` Internals**:
+   - Lazily creates a `CloseableCoroutineScope` stored via `ViewModel.addCloseable(...)`.
+   - Uses **`SupervisorJob() + Dispatchers.Main.immediate`**.
+   - Survives screen rotation and cancels automatically inside `ViewModel.clear()` when the owner finishes permanently.
+2. **`lifecycleScope` & Fragment `viewLifecycleOwner` Rule**:
+   - A `Fragment` instance outlives its `View` (`onDestroyView()` runs on the back stack while `onDestroy()` happens much later).
+   - Always use **`viewLifecycleOwner.lifecycleScope`**—never `this.lifecycleScope`—when touching views or UI state in Fragments.
+3. **`repeatOnLifecycle(Lifecycle.State.STARTED)` Internals**:
+   - A `suspend` function that suspends until the `Lifecycle` reaches `DESTROYED`.
+   - Every time the lifecycle enters `STARTED`, it launches a fresh coroutine running your block; every time it drops below `STARTED` (`ON_STOP`), it cancels that coroutine cleanly.
+   - In Jetpack Compose, **`collectAsStateWithLifecycle()`** wraps `repeatOnLifecycle(STARTED)` automatically.
+
+## Code example
+```kotlin
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+
+class CatalogFragment : Fragment() {
+    private lateinit var viewModel: CatalogViewModel
+
+    override fun onViewCreated(view: android.view.View, savedInstanceState: android.os.Bundle?) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                // Separate launch block per infinite Flow collector!
+                launch {
+                    viewModel.uiState.collect { state -> render(state) }
+                }
+                launch {
+                    viewModel.events.collect { event -> handleEvent(event) }
+                }
+            }
+            // Code here runs only after the view Lifecycle is DESTROYED
+        }
+    }
+
+    private fun render(state: String) {}
+    private fun handleEvent(event: String) {}
+}
+
+class CatalogViewModel {
+    val uiState: StateFlow<String> = TODO()
+    val events: StateFlow<String> = TODO()
+}
+
+open class Fragment {
+    val viewLifecycleOwner: LifecycleOwner = TODO()
+}
+```
+
+## Real-world Android scenario
+When a user switches temporarily to a UPI payment app during checkout (`onStop()`), `collectAsStateWithLifecycle()` or `repeatOnLifecycle(STARTED)` cancels UI collection right away—and combined with `SharingStarted.WhileSubscribed(5_000)` in `ViewModel`, upstream live inventory sockets shut down after 5 seconds in background while still surviving quick rotations!
+
+## Common mistakes & best practices
+- **Collecting two `StateFlow`s sequentially inside one `repeatOnLifecycle` block**: Because `StateFlow.collect()` never returns (`Nothing`), the second `collect()` is completely unreachable! Put each `.collect` in its own child `launch { }`.
+- **Putting logic after `repeatOnLifecycle` expecting immediate execution**: `repeatOnLifecycle` suspends until `DESTROYED`, so lines below it never run until teardown.
+- **Using `Fragment.lifecycleScope` instead of `viewLifecycleOwner.lifecycleScope`**: Causes duplicate collectors or crashes on destroyed views when navigating back from the back stack.
+
+## Internals & performance
+`viewModelScope` allocates its `CloseableCoroutineScope` lazily inside `ViewModelImpl`'s closeables map, so ViewModels that never access `viewModelScope` incur zero scope allocation overhead.
+
+## Quick revision
+- `viewModelScope` = `SupervisorJob() + Dispatchers.Main.immediate`, cancelled in `onCleared()`.
+- Fragments must always use `viewLifecycleOwner.lifecycleScope`.
+- `repeatOnLifecycle(STARTED)` cancels on `ON_STOP` and restarts on `ON_START`.
+- Launch each infinite Flow collector in a separate `launch { }` inside `repeatOnLifecycle`.
+- Compose uses `collectAsStateWithLifecycle()`.
+
+<QuickCheck
+  question={'In a Fragment `onViewCreated`, you write `viewLifecycleOwner.lifecycleScope.launch { repeatOnLifecycle(STARTED) { flowA.collect { ... }; flowB.collect { ... } } }`. What happens?'}
+  options={[
+    'Both flowA and flowB collect concurrently',
+    'flowB.collect NEVER executes because StateFlow/infinite flowA.collect suspends forever—each collect needs its own `launch { }`',
+    'repeatOnLifecycle throws IllegalStateException',
+    'flowA cancels immediately when flowB starts'
+  ]}
+  correctIndex={1}
+  explanation="collect() on a hot StateFlow or SharedFlow never returns until cancelled. Putting flowB.collect sequentially after flowA.collect makes flowB unreachable; wrap each in its own child launch { }."
+/>
+
+## References
+- [Coroutines Best Practices on Android](https://developer.android.com/kotlin/coroutines/coroutines-best-practices)
+- [Collect Flows Safely with repeatOnLifecycle](https://developer.android.com/topic/libraries/architecture/coroutines#restart)

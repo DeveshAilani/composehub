@@ -1,0 +1,137 @@
+export const meta = {
+  slug: 'coroutines-structured-concurrency',
+  title: 'Coroutines, suspend, Dispatchers & Structured Concurrency',
+  module: '1-4-advanced-kotlin',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['coroutines', 'suspend', 'dispatchers', 'structured-concurrency', 'job', 'supervisorjob'],
+  prerequisites: ['functions-lambdas-hof', 'exceptions-result-runcatching'],
+  related: ['coroutines-exceptions-channels-flow', 'kotlin-unit-testing-mockk', 'kotlin-suspend-compilation-internals'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.4',
+  order: 12,
+}
+
+# Coroutines, `suspend`, Dispatchers & Structured Concurrency
+
+## Concept
+A **Coroutine** is a lightweight, suspendable computation rather than an OS thread. Thousands of coroutines multiplex onto a small pool of shared threads because `suspend` functions **pause without blocking** the underlying thread, resuming later via a compiler-generated `Continuation` state machine. **Structured Concurrency** links every child coroutine to a `CoroutineScope` / `Job` tree so work cancels automatically when screens or scopes close.
+
+<Callout type="memory" title="Memory Hook: Suspend != Background Thread">
+- **`suspend` does not switch threads automatically**: It only means the function can pause and resume; switch explicitly with `withContext(Dispatchers.IO)`.
+- **`Job`**: One child fails → cancels parent and all sibling children.
+- **`SupervisorJob`**: One child fails → siblings keep running undisturbed.
+</Callout>
+
+## Why
+OS threads reserve ~1 MB of stack memory each and rely on expensive kernel context switching. Raw callbacks scatter cancellation logic and leak `Activity` references. Coroutines express asynchronous sequences cleanly and tie cancellation automatically to lifecycle scopes like `viewModelScope`.
+
+## How it works
+
+### 1. Builders (`launch`, `async`, `runBlocking`)
+- **`launch`**: Fire-and-forget work returning a `Job`.
+- **`async`**: Concurrent computation returning a `Deferred<T>` resolved via `.await()`.
+- **`runBlocking`**: Blocks the calling thread until completion—use only in `main()` or bridges, never on Android's UI thread (use `runTest` in tests).
+
+### 2. Dispatchers & Main-Safety
+- `Dispatchers.Main` / `Dispatchers.Main.immediate`: Android UI thread (`.immediate` executes synchronously without posting to `Looper` if already on Main).
+- `Dispatchers.IO`: Elastic pool for blocking disk/network I/O.
+- `Dispatchers.Default`: CPU-sized pool for JSON parsing, sorting, and heavy computation.
+- By convention, `suspend` functions should be **main-safe**—switching dispatchers internally with `withContext(...)` so callers can invoke them safely from any thread.
+
+### 3. Structured Concurrency & Cooperative Cancellation
+- `coroutineScope { }` waits for all children and fails all siblings if one fails.
+- `supervisorScope { }` waits for all children while isolating sibling failures.
+- Tight CPU loops must cooperate with cancellation using `ensureActive()`, `isActive`, or `yield()`. Inside `finally`, any `suspend` cleanup requires `withContext(NonCancellable)`.
+
+*(Note: Deep-dive Coroutines internals and Group 02 interview questions live in the dedicated Coroutines & Flow track.)*
+
+<KotlinDiagram
+  type="coroutines-job-tree"
+  caption="Compare how a child failure propagates in a standard Job vs SupervisorJob."
+/>
+
+## Code example
+```kotlin
+import kotlinx.coroutines.*
+
+interface ProductApi {
+    suspend fun getProduct(id: Long): String
+    suspend fun getReviews(id: Long): List<String>
+}
+
+class ProductRepository(
+    private val api: ProductApi,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO // Injected for tests
+) {
+    // Main-safe parallel calls via coroutineScope + async
+    suspend fun loadProductAndReviews(id: Long): Pair<String, List<String>> =
+        coroutineScope {
+            val productDeferred = async(ioDispatcher) { api.getProduct(id) }
+            val reviewsDeferred = async(ioDispatcher) { api.getReviews(id) }
+            productDeferred.await() to reviewsDeferred.await()
+        }
+
+    // Cooperative cancellation inside CPU loops
+    suspend fun filterPrices(prices: List<Int>): List<Int> =
+        withContext(Dispatchers.Default) {
+            prices.filter { price ->
+                ensureActive() // Throws CancellationException immediately if cancelled
+                price > 0
+            }
+        }
+}
+
+// Cleanup trap: suspend cleanup inside finally requires NonCancellable
+suspend fun syncWithCleanup(saveCheckpoint: suspend () -> Unit) {
+    try {
+        delay(2000)
+    } finally {
+        withContext(NonCancellable) {
+            saveCheckpoint()
+        }
+    }
+}
+```
+
+## Real-world Product screen loading
+On a Product Detail screen, `viewModelScope` (`SupervisorJob() + Dispatchers.Main.immediate`) can run `supervisorScope` to fetch product details, AR assets, and reviews concurrently—so a non-critical reviews endpoint failure degrades gracefully without wiping out product specs, and navigating back cancels all in-flight calls automatically.
+
+<Callout type="takeaway" title="Key Summary: Job vs SupervisorJob & Main-Safety">
+`suspend` compiles a pausable state machine rather than switching threads automatically; keep `suspend` functions main-safe with `withContext(Dispatchers.IO/Default)`. A standard `Job` cancels parent and siblings when one child fails, whereas `SupervisorJob` (`viewModelScope`, `supervisorScope`) isolates child failures so sibling coroutines keep running.
+</Callout>
+
+## Common mistakes & Best practices
+- **Passing `Job()` or `SupervisorJob()` directly into `launch(...)`**: Breaks the parent-child `Job` link from `viewModelScope`, detaching that coroutine so `onCleared()` can no longer cancel it! Always use `supervisorScope { }` instead.
+- **Running CPU loops without `ensureActive()`**: Tight `while` loops ignore `.cancel()` unless they check `isActive` or call `ensureActive()`/`yield()`.
+- **Hardcoding `Dispatchers.IO`**: Inject `CoroutineDispatcher`s via constructor/DI so tests can substitute `StandardTestDispatcher`.
+
+## Internals & performance
+- `Dispatchers.IO` and `Dispatchers.Default` share the underlying `DefaultScheduler` worker pool, so `withContext(Dispatchers.IO)` inside `Dispatchers.Default` often avoids OS thread-switching overhead.
+- `Dispatchers.Main.immediate` avoids redundant `Handler.post` queue frames when already running on the Main thread.
+
+## Quick revision
+- `suspend` = pausable state machine, not automatic background thread (`withContext` provides main-safety).
+- `launch` → `Job`; `async` → `Deferred<T>` (`.await()`).
+- `coroutineScope` = fail-all; `supervisorScope` = isolate sibling failures.
+- Never pass `Job()`/`SupervisorJob()` directly to `launch(...)`.
+- Inject `CoroutineDispatcher`s for tests; wrap `finally` suspend cleanup in `NonCancellable`.
+
+<QuickCheck
+  question={'What happens if you write `viewModelScope.launch(SupervisorJob()) { ... }` inside a ViewModel?'}
+  options={[
+    "All child coroutines inside that block become supervisors",
+    "It breaks the parent-child Job hierarchy, so viewModelScope.cancel() in onCleared() will NO LONGER cancel this coroutine",
+    "It forces the coroutine onto Dispatchers.IO",
+    "It is identical to calling supervisorScope { }"
+  ]}
+  correctIndex={1}
+  explanation="Passing a new `Job` or `SupervisorJob` directly to `launch(...)` replaces the parent `Job` from `viewModelScope`, detaching the coroutine from structured concurrency. Always use `supervisorScope { }` instead."
+/>
+
+## References
+- [Coroutines guide](https://kotlinlang.org/docs/coroutines-guide.html)
+- [Structured concurrency & exception handling](https://kotlinlang.org/docs/exception-handling.html)

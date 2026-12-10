@@ -1,0 +1,153 @@
+export const meta = {
+  slug: 'coroutines-flow-integration',
+  title: 'Coroutines & Flow: UI State, StateFlow, SharedFlow & produceState',
+  module: '9-3-compose-state-management',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['coroutines', 'flow', 'stateflow', 'sharedflow', 'collectasstatewithlifecycle', 'producestate', 'snapshotflow'],
+  prerequisites: ['mvvm-viewmodel', 'launched-disposable-sideeffect'],
+  related: ['error-handling', 'networking-retrofit-coil', 'process-death-restoration'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.3',
+  order: 4,
+}
+
+# Coroutines & Flow Integration: UI State, `StateFlow`, `SharedFlow` & `produceState`
+
+## Concept
+Compose bridges reactive Kotlin Flows and Snapshot `State` using four primary APIs:
+- **`collectAsStateWithLifecycle()`**: Lifecycle-aware Flow → `State<T>` conversion (recommended for `ViewModel` `StateFlow`).
+- **`Channel(BUFFERED)` / `SharedFlow` + `LaunchedEffect`**: Delivery of one-time UI events (navigation, snackbars) without dropping or replaying stale events.
+- **`produceState`**: Launches a composition-scoped coroutine to adapt non-Flow async sources or cold Flows into `State<T>`.
+- **`snapshotFlow { ... }`**: Converts Snapshot `State` reads inside Compose into a cold Kotlin `Flow`.
+
+## Why
+ViewModels expose streams (`StateFlow` / `Flow`), while Composables recompose from Snapshot `State<T>`. Collecting streams lifecycle-safely stops background work when the Activity enters `STOPPED`, prevents battery waste, and separates durable screen state from transient UI events.
+
+## How it works
+
+### 1. UI State (`StateFlow`) vs UI Events (`Channel` / `SharedFlow` / State Flag)
+- **`StateFlow` Integration (`UiState`):** Holds the single latest screen snapshot (`replay = 1`), conflates identical copies (`equals()`), and survives rotation in `ViewModel`. Always collect with **`collectAsStateWithLifecycle()`** (defaults to `Lifecycle.State.STARTED`).
+- **`SharedFlow` & One-Time UI Events:** A plain `MutableSharedFlow<Event>(replay = 0)` drops events emitted while the UI is briefly in `STOPPED` (such as backgrounding during payment!). For fire-once navigation/snackbar events, prefer either:
+  1. Modeling the event inside `UiState` with an explicit `onEventConsumed()` callback (guaranteed delivery after rotation/process death), OR
+  2. A buffered `Channel<Event>(Channel.BUFFERED)` collected with `repeatOnLifecycle(STARTED)` on `Dispatchers.Main.immediate`.
+  - Reserve `SharedFlow` for genuine multi-subscriber broadcasts where missing events when nobody is listening is desired.
+
+```kotlin
+@HiltViewModel
+class ProductViewModel @Inject constructor(
+    private val repository: ProductRepository
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow<UiState>(UiState.Loading)
+    val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+
+    // Buffered Channel ensures one-off UI events aren't lost during brief configuration recreation
+    private val _events = Channel<UiEvent>(Channel.BUFFERED)
+    val events = _events.receiveAsFlow()
+
+    // Broadcast hot stream example with SharedFlow
+    private val _flashPriceAlerts = MutableSharedFlow<PriceAlert>(
+        replay = 0,
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val flashPriceAlerts: SharedFlow<PriceAlert> = _flashPriceAlerts.asSharedFlow()
+
+    sealed interface UiEvent {
+        data class NavigateToDetail(val productId: Long) : UiEvent
+        data class ShowSnackbar(val message: String) : UiEvent
+    }
+}
+
+@Composable
+fun ProductScreen(
+    onNavigateToDetail: (Long) -> Unit,
+    viewModel: ProductViewModel = hiltViewModel()
+) {
+    // 1. Lifecycle-aware StateFlow collection
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // 2. Lifecycle-aware one-time event collection
+    LaunchedEffect(viewModel, lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            withContext(Dispatchers.Main.immediate) {
+                viewModel.events.collect { event ->
+                    when (event) {
+                        is ProductViewModel.UiEvent.NavigateToDetail -> onNavigateToDetail(event.productId)
+                        is ProductViewModel.UiEvent.ShowSnackbar -> snackbarHostState.showSnackbar(event.message)
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. produceState for adapting a suspending or cold source tied to key
+    val inStockCount by produceState(initialValue = 0, uiState) {
+        value = (uiState as? UiState.Success)?.products?.count { it.inStock } ?: 0
+    }
+
+    when (val state = uiState) {
+        is UiState.Loading -> LoadingScreen()
+        is UiState.Error -> ErrorScreen(state.message)
+        is UiState.Success -> ProductList(state.products)
+    }
+}
+```
+
+### 2. `snapshotFlow { ... }` (Compose State → Kotlin Flow)
+`snapshotFlow` bridges Snapshot `State` back into Kotlin Flow operators (`debounce`, `distinctUntilChanged`, `filter`) without recomposing UI on every change:
+
+```kotlin
+@Composable
+fun AnalyticsScrollLogger(listState: LazyListState, onScrolledPastFold: () -> Unit) {
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .filter { index -> index >= 5 }
+            .collect { onScrolledPastFold() }
+    }
+}
+```
+
+## Lenskart-inspired scenario
+On a live eyewear catalog screen:
+- `uiState: StateFlow<UiState>` uses `stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState.Loading)` and is collected via `collectAsStateWithLifecycle()`. Rotating the phone keeps the upstream Room/WebSocket flow alive across the 5-second grace period, then automatically pauses it when the user presses Home.
+- One-off `"Added to Cart"` snackbars or checkout navigation events travel via `Channel(BUFFERED)` + `repeatOnLifecycle(STARTED)` so rapid rotations never drop or duplicate navigation.
+
+## Common mistakes
+- **Using `collectAsState()` instead of `collectAsStateWithLifecycle()` on Android:** Continues collecting upstream Flows (GPS, sensors, WebSockets, Room queries) while the app is backgrounded.
+- **Collecting `SharedFlow` with `collectAsStateWithLifecycle()`:** Converts discrete events into sticky state or misses duplicate values; always collect event streams inside `LaunchedEffect` + `repeatOnLifecycle`.
+- **Sharing cold flows without `stateIn` / `shareIn`:** Calling `collectAsStateWithLifecycle()` on a cold repository Flow creates a brand-new subscription on each collector.
+
+## Internals & performance
+- Under the hood, `collectAsStateWithLifecycle` uses `produceState` + `lifecycle.repeatOnLifecycle(minActiveState) { flow.collect { value = it } }`.
+- Using `SharingStarted.WhileSubscribed(5_000)` survives quick configuration changes (avoiding redundant network/DB restarts) while freeing upstream resources 5 seconds after backgrounding.
+
+## Quick revision
+- Collect `StateFlow` UI state with `collectAsStateWithLifecycle()` (lifecycle-safe).
+- Use `SharingStarted.WhileSubscribed(5_000)` in `ViewModel` to survive rotations cleanly.
+- Handle one-time UI events via state-modeled flags or `Channel(BUFFERED)` + `repeatOnLifecycle(STARTED)` (`Dispatchers.Main.immediate`).
+- Use `produceState` to adapt async/cold sources to `State<T>`, and `snapshotFlow` to turn Snapshot `State` reads into a `Flow`.
+
+<QuickCheck
+  question="Why is collectAsStateWithLifecycle() preferred over collectAsState() on Android?"
+  options={[
+    "It automatically persists Flow emissions into Room",
+    "It stops collecting upstream Flows when the Lifecycle drops below STARTED, saving battery and preventing background work",
+    "It converts SharedFlow into a Bundle",
+    "It runs collection on Dispatchers.IO"
+  ]}
+  correctIndex={1}
+  explanation="collectAsStateWithLifecycle() uses repeatOnLifecycle(STARTED) under the hood, cancelling upstream collection when the app goes to background and resuming cleanly on return."
+/>
+
+## References
+- [Consuming flows safely in Jetpack Compose](https://developer.android.com/develop/ui/compose/state#use-other-types-of-state-in-jetpack-compose)
+- [UI events in Compose architecture](https://developer.android.com/topic/architecture/ui-layer/events)
+- [snapshotFlow API reference](https://developer.android.com/reference/kotlin/androidx/compose/runtime/snapshotFlow)

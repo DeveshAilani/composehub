@@ -1,0 +1,120 @@
+export const meta = {
+  slug: 'composition-local',
+  title: 'CompositionLocal: Implicit Tree-Scoped Data Propagation',
+  module: '9-7-compose-internals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 8,
+  tags: ['compositionlocal', 'staticcompositionlocalof', 'theming', 'context'],
+  prerequisites: ['material3-theming'],
+  related: ['large-scale-architecture', 'snapshot-applier-composer'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.7',
+  order: 4,
+}
+
+# `CompositionLocal`: Implicit Tree-Scoped Data Propagation
+
+## Concept
+`CompositionLocal` passes data implicitly down a subtree of `@Composable` functions without adding explicit parameters to every intermediate wrapper ("prop drilling"). It powers Compose's built-in context hooks (`LocalContext`, `LocalDensity`, `LocalLifecycleOwner`, `LocalContentColor`, and `MaterialTheme` tokens).
+
+## Why
+Cross-cutting infrastructure—colors, typography, spacing tokens, layout direction, and analytics—is needed by deeply nested buttons and labels, while middle layout containers (`Scaffold`, `Card`, `Column`) shouldn't have to forward 15 theme arguments manually.
+
+## How it works
+- **`compositionLocalOf { default }`:** Tracks individual `.current` readers. When the provided value changes, **only composables that read `.current`** recompose. Ideal for values that can change at runtime (feature flags, dynamic color schemes, user permissions).
+- **`staticCompositionLocalOf { default }`:** Does **not** track per-read subscriptions (practically zero read overhead), but if the provided value ever changes, **the entire `CompositionLocalProvider` content subtree recomposes**. Ideal for objects that rarely or never change (spacing scales, `LocalContext`, analytics singleton).
+- **`CompositionLocalProvider(LocalX provides value) { ... }`:** Overrides the value for its child subtree while keeping parent/sibling trees unaffected.
+
+## Code example
+```kotlin
+@Immutable
+data class UserPermissions(
+    val canPurchase: Boolean,
+    val canReview: Boolean,
+    val canWishlist: Boolean
+)
+
+// Dynamic: only composables calling LocalUserPermissions.current recompose if permissions update
+val LocalUserPermissions = compositionLocalOf {
+    UserPermissions(canPurchase = false, canReview = false, canWishlist = false)
+}
+
+// Static: rarely changes; avoids per-reader tracking overhead
+val LocalAnalytics = staticCompositionLocalOf<AnalyticsTracker> {
+    NoOpAnalyticsTracker
+}
+
+@Composable
+fun AppScreen(user: User, analytics: AnalyticsTracker) {
+    val permissions = remember(user) {
+        UserPermissions(
+            canPurchase = user.hasRole("BUYER"),
+            canReview = user.hasRole("REVIEWER"),
+            canWishlist = true
+        )
+    }
+
+    CompositionLocalProvider(
+        LocalAnalytics provides analytics,
+        LocalUserPermissions provides permissions
+    ) {
+        MainNavHost()
+    }
+}
+
+@Composable
+fun ProductCard(product: Product, onClick: () -> Unit) {
+    val permissions = LocalUserPermissions.current
+    val analytics = LocalAnalytics.current
+
+    Card(modifier = Modifier.fillMaxWidth(), onClick = {
+        analytics.track("product_click", product.id)
+        onClick()
+    }) {
+        Row(modifier = Modifier.padding(16.dp)) {
+            ProductInfo(product, Modifier.weight(1f))
+            if (permissions.canWishlist) {
+                WishlistButton(product.id)
+            }
+        }
+    }
+}
+```
+
+## Lenskart-inspired scenario
+- **Theming & content contrast:** `Surface` updates `LocalContentColor`, so nested `Text` and `Icon` elements automatically inherit crisp foreground contrast.
+- **Scoped overrides:** A dark promotional card on a light screen wraps its children in `CompositionLocalProvider(LocalContentColor provides Color.White)` without changing the global app theme.
+
+## Common mistakes
+- **Passing ViewModels, Repositories, or business domain objects via `CompositionLocal`:** Hides dependencies, breaks static previews if providers are missing, and makes components harder to reuse across tests. Pass domain data and event lambdas as explicit parameters.
+- **Using `compositionLocalOf` for static singletons:** Adds unnecessary Snapshot subscription tracking on every `.current` read; use `staticCompositionLocalOf` for unchanging instances.
+- **Throwing defaults in design-system components:** Calling `error("No provider")` in shared UI components breaks `@Preview` rendering unless wrapped—provide safe preview-friendly defaults whenever reasonable.
+
+## Internals & performance
+- `Composition` stores provided locals in a persistent immutable map (`PersistentCompositionLocalMap`) inside slot-table group headers, making nested overrides safe and non-destructive.
+- In UI tests, wrap your composable under test with `CompositionLocalProvider(LocalX provides fakeValue) { ... }` to supply test fixtures deterministically.
+
+## Quick revision
+- `CompositionLocal` propagates cross-cutting UI/environment values implicitly down a subtree.
+- Use `compositionLocalOf` when values change dynamically (only `.current` readers recompose).
+- Use `staticCompositionLocalOf` when values rarely or never change (zero read-tracking cost; subtree recomposes on change).
+- Keep business data and `ViewModel` interactions explicit parameters, not `CompositionLocal`s.
+
+<QuickCheck
+  question="When should you choose staticCompositionLocalOf over compositionLocalOf?"
+  options={[
+    "When the provided value changes on every keystroke",
+    "When the provided value rarely or never changes (e.g., typography, analytics client), avoiding per-read tracking overhead",
+    "When passing product lists between screens",
+    "When replacing ViewModel StateFlow"
+  ]}
+  correctIndex={1}
+  explanation="staticCompositionLocalOf skips tracking every individual reader, making reads practically free—at the cost of recomposing the entire provider subtree on the rare occasion the value changes."
+/>
+
+## References
+- [Locally scoped data with CompositionLocal](https://developer.android.com/develop/ui/compose/compositionlocal)
+- [MaterialTheme internals](https://developer.android.com/develop/ui/compose/designsystems/material3)

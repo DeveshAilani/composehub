@@ -1,0 +1,171 @@
+export const meta = {
+  slug: 'di-fundamentals-ioc',
+  title: 'Dependency Injection Fundamentals & Inversion of Control',
+  module: '3-1-di-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 11,
+  tags: ['dependency-injection', 'ioc', 'coupling', 'constructor-injection', 'service-locator', 'manual-di'],
+  prerequisites: ['kotlin-basics-variables', 'oop-pillars-abstract-vs-interface'],
+  related: ['dagger-components-modules-bindings', 'hilt-architecture-scopes-testing', 'repository-di'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 03',
+  guideTopic: '3.1',
+  order: 1,
+}
+
+# Dependency Injection Fundamentals & Inversion of Control
+
+## Concept
+**Dependency Injection (DI)** is a design pattern where a class receives the objects it needs (**dependencies**) from an external caller or container rather than creating or looking them up itself. It applies **Inversion of Control (IoC)**: instead of your feature class controlling how its collaborator objects are built and wired, an outside assembler owns object creation and lifecycle.
+
+<Callout type="memory" title="Memory Hook: Don't Call `new`, Ask in the Constructor">
+- **Tight Coupling**: Class builds its own `OkHttpClient` and `Database` inside `init`—impossible to swap in tests.
+- **IoC + DI**: Class declares *what* interface it needs in its constructor; the caller decides *which* implementation and *how long* it lives.
+- **Service Locator vs DI**: DI **pushes** dependencies in (compile-time safe); a Service Locator lets classes **pull** `get()` dependencies dynamically (runtime risk + hidden API contract).
+</Callout>
+
+## Why
+Without DI, an Android `CheckoutViewModel` or `OrderRepository` creates its own `Retrofit`, `Room`, and `Analytics` instances directly. That breaks unit testing (every test hits real disk or network), duplicates expensive thread/connection pools, scatters configuration logic across dozens of screens, and prevents multiple teams from building features in parallel behind stable contracts.
+
+## How it works
+
+### 1. What is Dependency Injection?
+Any object `A` that calls methods on object `B` has a **dependency** on `B`. Rather than letting `A` instantiate `B` internally, DI hands `B` (ideally typed as an interface) to `A` from the outside. (For the full interview breakdown comparing manual DI, Dagger, and Hilt, see [Dagger Hilt: Architecture, Scopes, ViewModels, Testing & Dagger vs Hilt](/topics/hilt-architecture-scopes-testing).)
+
+### 2. Why Dependency Injection Matters in Production Android
+- **Testability**: Swap `NetworkProductApi` for an in-memory `FakeProductApi` in milliseconds on the JVM without Robolectric or MockWebServer.
+- **Lifecycle & Resource Reuse**: Share one `OkHttpClient` connection pool and one `RoomDatabase` instance across screens instead of leaking sockets.
+- **Reusability & Parallel Work**: Feature teams code against a `PaymentGateway` interface while another team finishes the production SDK implementation.
+- **Single Responsibility**: Classes focus on domain behavior rather than plumbing `BaseUrl`, `Interceptor`, or `SharedPreferences` construction.
+
+### 3. Tight vs Loose Coupling
+- **Tight Coupling**: A class directly references concrete implementations (`class CartRepo { private val api = RetrofitClient.create() }`). Changing constructor arguments or swapping behavior for debug builds forces edits across every consumer.
+- **Loose Coupling**: A class depends on an **abstraction** (`interface CartDataSource`) injected from outside. Swapping local mock JSON, GraphQL, or REST requires zero edits inside `CartRepo`.
+
+### 4. Inversion of Control (IoC)
+IoC is the broader architectural principle (often called the **Hollywood Principle**: *"Don't call us, we'll call you"*). In traditional procedural code, your class calls factories or singletons to grab collaborators. Under IoC, an outer container—your `Application`, manual `AppContainer`, or Dagger/Hilt—controls instantiation order, scoping, and wiring, then hands fully formed objects to your class. DI is one concrete mechanism for achieving IoC.
+
+### 5. Three Ways to Inject Dependencies
+
+#### Constructor Injection (Preferred Default)
+Dependencies are passed as constructor parameters.
+- **Pros**: Dependencies can be `private val` (immutable), the compiler guarantees a non-null valid object at construction, and the class stays 100% pure Kotlin with zero framework imports needed in plain libraries.
+- **Use when**: You control class instantiation (ViewModels, Repositories, UseCases, Mappers).
+
+#### Field Injection
+The external framework creates the object first (using a default no-arg constructor), then sets `@Inject lateinit var` properties afterward.
+- **Pros**: Required for Android-instantiated entry points (`Activity`, `Fragment`, `Service`, `BroadcastReceiver`) where the OS creates the instance via reflection.
+- **Cons**: Fields must be mutable `var` (`lateinit`), the object exists briefly in an uninitialized state before `super.onCreate()` / `inject()`, and callers in unit tests can forget to populate a field.
+
+#### Method Injection
+Dependencies are passed into a `@Inject fun configure(...)` method immediately after construction.
+- **Use when**: Rarely needed in modern Android—primarily when a dependency needs a reference to `this` (the newly constructed object itself) or when configuring legacy third-party Java classes that cannot accept constructor arguments.
+
+### 6. Manual Dependency Injection
+You do **not** need a library to practice DI. In **Manual DI**, you create an `AppContainer` class on `Application` that wires singletons (`OkHttpClient`, `RoomDatabase`, `Repository`) and exposes lightweight factories for screen-scoped objects. Manual DI has **zero codegen build cost** and works identically in Kotlin Multiplatform (`commonMain`), though boilerplate grows quickly once graphs exceed ~20–30 classes or require complex multi-module scopes.
+
+### 7. Dependency Injection vs Service Locator
+Both patterns decouple a class from concrete instantiation, so developers often confuse them—especially with runtime containers like **Koin** or custom static registries.
+
+| Dimension | Dependency Injection (Push) | Service Locator (Pull) |
+| :--- | :--- | :--- |
+| **How dependencies arrive** | Caller pushes them via constructor/fields | Class pulls them via `ServiceLocator.get<T>()` |
+| **Visibility of dependencies** | Explicit in constructor signature | Hidden inside class body |
+| **Failure timing** | Compile-time (Dagger/Hilt/Manual constructors) | Runtime crash if a binding was never registered |
+| **Unit testing ergonomics** | Call `CheckoutUseCase(fakeRepo, fakeClock)` directly | Must configure and reset global locator state between tests |
+| **Refactoring safety** | Adding a parameter forces all callers to update at compile time | Easy to forget registering a new binding for a specific flavor |
+
+## Code example
+```kotlin
+// --- 1. Tight Coupling (Avoid) ---
+class LegacyOrderService {
+    // Hardcoded concrete dependencies: impossible to swap in JVM unit tests
+    private val api = RealNetworkClient("https://api.example.com")
+    fun submit(orderId: String) = api.post(orderId)
+}
+
+// --- 2. Loose Coupling via Constructor Injection (Preferred) ---
+interface OrderApi {
+    suspend fun submit(orderId: String): Boolean
+}
+
+class RealOrderApi(private val baseUrl: String) : OrderApi {
+    override suspend fun submit(orderId: String): Boolean = true
+}
+
+class OrderRepository(
+    private val api: OrderApi // Explicit contract, immutable val
+) {
+    suspend fun placeOrder(orderId: String): Boolean = api.submit(orderId)
+}
+
+// --- 3. Manual DI Container (Zero-library IoC) ---
+class AppContainer(baseUrl: String) {
+    // App-scoped singleton held by container
+    val orderApi: OrderApi by lazy { RealOrderApi(baseUrl) }
+
+    // Screen/flow-scoped factory creating fresh instances on demand
+    fun createOrderRepository(): OrderRepository = OrderRepository(orderApi)
+}
+
+// --- 4. Service Locator Anti-Pattern vs Explicit DI ---
+object ServiceLocator {
+    private val registry = mutableMapOf<Class<*>, Any>()
+    fun <T : Any> register(type: Class<T>, instance: T) { registry[type] = instance }
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> get(type: Class<T>): T =
+        registry[type] as? T ?: error("Missing binding for ${type.simpleName} at runtime!")
+}
+
+class LocatorBoundRepository {
+    // Hidden dependency: constructor looks empty, but crashes at runtime if register() wasn't called
+    private val api: OrderApi = ServiceLocator.get(OrderApi::class.java)
+}
+
+// --- 5. Field & Method Injection Shapes (Android Framework Entry Points) ---
+class CheckoutActivity {
+    // Field injection when OS instantiates Activity
+    lateinit var repository: OrderRepository
+
+    // Method injection rare hook when dependency needs post-construction setup
+    fun attachAnalytics(tracker: (String) -> Unit) {
+        tracker("CheckoutActivity_ready")
+    }
+}
+```
+
+## Real-world Android scenario
+In a small 3-screen utility app, a single `AppContainer` class in `Application` wires `Room` and `Retrofit` in 40 lines with instant Gradle builds. Once the app scales to 15 feature modules, authentication scopes, and `@HiltViewModel` navigation screens, maintaining nested manual factory classes becomes error-prone—which is when teams adopt compile-time DI like **Dagger** or **Hilt**.
+
+## Common mistakes & best practices
+- **Defaulting to Field Injection on regular classes**: Always use constructor injection for Repositories, UseCases, and ViewModels; reserve field injection strictly for OS-created Android components (`Activity`, `Fragment`, `Service`).
+- **Passing `AppContainer` itself into ViewModels**: Passing the whole container turns Manual DI back into a Service Locator, hiding what each ViewModel actually depends on. Pass only the specific `Repository` or `UseCase` needed.
+- **Confusing DI with Architecture**: DI only solves **object creation and wiring**. Putting business rules in Repositories or leaking Android `Context` into domain classes still produces poor architecture even with Hilt.
+
+## Internals & performance
+Manual constructor injection carries **zero runtime overhead**—it compiles to standard JVM `INVOKESPECIAL` constructor calls and `by lazy` synchronized holders. By contrast, reflection-based runtime containers or unindexed global `Map<KClass<*>, Factory>` locators add map lookups, hash allocations, and runtime missing-key risk during cold startup.
+
+## Quick revision
+- **DI** supplies dependencies externally instead of letting consumers instantiate them.
+- **IoC** flips control of object creation and lifetime to an external assembler.
+- **Constructor injection** is the default (immutable, explicit, easy to test); **field injection** is for Android OS entry points; **method injection** is rare.
+- **Manual DI** (`AppContainer`) avoids library overhead in small apps; **DI pushes** dependencies at compile time while **Service Locator pulls** them at runtime.
+
+<QuickCheck
+  question={'Why is Constructor Injection preferred over Field Injection for Repositories and ViewModels?'}
+  options={[
+    "Constructor Injection skips JVM object allocation",
+    "Dependencies stay immutable (`val`), explicit in the signature, and guaranteed initialized before any method runs",
+    "Field Injection cannot inject interfaces in Kotlin",
+    "Android forbids constructor parameters on non-Activity classes"
+  ]}
+  correctIndex={1}
+  explanation="Constructor injection makes dependencies explicit, allows immutable `val` properties, prevents uninitialized-state bugs, and lets unit tests pass fakes directly without reflection or DI containers."
+/>
+
+## References
+- [Dependency injection in Android](https://developer.android.com/training/dependency-injection)
+- [Manual dependency injection](https://developer.android.com/training/dependency-injection/manual)
+- [Inversion of Control Containers and the Dependency Injection pattern (Martin Fowler)](https://martinfowler.com/articles/injection.html)

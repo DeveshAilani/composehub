@@ -1,0 +1,127 @@
+export const meta = {
+  slug: 'coroutines-job-support-states',
+  title: 'Job Lifecycle & JobSupport: New, Active, Completing & Cancelling',
+  module: '2-3-coroutines-internals',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['job', 'jobsupport', 'lifecycle', 'completing', 'cancelling', 'cas', 'internals'],
+  prerequisites: ['coroutines-structured-scopes'],
+  related: ['coroutines-job-vs-supervisorjob', 'coroutines-cancellation-internals'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.3',
+  order: 2,
+}
+
+# `Job` Lifecycle & `JobSupport`: `New`, `Active`, `Completing` & `Cancelling`
+
+## Concept
+Every coroutine's lifecycle is governed by a `Job`, implemented internally by **`JobSupport`**—a lock-free, atomic Compare-And-Swap (`_state`) state machine. A `Job` progresses through up to six states: `New` (only `LAZY`) -> `Active` -> **`Completing`** (body done, awaiting children) -> `Completed`, or **`Cancelling`** -> `Cancelled`.
+
+<Callout type="memory" title="Memory Hook: Completing Means Waiting for Children">
+Do not confuse **`Completing`** with **`Completed`**:
+- Once a parent coroutine reaches its closing `}`, it moves to **`Completing`** (still `isActive == true`, `isCompleted == false`).
+- It transitions to **`Completed`** only after **every child `Job`** finishes!
+</Callout>
+
+## Why
+Knowing `JobSupport`'s internal state machine explains why `job.cancel()` does not kill a coroutine instantaneously, why `job.join()` waits for all descendants, and why `isCompleted` evaluates to `true` even after a job was cancelled.
+
+## How it works
+
+### 1. The 6 Lifecycle States & Boolean Flags
+
+| State | `isActive` | `isCompleted` | `isCancelled` | Meaning |
+|---|---|---|---|---|
+| **`New`** | `false` | `false` | `false` | Created with `CoroutineStart.LAZY`; awaiting `start()` |
+| **`Active`** | `true` | `false` | `false` | Executing normally or suspended |
+| **`Completing`** | `true` | `false` | `false` | Body finished; waiting for active child jobs |
+| **`Completed`** | `false` | `true` | `false` | Body and all children finished cleanly |
+| **`Cancelling`** | `false` | `false` | `true` | `cancel()` or error triggered; waiting for `finally`/children |
+| **`Cancelled`** | `false` | `true` | `true` | Terminal: cleanup and all children done |
+
+### 2. Lock-Free `JobSupport._state` Transitions
+- `_state` uses an atomic `AtomicReferenceFieldUpdater` CAS loop—zero `synchronized` locks when attaching children (`ChildHandleNode`) or `invokeOnCompletion` handlers.
+- An empty active job holds a tiny singleton `EMPTY_ACTIVE`; when children or completion listeners attach, it transitions to a single `JobNode` or lock-free `NodeList`.
+
+### 3. `cancel()` vs `cancelAndJoin()` vs `cancelChildren()`
+- **`job.cancel()`** transitions to **`Cancelling`** (`isActive` flips to `false` immediately) and returns without waiting.
+- **`job.cancelAndJoin()`** cancels and suspends until all `finally` cleanup and children finish (`Cancelled`, `isCompleted == true`)—preventing an old job's cleanup from overlapping a newly launched replacement!
+- **`job.cancelChildren()`** cancels all active children while keeping the parent `Job` **`Active`** for future launches.
+
+<CoroutinesDiagram
+  type="job-state-machine"
+  caption="Toggle Normal Completion vs Cancellation/Failure to trace all JobSupport state transitions."
+/>
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+suspend fun traceJobStates() = coroutineScope {
+    // 1. LAZY begins in New: active=false, completed=false, cancelled=false
+    val lazyJob = launch(start = CoroutineStart.LAZY) {
+        delay(200)
+        println("Lazy child finished")
+    }
+    println("New -> active=${lazyJob.isActive}, completed=${lazyJob.isCompleted}")
+
+    // 2. Parent finishes body before child -> enters Completing
+    val parent = launch {
+        launch {
+            delay(300)
+            println("Child finished after parent body")
+        }
+        println("Parent body done -> entering Completing state")
+    }
+    delay(50)
+    println("While child runs -> active=${parent.isActive}, completed=${parent.isCompleted}")
+    parent.join()
+    println("After join -> active=${parent.isActive}, completed=${parent.isCompleted}")
+
+    // 3. cancelAndJoin waits for Cancelling -> Cancelled
+    lazyJob.start()
+    lazyJob.cancelAndJoin()
+    println("After cancelAndJoin -> active=${lazyJob.isActive}, completed=${lazyJob.isCompleted}, cancelled=${lazyJob.isCancelled}")
+}
+```
+
+## Real-world Android scenario
+When refreshing a paginated catalog (`var syncJob: Job? = null`), calling `syncJob?.cancel(); syncJob = launch { ... }` starts the new sync while the old job is still inside `Cancelling` running its `finally` DB cleanup! Calling `syncJob?.cancelAndJoin()` ensures the old job reaches `Cancelled` completely before the replacement writes to cache.
+
+## Common mistakes & best practices
+- **Assuming `job.isCompleted == true` means success**: `isCompleted` is `true` for both **`Completed`** and **`Cancelled`**. Check `!job.isCancelled && job.isCompleted` to confirm success.
+- **Calling `val job = Job(); scope.launch(job) { ... }; job.join()`**: A manually constructed `CompletableJob` never completes on its own when children finish—`job.join()` hangs forever unless `(job as CompletableJob).complete()` or `job.cancel()` is called!
+- **Skipping `cancelAndJoin()` when replacing mutually exclusive jobs**: Leaves an overlap window during `Cancelling` cleanup.
+
+## Internals & performance
+`JobSupport` avoids allocating a `NodeList` when zero or one completion handler is registered (`EMPTY_ACTIVE` singleton or direct single `JobNode`), keeping single-coroutine launches fast and memory-frugal.
+
+## Quick revision
+- 6 states: `New` -> `Active` -> `Completing` -> `Completed` (or `Cancelling` -> `Cancelled`).
+- `Completing` = parent body done, waiting on active children (`isActive == true`).
+- `isCompleted == true` in both `Completed` and `Cancelled`.
+- `cancelAndJoin()` prevents old cleanup from racing a new replacement job.
+- `cancelChildren()` cancels active children without killing the parent scope.
+
+<QuickCheck
+  question={'A coroutine checks `isActive`, `isCompleted`, and `isCancelled` right after `job.cancel()` is called—while its `finally` cleanup is still running. What are the values?'}
+  options={[
+    'isActive=true, isCompleted=false, isCancelled=false',
+    'isActive=false, isCompleted=false, isCancelled=true (Cancelling state)',
+    'isActive=false, isCompleted=true, isCancelled=true (Cancelled state)',
+    'isActive=true, isCompleted=true, isCancelled=true'
+  ]}
+  correctIndex={1}
+  explanation="Right after cancel(), the job enters Cancelling: isActive flips to false and isCancelled flips to true immediately, while isCompleted remains false until cleanup and children finish."
+/>
+
+## References
+- [Job Interface Documentation](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-job/)
+- [JobSupport Source Internals](https://github.com/Kotlin/kotlinx.coroutines/blob/master/kotlinx-coroutines-core/common/src/JobSupport.kt)

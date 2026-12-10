@@ -1,0 +1,135 @@
+export const meta = {
+  slug: 'classes-constructors-properties',
+  title: 'Classes, Constructors, init Order & Backing Fields',
+  module: '1-2-oop',
+  difficulty: 'beginner',
+  estimatedMinutes: 9,
+  tags: ['classes', 'constructors', 'init', 'properties', 'backing-field', 'visibility'],
+  prerequisites: ['kotlin-basics-variables'],
+  related: ['data-enum-sealed', 'objects-companion-interfaces', 'oop-pillars-abstract-vs-interface'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.2',
+  order: 1,
+}
+
+# Classes, Constructors, `init` Order & Backing Fields
+
+## Concept
+Kotlin classes are **`final` by default** (closed for inheritance unless marked `open` or `abstract`), declare concise **primary constructors**, and combine fields with getters/setters as **properties**. Understanding `init` execution order, visibility modifiers, and backing fields (`field`) prevents subtle initialization crashes and stack overflows.
+
+<Callout type="memory" title="Memory Hook: Top-to-Bottom + Secondary Last">
+When constructing a Kotlin object:
+1. **Primary constructor** parameters are bound.
+2. **Properties and `init { }` blocks** run **strictly top-to-bottom** in file order.
+3. **Secondary constructor body** runs **very last** (after `: this(...)` triggers step 2).
+</Callout>
+
+## Why
+Effective Java advises: "Design and document for inheritance or else prohibit it." Making classes `final` by default prevents fragile base-class bugs, while properties eliminate Java's repetitive getter/setter boilerplate and enforce invariants cleanly using custom accessors (`field`) or backing properties (`_state` / `state`).
+
+## How it works
+
+### 1. Primary vs Secondary Constructors
+- A primary constructor sits in the class header (`class Product(val id: Long, rawName: String)`). Adding `val`/`var` promotes a parameter into a property; omitting `val`/`var` keeps it visible only in property initializers and `init` blocks.
+- Secondary constructors (`constructor(...) : this(...)`) must delegate to the primary constructor (directly or indirectly) so class invariants always execute once.
+
+### 2. `init` Order & Superclass Order
+When `Child : Parent()`, **`Parent` initializes completely** (its properties, `init` blocks, and secondary body) before `Child`'s properties and `init` blocks execute.
+
+### 3. Visibility Modifiers
+- **`public`** (default): Visible everywhere.
+- **`private`**: Class-only, or **file-only** for top-level declarations.
+- **`protected`**: Class + subclasses only (unlike Java, **not** package-visible).
+- **`internal`**: Visible anywhere inside the same **Gradle/compilation module**. On the JVM, `internal` compiles to `public` with a mangled name (`parse$core_network`) so external Kotlin modules cannot resolve it.
+
+### 4. Backing Field (`field`) vs Backing Property (`_uiState`)
+- Inside custom `get()` or `set(value)`, `field` accesses the stored JVM field without calling the getter/setter recursively.
+- A **backing property** exposes a read-only view publicly (`val uiState: StateFlow<UiState> = _uiState.asStateFlow()`) while keeping `_uiState: MutableStateFlow` private.
+
+<KotlinDiagram
+  type="init-order"
+  caption="Step through the exact execution sequence of properties, init blocks, and secondary constructors."
+/>
+
+## Code example
+```kotlin
+class EyewearOrder(rawSku: String) {
+    // Runs 1st (top-to-bottom)
+    val normalizedSku = rawSku.trim().uppercase().also { println("1. Property: $it") }
+
+    // Runs 2nd
+    init {
+        require(normalizedSku.isNotEmpty()) { "SKU cannot be blank" }
+        println("2. First init block")
+    }
+
+    // Runs 3rd
+    val tag = "TAG-$normalizedSku".also { println("3. Second property") }
+
+    // Runs 4th
+    init {
+        println("4. Second init block")
+    }
+
+    // Secondary constructor delegates to `: this(...)`
+    constructor(rawSku: String, quantity: Int) : this(rawSku) {
+        // Runs 5th (last)
+        println("5. Secondary constructor body: qty=$quantity")
+    }
+}
+
+class Prescription {
+    // Custom setter using `field` (avoids infinite recursion!)
+    var sphere: Double = 0.0
+        set(value) {
+            field = value.coerceIn(-12.0, 8.0)
+        }
+
+    // Computed property -> zero backing field allocated in JVM bytecode
+    val isHighPower: Boolean
+        get() = kotlin.math.abs(sphere) >= 4.0
+}
+```
+
+## Real-world ViewModel encapsulation
+In a `CartViewModel`, `_cartItems` (`private val _cartItems = MutableStateFlow<List<CartItem>>(emptyList())`) acts as the private backing property, while `val cartItems: StateFlow<List<CartItem>> = _cartItems.asStateFlow()` exposes read-only state to Jetpack Compose. Meanwhile, marking `internal class CartDtoMapper` inside `:core:network` keeps internal DTO logic hidden from feature modules.
+
+<Callout type="takeaway" title="Key Summary: Visibility & Initialization Order">
+Kotlin classes and methods are `final` by default (`open` opts in). Properties and `init` blocks execute top-to-bottom in source order right after primary constructor binding, and secondary constructor bodies run last. Kotlin replaces Java's package-private visibility with module-scoped `internal`, and top-level `private` symbols are scoped to their `.kt` file.
+</Callout>
+
+## Common mistakes & Best practices
+- **Calling an `open` method or reading an `open val` inside a base class `init` block**: Subclass fields are still `null`/`0` while the superclass `init` executes, causing runtime `NullPointerException` even on non-null `val` properties!
+- **Writing `sphere = value` inside `set(value)` instead of `field = value`**: Calls the setter recursively until `StackOverflowError`.
+- **Using `_count` + `count` when `private set` suffices**: For simple state without mapping, `var count: Int = 0; private set` avoids declaring a second property.
+
+## Internals & performance
+- A property with only a custom `get()` and no `field` reference allocates **zero backing field memory** on object instances.
+- Because `internal` compiles to `public` with name mangling on the JVM, Java callers in other modules can technically see mangled names like `getParser$core_network()`, whereas Kotlin callers are blocked cleanly at compile time.
+
+## Quick revision
+- Classes and methods are `final` by default (`open` to allow overriding).
+- Init order: primary args → top-to-bottom properties + `init` blocks → secondary constructor body.
+- Never invoke `open` members inside `init`.
+- Use `field` inside `set(value)` to avoid `StackOverflowError`.
+- `internal` = same Gradle/compilation module (no package-private in Kotlin).
+
+<QuickCheck
+  question={'In what order do a property initializer, an init block below it, and a secondary constructor body run?'}
+  options={[
+    "Secondary constructor body -> init block -> property initializer",
+    "init block -> property initializer -> secondary constructor body",
+    "Property initializer -> init block -> secondary constructor body",
+    "Primary constructor -> secondary constructor body -> init block"
+  ]}
+  correctIndex={2}
+  explanation="Kotlin executes property initializers and `init` blocks strictly top-to-bottom in source order right after primary constructor binding, and runs the secondary constructor body last."
+/>
+
+## References
+- [Classes & constructors](https://kotlinlang.org/docs/classes.html)
+- [Properties & backing fields](https://kotlinlang.org/docs/properties.html)
+- [Visibility modifiers](https://kotlinlang.org/docs/visibility-modifiers.html)

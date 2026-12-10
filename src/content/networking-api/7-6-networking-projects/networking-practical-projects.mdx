@@ -1,0 +1,296 @@
+export const meta = {
+  slug: 'networking-practical-projects',
+  title: 'Networking Practical Blueprints: End-to-End Client, Auth, Upload, Download & WebSocket Flow',
+  module: '7-6-networking-projects',
+  difficulty: 'intermediate',
+  estimatedMinutes: 16,
+  tags: ['project', 'retrofit', 'okhttp', 'token-refresh', 'multipart-upload', 'file-download', 'websocket', 'callbackflow'],
+  prerequisites: ['networking-retrofit-coil', 'okhttp-interceptors-pool-pinning', 'networking-token-refresh-oauth-pkce', 'websockets-realtime-heartbeats-reconnection'],
+  related: ['repository-di', 'networking-interview-scenarios-prep'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 07',
+  guideTopic: '7.6',
+  order: 1,
+}
+
+# Networking Practical Blueprints: End-to-End Client, Auth, Upload, Download & WebSocket Flow
+
+## Concept
+Real Android engineering connects individual concepts into one clean, testable data layer. Think of the six blueprints below as assembling a car: building the shared chassis (Networking Layer), wiring the dashboard controls (**API Client**), adding automatic toll-pass renewal (**Token Refresh**), loading cargo smoothly (Multipart Upload), unpacking deliveries safely (File Download), and opening a live walkie-talkie channel (**WebSocket `callbackFlow`**).
+
+<Callout type="memory" title="Memory Hook: The 6-Piece Production Networking Stack">
+- **Shared Core:** One `OkHttpClient` singleton (`ConnectionPool` + `Cache` + timeouts) shared via `.newBuilder()` across REST, Refresh (no authenticator), and WebSockets.
+- **Typed Repository:** Always map Retrofit `HttpException` / `IOException` into a sealed `NetworkResult<T>` while rethrowing `CancellationException`.
+- **Streaming I/O:** Emit upload/download progress as `Flow<TransferState>` over `Dispatchers.IO` and commit downloads via `.tmp` -> atomic rename.
+- **Reactive WebSocket:** Bridge `WebSocketListener` callbacks into Kotlin `Flow` using `callbackFlow` + `awaitClose { ws.close(...) }`.
+</Callout>
+
+## Why
+Machine-coding interviews and production feature builds routinely ask you to implement these six tasks cleanly from scratch without leaking sockets, freezing UI threads, blowing up heap RAM on large files, or triggering `401` refresh storms. Having battle-tested reference blueprints accelerates both live coding and PR reviews.
+
+## How it works
+
+### 1. Build Networking Layer (Hilt / DI Singleton Core)
+Wire one base `OkHttpClient` (timeouts, HTTP disk `Cache`, `ConnectionPool`, redacted debug logger), derive an authenticated `OkHttpClient` with `AuthHeaderInterceptor` + `TokenAuthenticator`, and create one `Retrofit` instance using `kotlinx.serialization`.
+
+### 2. Implement API Client (`NetworkResult<T>` Repository Wrapper)
+Wrap `suspend` Retrofit endpoints inside a helper `safeApiCall` that preserves `CancellationException`, parses structured backend error payloads from `HttpException.response()?.errorBody()`, and exposes clean domain models—never leaking raw DTOs or Retrofit types to `ViewModel`.
+
+### 3. Implement Token Refresh (`AuthRefreshClient` + Isolated Client)
+Execute synchronous token refresh inside `TokenAuthenticator` using `baseClient.newBuilder().authenticator(Authenticator.NONE).build()`, synchronized double-checking, and bounded `priorResponse` retry count.
+
+### 4. Implement Multipart Upload with Progress Tracking
+Stream file bytes in 16 KB chunks using `ProgressRequestBody` inside a `callbackFlow` or `channelFlow` on `Dispatchers.IO`, throttling UI progress emissions (e.g., every 1% or 100 ms) so Compose does not recompose 5,000 times during a 50 MB upload.
+
+### 5. Implement File Download (`@Streaming` + `Flow<DownloadState>`)
+Call a `@Streaming` Retrofit endpoint on `Dispatchers.IO`, read `ResponseBody.byteStream()` into `<file>.tmp` while computing `contentLength()`, emit `Progress(percent)` updates, and atomically rename to the final destination file only on 100% completion.
+
+### 6. Implement WebSocket Client Bridged to Kotlin `Flow`
+Use `callbackFlow<SocketEvent>` to tie a single `OkHttpClient.newWebSocket(...)` lifecycle directly to Flow collection: `onMessage` sends events via `trySend(...)`, `onFailure`/`onClosed` closes or signals reconnect, and `awaitClose` guarantees clean socket shutdown (`1000`) when the collector cancels.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import okhttp3.Cache
+import okhttp3.ConnectionPool
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.Response
+import okhttp3.ResponseBody
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.BufferedSink
+import okio.source
+import retrofit2.HttpException
+import retrofit2.Retrofit
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import retrofit2.http.GET
+import retrofit2.http.Multipart
+import retrofit2.http.POST
+import retrofit2.http.Part
+import retrofit2.http.Streaming
+import retrofit2.http.Url
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+// 1. Build Shared Networking Layer
+object NetworkFactory {
+    val json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+    }
+
+    fun createBaseOkHttp(cacheDir: File): OkHttpClient =
+        OkHttpClient.Builder()
+            .cache(Cache(File(cacheDir, "http_cache"), 50L * 1024 * 1024))
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+            .build()
+
+    fun createRetrofit(client: OkHttpClient, baseUrl: String): Retrofit =
+        Retrofit.Builder()
+            .baseUrl(baseUrl)
+            .client(client)
+            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            .build()
+}
+
+// 2. API Client Contract & Safe Wrapper
+@Serializable
+data class ApiErrorBody(val code: String = "UNKNOWN", val message: String = "Unexpected error")
+
+sealed interface NetworkResult<out T> {
+    data class Success<T>(val data: T) : NetworkResult<T>
+    data class HttpFailure(val httpCode: Int, val errorCode: String, val message: String) : NetworkResult<Nothing>
+    data class TransportFailure(val cause: IOException) : NetworkResult<Nothing>
+}
+
+suspend inline fun <T> safeApiCall(crossinline block: suspend () -> T): NetworkResult<T> = try {
+    NetworkResult.Success(block())
+} catch (e: CancellationException) {
+    throw e
+} catch (e: HttpException) {
+    val raw = e.response()?.errorBody()?.string()
+    val parsed = raw?.let { runCatching { NetworkFactory.json.decodeFromString<ApiErrorBody>(it) }.getOrNull() }
+    NetworkResult.HttpFailure(e.code(), parsed?.code ?: "HTTP_${e.code()}", parsed?.message ?: e.message())
+} catch (e: IOException) {
+    NetworkResult.TransportFailure(e)
+}
+
+interface MediaService {
+    @Multipart
+    @POST("v1/files/upload")
+    suspend fun uploadDocument(@Part file: MultipartBody.Part): UploadResponseDto
+
+    @Streaming
+    @GET
+    suspend fun downloadFile(@Url fileUrl: String): ResponseBody
+}
+
+@Serializable
+data class UploadResponseDto(val fileId: String, val url: String)
+
+// 3 & 4. Multipart Upload with Progress Flow
+sealed interface TransferProgress<out T> {
+    data class InProgress(val bytesTransferred: Long, val totalBytes: Long, val percent: Int) : TransferProgress<Nothing>
+    data class Completed<T>(val value: T) : TransferProgress<T>
+    data class Failed(val error: Throwable) : TransferProgress<Nothing>
+}
+
+class StreamingUploadRepo(private val api: MediaService) {
+    fun uploadWithProgress(file: File): Flow<TransferProgress<UploadResponseDto>> = callbackFlow {
+        var lastPercent = -1
+        val body = object : RequestBody() {
+            override fun contentType() = "application/octet-stream".toMediaType()
+            override fun contentLength() = file.length()
+            override fun writeTo(sink: BufferedSink) {
+                val total = contentLength().coerceAtLeast(1L)
+                val buffer = okio.Buffer()
+                var sent = 0L
+                file.source().use { src ->
+                    var read: Long
+                    while (src.read(buffer, 16_384L).also { read = it } != -1L) {
+                        sink.write(buffer, read)
+                        sent += read
+                        val pct = ((sent * 100) / total).toInt().coerceIn(0, 100)
+                        if (pct != lastPercent) {
+                            lastPercent = pct
+                            trySend(TransferProgress.InProgress(sent, total, pct))
+                        }
+                    }
+                }
+            }
+        }
+        val part = MultipartBody.Part.createFormData("file", file.name, body)
+        when (val result = safeApiCall { api.uploadDocument(part) }) {
+            is NetworkResult.Success -> trySend(TransferProgress.Completed(result.data))
+            is NetworkResult.HttpFailure -> trySend(TransferProgress.Failed(IllegalStateException(result.message)))
+            is NetworkResult.TransportFailure -> trySend(TransferProgress.Failed(result.cause))
+        }
+        close()
+    }.flowOn(Dispatchers.IO)
+}
+
+// 5. Streaming File Download with Atomic Rename
+class StreamingDownloadRepo(private val api: MediaService) {
+    fun downloadFile(url: String, destination: File): Flow<TransferProgress<File>> = flow {
+        val responseBody = api.downloadFile(url)
+        val total = responseBody.contentLength()
+        val tempFile = File(destination.parentFile, "${destination.name}.tmp")
+        var downloaded = 0L
+        var lastPercent = -1
+
+        responseBody.byteStream().use { input ->
+            tempFile.outputStream().use { output ->
+                val buf = ByteArray(16_384)
+                while (true) {
+                    val count = input.read(buf)
+                    if (count == -1) break
+                    output.write(buf, 0, count)
+                    downloaded += count
+                    if (total > 0) {
+                        val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                        if (pct != lastPercent) {
+                            lastPercent = pct
+                            emit(TransferProgress.InProgress(downloaded, total, pct))
+                        }
+                    }
+                }
+            }
+        }
+        check(tempFile.renameTo(destination)) { "Atomic file rename failed" }
+        emit(TransferProgress.Completed(destination))
+    }.flowOn(Dispatchers.IO)
+}
+
+// 6. WebSocket Client Bridged to Kotlin Flow via callbackFlow
+sealed interface WsEvent {
+    data object Connected : WsEvent
+    data class TextMessage(val text: String) : WsEvent
+    data class Closed(val code: Int, val reason: String) : WsEvent
+    data class Error(val throwable: Throwable) : WsEvent
+}
+
+fun observeWebSocket(baseClient: OkHttpClient, wssUrl: String): Flow<WsEvent> = callbackFlow {
+    val wsClient = baseClient.newBuilder()
+        .pingInterval(20, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
+    val request = Request.Builder().url(wssUrl).build()
+    val socket: WebSocket = wsClient.newWebSocket(request, object : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            trySend(WsEvent.Connected)
+        }
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            trySend(WsEvent.TextMessage(text))
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(1000, null)
+            trySend(WsEvent.Closed(code, reason))
+            close()
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            trySend(WsEvent.Error(t))
+            close(t)
+        }
+    })
+
+    awaitClose {
+        socket.close(1000, "Collector cancelled")
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Emitting every single 8 KB byte chunk without throttling:** Floods Compose or Main dispatcher with thousands of state updates per second. Only emit when integer percentage changes (`pct != lastPercent`) or throttle by time.
+- **Writing downloaded bytes directly to the target path:** If the user cancels mid-download or disk fills up, a corrupted half-file remains at `destination`. Always stream into `<name>.tmp`, delete `.tmp` in `catch`/`finally` on failure, and rename only on success.
+- **Omitting `awaitClose` inside `callbackFlow`:** Without `awaitClose`, `callbackFlow` finishes immediately after `newWebSocket(...)` returns and drops every subsequent WebSocket event!
+- **Forgetting `.flowOn(Dispatchers.IO)` on streaming upload/download Flows:** Okio file reads (`file.source()`) and `OutputStream.write` perform blocking disk I/O and trigger `StrictMode` violations if collected on `Dispatchers.Main`.
+
+## Internals & performance
+- **Why `ResponseBody.byteStream()` + `@Streaming` scales to gigabytes:** Without `@Streaming`, Retrofit calls `Buffer().writeAll(body.source())` before returning `ResponseBody`, loading the entire download into heap RAM. With `@Streaming`, bytes flow linearly through a single reusable 16 KB buffer with flat memory footprint.
+- **Callback-to-Flow backpressure:** `callbackFlow` uses a buffered `Channel` (default capacity `64`) under the hood. For fast high-volume WebSocket feeds, combine `callbackFlow` with `.buffer(Channel.CONFLATED)` or explicit `trySend` handling so reader threads never block.
+
+## Quick revision
+- **Singleton wiring:** Share one `OkHttpClient` via `.newBuilder()` for auth, refresh (`Authenticator.NONE`), and WebSockets (`pingInterval`).
+- **Safe API client:** Convert `HttpException` + `IOException` to `NetworkResult<T>`, always rethrowing `CancellationException`.
+- **Transfers:** Stream uploads (`RequestBody.writeTo`) and `@Streaming` downloads into `.tmp` files on `Dispatchers.IO` with percentage-throttled `Flow` updates.
+- **WebSocket Flow:** Bridge `WebSocketListener` with `callbackFlow` and close gracefully inside `awaitClose`.
+
+<QuickCheck
+  question={'Why does StreamingDownloadRepo write bytes to a .tmp file before renaming to the final destination file?'}
+  options={[
+    "Android forbids creating files without a .tmp extension",
+    "Writing to .tmp prevents partial or aborted downloads from masquerading as valid completed files; only fully downloaded streams are atomically committed",
+    "Retrofit @Streaming requires .tmp files internally",
+    "Okio cannot open OutputStreams on permanent paths"
+  ]}
+  correctIndex={1}
+  explanation={'If a download fails, cancels, or hits disk-full midway, leaving partial bytes at the final path tricks caches and media players into reading corrupt files. Writing to .tmp and renaming atomically ensures all-or-nothing persistence.'}
+/>
+
+## References
+- [Kotlin `callbackFlow` Official Reference](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/callback-flow.html)
+- [Retrofit `@Streaming` & Multipart Docs](https://square.github.io/retrofit/)
+- [OkHttp Recipes](https://square.github.io/okhttp/recipes/)

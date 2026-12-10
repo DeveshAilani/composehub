@@ -1,0 +1,384 @@
+export const meta = {
+  slug: 'hilt-architecture-scopes-testing',
+  title: 'Dagger Hilt: Architecture, Scopes, ViewModels, Testing & Dagger vs Hilt',
+  module: '3-3-hilt',
+  difficulty: 'intermediate',
+  estimatedMinutes: 16,
+  tags: ['hilt', 'dagger', 'scopes', 'hiltviewmodel', 'entrypoint', 'assisted-injection', 'testing', 'Q35'],
+  prerequisites: ['dagger-components-modules-bindings', 'dagger-subcomponents-multibindings-internals'],
+  related: ['repository-di', 'di-interview-graph-scenarios', 'mvvm-viewmodel'],
+  isImportant: true,
+  interviewQuestions: ['Q35'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 03',
+  guideTopic: '3.3',
+  order: 1,
+}
+
+# Dagger Hilt: Architecture, Scopes, ViewModels, Testing & Dagger vs Hilt
+
+## Concept
+**Hilt** is Google's official Android dependency injection library built directly on top of **Dagger 2**. Instead of hand-writing `@Component`, `@Subcomponent`, and `ViewModelProvider.Factory` wiring, Hilt ships a **standard hierarchy of Android lifecycle components** (`SingletonComponent`, `ActivityRetainedComponent`, `ViewModelComponent`, `ActivityComponent`, etc.), discovers `@InstallIn` modules automatically across Gradle modules via **KSP**, and integrates natively with `@HiltViewModel` and Jetpack Compose.
+
+<Callout type="memory" title="Memory Hook: Hilt = Opinionated Dagger with Android Lifecycles">
+- **Setup (Modern 2025/2026)**: Use **`ksp(libs.hilt.compiler)`** instead of legacy `kapt`.
+- **`@InstallIn(SingletonComponent::class)`**: Declares *which* Hilt lifecycle container owns a `@Module`.
+- **`@HiltViewModel`**: Injects ViewModels + `SavedStateHandle` directly into Compose via `hiltViewModel()`.
+- **`@EntryPoint` + `EntryPointAccessors`**: Escape hatch strictly for non-Hilt classes (`ContentProvider`, legacy SDKs).
+</Callout>
+
+## Why
+Raw Dagger requires repetitive component setup in every Android project: manually creating `AppComponent`, building `ActivitySubcomponent` factories, writing multi-binding `ViewModelFactory` boilerplate, and duplicating setup in instrumentation tests. Worse, different teams invent incompatible component trees across modules. Hilt standardizes component lifetimes, eliminates factory boilerplate, and keeps Dagger's compile-time verification and zero-reflection runtime speed.
+
+## How it works
+
+### 1. Hilt Architecture & Application Injection (`@HiltAndroidApp`)
+Every Hilt app annotates its `Application` class with `@HiltAndroidApp`:
+- Hilt's Gradle plugin + KSP processor (`ksp(libs.hilt.compiler)`) generates a base class `Hilt_MyApplication` and connects it during bytecode transformation (or explicit base extension).
+- Inside `Application.onCreate()`, `super.onCreate()` triggers `ApplicationComponentManager` to create `SingletonComponent` lazily on first access.
+- Every Android entry point (`Activity`, `Fragment`, `View`, `Service`, `BroadcastReceiver`) uses `@AndroidEntryPoint`, generating a `Hilt_*` base class that injects `@Inject` fields during lifecycle setup (e.g., `Activity.onCreate()`).
+
+### 2. Hilt Components & Scopes (Hierarchy)
+Hilt arranges components in a strict parent-child hierarchy. Child components can read bindings from any ancestor component, **never** from siblings or children.
+
+<AndroidGuideDiagram
+  type="hilt-component-hierarchy"
+  caption="Click each Hilt component tier to inspect its scope and lifetime."
+/>
+
+| Hilt Component | Scope Annotation | Created At | Destroyed At |
+| :--- | :--- | :--- | :--- |
+| `SingletonComponent` | `@Singleton` | `Application.onCreate()` | Process killed |
+| `ActivityRetainedComponent` | `@ActivityRetainedScoped` | First `Activity.onCreate()` | Last `Activity.onDestroy()` (`!isChangingConfigurations`) |
+| `ViewModelComponent` | `@ViewModelScoped` | `ViewModel` created | `ViewModel.onCleared()` |
+| `ActivityComponent` | `@ActivityScoped` | `Activity.onCreate()` | `Activity.onDestroy()` (every rotation!) |
+| `FragmentComponent` | `@FragmentScoped` | `Fragment.onAttach()` | `Fragment.onDestroy()` |
+| `ViewComponent` / `ViewWithFragmentComponent` | `@ViewScoped` | `View.init` | `View` destroyed |
+| `ServiceComponent` | `@ServiceScoped` | `Service.onCreate()` | `Service.onDestroy()` |
+
+- Note the difference between **`@ActivityRetainedScoped`** and **`@ViewModelScoped`**: An `ActivityRetainedComponent` is shared across *all* ViewModels within that Activity (surviving rotation), whereas a separate `ViewModelComponent` is created **per ViewModel instance**.
+
+### 3. Hilt Modules & Built-in Qualifiers
+Annotate every `@Module` with `@InstallIn(<Component>::class)` so Hilt automatically wires it into the generated graph—even across separate Gradle modules—without maintaining a giant list in `AppComponent`:
+- **Built-in Qualifiers**: Inject `@ApplicationContext context: Context` (available everywhere) or `@ActivityContext context: Context` (only inside Activity-descendant components).
+- **Custom Qualifiers**: Define `@Qualifier annotation class IoDispatcher` or `@AuthClient` just as in Dagger.
+
+### 4. ViewModel Injection & Assisted Injection in Compose
+- **Standard ViewModels**: Annotate with `@HiltViewModel` and `@Inject constructor(..., savedStateHandle: SavedStateHandle)`. Hilt automatically supplies `SavedStateHandle` alongside graph dependencies.
+- **Compose Consumption**: Starting in **`androidx.hilt` 1.3.0+**, standalone `hiltViewModel()` lives in `androidx.hilt:hilt-lifecycle-viewmodel-compose` (`import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel`), decoupling Compose screens from Navigation 2 unless Navigation-scoped back-stack graphs are needed (`androidx.hilt:hilt-navigation-compose`).
+- **Assisted ViewModels (Dagger 2.49+ / Jetpack Hilt 1.2.0+)**: Pass dynamic runtime navigation arguments without `SavedStateHandle` string keys using `@HiltViewModel(assistedFactory = MyVm.Factory::class)`, `@AssistedInject`, `@AssistedFactory`, and `hiltViewModel(creationCallback = { factory: MyVm.Factory -> factory.create(id) })`.
+
+### 5. Hilt EntryPoints (Bridging Non-Hilt Classes)
+Android classes that Hilt does not natively support—most notably **`ContentProvider`** (which runs *before* `Application.onCreate()`!), third-party SDK callbacks, or Dynamic Feature Modules—cannot use `@AndroidEntryPoint`. Define an `@EntryPoint` interface annotated with `@InstallIn(...)` and retrieve it via `EntryPointAccessors`:
+- `EntryPointAccessors.fromApplication(appContext, MyEntryPoint::class.java)`
+- `EntryPointAccessors.fromActivity(activity, MyEntryPoint::class.java)`
+
+### 6. Custom Components (`@DefineComponent`)
+When Hilt's built-in lifetimes do not cover a domain boundary—such as a logged-in **`UserSessionComponent`** that must be discarded cleanly on logout—use `@DefineComponent(parent = SingletonComponent::class)` with a `@DefineComponent.Builder` and custom `@Scope` (`@UserSessionScoped`).
+
+### 7. Hilt Testing (`@HiltAndroidTest`)
+- Annotate UI/Robolectric test classes with **`@HiltAndroidTest`**, add **`HiltAndroidRule(this)`**, and run with **`HiltTestApplication`** (via custom `AndroidJUnitRunner`).
+- **Global replacement (`@TestInstallIn`)**: Replaces a production module across *every* test in the test suite (`replaces = [NetworkModule::class]`).
+- **Per-test override (`@UninstallModules` + `@BindValue`)**: Disables one module for a single test class and binds a fast in-memory fake field directly (`@BindValue @JvmField val repo: OrderRepo = FakeOrderRepo()`).
+- Use **`kspTest(libs.hilt.compiler)`** and **`kspAndroidTest(libs.hilt.compiler)`** in Gradle.
+
+### 8. Dagger vs Hilt (Architectural Comparison)
+
+| Dimension | Raw Dagger 2 | Hilt |
+| :--- | :--- | :--- |
+| **Setup & Boilerplate** | Manual `@Component`, subcomponents, `ViewModelFactory` | Standardized components + `@InstallIn` + `@HiltViewModel` |
+| **Module Discovery** | Must list every module explicitly in `@Component(modules = [...])` | Auto-discovers `@InstallIn` modules across Gradle modules |
+| **Android Lifecycles** | Hand-rolled component managers in `Application` / `Activity` | Built-in `SingletonComponent`, `ViewModelComponent`, `ActivityComponent` |
+| **Testing Ergonomics** | Manual test component subclasses & custom factories | `@HiltAndroidTest`, `@TestInstallIn`, `@BindValue` out of the box |
+| **Platform Scope** | Pure JVM / Kotlin / Android / backend | Android-specific (requires Android Gradle setup) |
+| **Multi-Module Build Cost** | Fast per-component compilation; supports isolated graphs | Monolithic root graph built in `:app` (incremental, KSP speeds it up) |
+
+## Code example
+```kotlin
+import android.app.Application
+import android.content.Context
+import androidx.compose.runtime.Composable
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import dagger.Binds
+import dagger.Module
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedFactory
+import dagger.assisted.AssistedInject
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.android.HiltAndroidApp
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import javax.inject.Inject
+import javax.inject.Singleton
+
+// 1. Application entry point
+@HiltAndroidApp
+class ShopApp : Application()
+
+// 2. Hilt Module auto-installed into SingletonComponent
+interface AnalyticsTracker {
+    fun logEvent(name: String)
+}
+
+@Singleton
+class FirebaseAnalyticsTracker @Inject constructor(
+    @ApplicationContext private val appContext: Context
+) : AnalyticsTracker {
+    override fun logEvent(name: String) {
+        println("[$name] logged for ${appContext.packageName}")
+    }
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class AnalyticsModule {
+    @Binds
+    @Singleton
+    abstract fun bindAnalytics(impl: FirebaseAnalyticsTracker): AnalyticsTracker
+}
+
+// 3. Modern Assisted @HiltViewModel (Hilt 2.49+ / Jetpack Hilt 1.2.0+)
+@HiltViewModel(assistedFactory = FrameDetailViewModel.Factory::class)
+class FrameDetailViewModel @AssistedInject constructor(
+    private val tracker: AnalyticsTracker,
+    private val savedStateHandle: SavedStateHandle,
+    @Assisted val frameSku: String
+) : ViewModel() {
+
+    init {
+        tracker.logEvent("open_frame_$frameSku")
+    }
+
+    @AssistedFactory
+    interface Factory {
+        fun create(frameSku: String): FrameDetailViewModel
+    }
+}
+
+// 4. Consuming Assisted ViewModel in Jetpack Compose
+@Composable
+fun FrameDetailRoute(
+    frameSku: String,
+    viewModel: FrameDetailViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(
+        creationCallback = { factory: FrameDetailViewModel.Factory ->
+            factory.create(frameSku)
+        }
+    )
+) {
+    // Render state from viewModel
+}
+
+// 5. @EntryPoint bridge for non-Hilt classes (e.g., ContentProvider or legacy SDK)
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface AnalyticsEntryPoint {
+    fun tracker(): AnalyticsTracker
+}
+
+fun trackFromNonHiltSdk(context: Context, event: String) {
+    val entryPoint = EntryPointAccessors.fromApplication(
+        context.applicationContext,
+        AnalyticsEntryPoint::class.java
+    )
+    entryPoint.tracker().logEvent(event)
+}
+```
+
+## Common mistakes & best practices
+- **Still configuring `kapt` instead of `ksp` for `hilt-compiler`**: Modern Dagger/Hilt supports KSP natively—switching to `ksp(libs.hilt.compiler)` removes slow Java stub generation across every feature module.
+- **Unannotated host `Activity`**: Annotating a `Fragment` with `@AndroidEntryPoint` while forgetting its host `Activity` breaks compilation/runtime—Hilt requires every ancestor container in the chain (`Activity` -> `Fragment` -> `View`) to be annotated with `@AndroidEntryPoint`.
+- **EntryPoint overuse**: Reserve `@EntryPoint` strictly for non-Hilt classes (`ContentProvider`, third-party SDK bridges, dynamic feature modules); regular classes should always use `@Inject` constructors.
+- **Scope inversion leaks**: Injecting `@ActivityContext` into `@Singleton` or `@ViewModelScoped` bindings fails compile-time validation, preventing subtle rotation memory leaks.
+
+## Internals & performance
+- **Bytecode Transform vs Superclass**: The Hilt Gradle plugin rewrites `@HiltAndroidApp` and `@AndroidEntryPoint` superclasses at bytecode level (`MyActivity` -> `Hilt_MyActivity`) so you can keep writing `class MainActivity : ComponentActivity()` cleanly.
+- **`AggregatedDeps`**: Feature modules emit lightweight `@OriginatingElement` metadata into `hilt_aggregated_deps`; the `:app` module aggregates all `@InstallIn` modules into one validated compile-time Dagger graph with `FastInit` enabled by default.
+
+## Interview Q&A
+
+### Q35. How does dependency injection work? Dagger vs Hilt?
+**Dependency injection (DI)** supplies a class with the collaborators it needs (typically typed as interfaces) from an outside assembler instead of having the class instantiate or pull them internally. That decoupling enables fast JVM unit tests with fakes, lifecycle-aware resource sharing (`OkHttpClient`, `RoomDatabase`), and modular feature development.
+
+**How Dagger & Hilt work under the hood:**
+- **Dagger 2** builds and validates a complete **compile-time dependency graph** (via KSP / annotation processing). It emits plain factory classes (`Foo_Factory`), members injectors, and a generated component (`DaggerAppComponent`) using `DoubleCheck` for scoped bindings—achieving **zero runtime reflection** and failing on missing bindings or dependency cycles at build time.
+- **Hilt** is built directly on Dagger 2 and removes Dagger's manual plumbing by providing **standardized Android components** (`SingletonComponent`, `ActivityRetainedComponent`, `ViewModelComponent`, `ActivityComponent`, `FragmentComponent`), **automatic module discovery** via `@InstallIn(...)`, native **`@HiltViewModel`** + `SavedStateHandle` + Compose `hiltViewModel()` integration, and **`@HiltAndroidTest` / `@TestInstallIn`** testing overrides.
+
+**Key senior-level mechanics & nuances:**
+1. **`@Binds` vs `@Provides`**: Prefer `@Binds` (`abstract fun`) inside `@Module` classes to map an interface to an `@Inject` implementation—Dagger skips generating extra factory wrapper code. Reserve `@Provides` for third-party builders (`Retrofit`, `Room`) or conditional logic.
+2. **`@Scope` and `@Singleton` reality**: `@Singleton` does **not** mean one universal instance across every OS process or test container—it means **one cached instance per `SingletonComponent` instance** (`DoubleCheck.provider`). Likewise, `@ViewModelScoped` lives per `ViewModel`, while unscoped bindings create a fresh instance per injection.
+3. **Architecture & leak discipline**: Scope dependencies strictly to their required lifetime, never store an `Activity` `Context` or `View` inside `@Singleton` / `@ActivityRetainedScoped` objects, and remember DI only manages **object construction**—clean boundaries and domain separation are still your responsibility.
+
+#### Simple Example
+```kotlin
+import dagger.Binds
+import dagger.Module
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import javax.inject.Inject
+import javax.inject.Singleton
+
+// Interface contract + @Inject implementation
+interface PaymentRepository {
+    suspend fun charge(amountPaise: Long): Boolean
+}
+
+class RealPaymentRepository @Inject constructor() : PaymentRepository {
+    override suspend fun charge(amountPaise: Long): Boolean = true
+}
+
+// @Binds wires interface -> implementation with zero extra factory overhead
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class PaymentModule {
+    @Binds
+    @Singleton
+    abstract fun bindPaymentRepository(impl: RealPaymentRepository): PaymentRepository
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+// ViewModel receives Hilt-managed Repository + SavedStateHandle automatically
+@HiltViewModel
+class CheckoutViewModel @Inject constructor(
+    private val paymentRepository: PaymentRepository,
+    savedStateHandle: SavedStateHandle
+) : ViewModel() {
+
+    private val orderId: String = checkNotNull(savedStateHandle["orderId"])
+    private val _paid = MutableStateFlow(false)
+    val paid: StateFlow<Boolean> = _paid
+
+    fun submitPayment(amountPaise: Long) {
+        viewModelScope.launch {
+            _paid.value = paymentRepository.charge(amountPaise)
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import android.content.Context
+import dagger.Binds
+import dagger.BindsInstance
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.DefineComponent
+import dagger.hilt.EntryPoint
+import dagger.hilt.EntryPoints
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.android.scopes.ViewModelScoped
+import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import javax.inject.Inject
+import javax.inject.Qualifier
+import javax.inject.Scope
+import javax.inject.Singleton
+
+// 1. Custom Qualifier prevents type collisions across dispatchers
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class IoDispatcher
+
+@Module
+@InstallIn(SingletonComponent::class)
+object DispatcherModule {
+    @Provides @IoDispatcher
+    fun provideIoDispatcher(): CoroutineDispatcher = Dispatchers.IO
+}
+
+// 2. Custom UserSessionComponent: cleared on logout unlike @Singleton!
+@Scope
+@Retention(AnnotationRetention.RUNTIME)
+annotation class UserSessionScoped
+
+@UserSessionScoped
+@DefineComponent(parent = SingletonComponent::class)
+interface UserSessionComponent {
+    @DefineComponent.Builder
+    interface Builder {
+        fun userId(@BindsInstance userId: String): Builder
+        fun build(): UserSessionComponent
+    }
+}
+
+@EntryPoint
+@InstallIn(UserSessionComponent::class)
+interface UserSessionEntryPoint {
+    fun cartStore(): SessionCartStore
+}
+
+@UserSessionScoped
+class SessionCartStore @Inject constructor()
+
+// Manages custom Hilt component lifecycle safely on login/logout
+@Singleton
+class UserSessionManager @Inject constructor(
+    private val builder: UserSessionComponent.Builder
+) {
+    private var currentComponent: UserSessionComponent? = null
+
+    fun startSession(userId: String) {
+        currentComponent = builder.userId(userId).build()
+    }
+
+    fun endSession() {
+        currentComponent = null // Allows entire UserSessionScoped graph to be GC'd
+    }
+
+    fun currentCartStore(): SessionCartStore? =
+        currentComponent?.let { EntryPoints.get(it, UserSessionEntryPoint::class.java).cartStore() }
+}
+
+// 3. ViewModelScoped helper lives ONLY as long as its owning ViewModel, never leaking into @Singleton
+@ViewModelScoped
+class CheckoutValidator @Inject constructor(
+    @ApplicationContext private val appContext: Context, // Safe: never Activity Context
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
+)
+```
+
+<Callout type="interview" title="30-Second Spoken Answer (Q35)">
+"Dependency injection supplies collaborators externally instead of letting classes construct them, giving us fast unit testing, modular code, and controlled object lifetimes. Dagger 2 performs compile-time graph validation and factory code generation—zero runtime reflection—while Hilt builds on Dagger with standard Android lifecycle components (`SingletonComponent`, `ViewModelComponent`, `ActivityComponent`), automatic `@InstallIn` module discovery, `@HiltViewModel` integration, and easy test replacements. `@Singleton` scopes one instance per component lifetime, so we always match scopes to lifetimes and never leak Activity references into application-scoped singletons."
+</Callout>
+
+## Quick revision
+- Hilt wraps Dagger 2 with built-in Android lifecycle components (`SingletonComponent` -> `ActivityRetainedComponent` -> `ViewModelComponent` / `ActivityComponent` -> `FragmentComponent`).
+- Use `ksp(libs.hilt.compiler)` instead of legacy `kapt`.
+- Use `@HiltViewModel` + `SavedStateHandle` (or `@AssistedInject` + `creationCallback`) in Compose `hiltViewModel()`.
+- Use `@EntryPoint` + `EntryPointAccessors` only for non-Hilt classes (`ContentProvider`, external SDKs).
+- Use `@HiltAndroidTest` + `@TestInstallIn` / `@UninstallModules` + `@BindValue` for tests.
+
+<QuickCheck
+  question={'You annotate a Fragment with `@AndroidEntryPoint` and inject a `@ViewModelScoped` helper into a `@Singleton` Repository. What happens?'}
+  options={[
+    "Hilt promotes the ViewModelScoped helper to Singleton automatically",
+    "The build fails at compile time because a longer-lived SingletonComponent cannot depend on a shorter-lived ViewModelComponent binding",
+    "It compiles cleanly and leaks the Fragment at runtime",
+    "Dagger creates a new SingletonComponent per Fragment"
+  ]}
+  correctIndex={1}
+  explanation="Hilt validates component scopes at compile time. Child scopes (`ViewModelComponent`) can access parent bindings (`SingletonComponent`), never the reverse—preventing scope leaks before the APK builds."
+/>
+
+## References
+- [Dependency injection with Hilt](https://developer.android.com/training/dependency-injection/hilt-android)
+- [Hilt Testing Guide](https://developer.android.com/training/dependency-injection/hilt-testing)
+- [Hilt & Jetpack Integrations (ViewModel / Assisted / Compose)](https://developer.android.com/training/dependency-injection/hilt-jetpack)
+- [Hilt Custom Components](https://dagger.dev/hilt/custom-components)

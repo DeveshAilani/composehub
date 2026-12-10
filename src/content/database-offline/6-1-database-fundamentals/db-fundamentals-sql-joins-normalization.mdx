@@ -1,0 +1,174 @@
+export const meta = {
+  slug: 'db-fundamentals-sql-joins-normalization',
+  title: 'Database Fundamentals: SQL, CRUD, Keys, Joins, Indexing, ACID & Normalization',
+  module: '6-1-database-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 14,
+  tags: ['sql', 'crud', 'primary-key', 'foreign-key', 'joins', 'indexing', 'acid', 'normalization'],
+  prerequisites: [],
+  related: ['sqlite-architecture-wal-optimization', 'room-datastore-persistence', 'offline-first-ssot-sync-caching'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 06',
+  guideTopic: '6.1',
+  order: 1,
+}
+
+# Database Fundamentals: SQL, CRUD, Keys, Joins, Indexing, ACID & Normalization
+
+## Concept
+A **relational database** stores structured data in tables made of typed columns and rows, linked together by keys so you can query, filter, and join related facts without duplicating everything. Think of it like a warehouse ledger: products live in one catalog ledger, orders live in another, and order line items connect them by ID so updating a product name updates it everywhere once.
+
+<Callout type="memory" title="Memory Hook: Keys Link Tables, Indexes Speed Reads, Transactions Keep Data Whole">
+- **Primary Key (`PK`)** uniquely identifies every row; **Foreign Key (`FK`)** enforces valid parent links across tables.
+- **Indexes** turn slow `O(n)` table scans into fast `O(log n)` B-Tree lookups, at the cost of extra disk space and slightly slower writes.
+- **Transactions (`ACID`)** make multi-step updates all-or-nothing, preventing half-written states after crashes.
+- **Normalization (`1NF`–`3NF`)** removes duplicate data; **intentional denormalization** flattens hot mobile feed queries when multi-table joins hurt scroll performance.
+</Callout>
+
+## Why
+Mobile apps handle messy real-world state: shopping carts, chat threads, offline catalogs, and pending orders. Storing complex relational data inside flat JSON blobs forces you to load and parse megabytes into RAM just to filter five items. Knowing relational fundamentals lets you design clean local schemas in SQLite and Room that stay consistent across app crashes, scale to tens of thousands of rows, and avoid slow UI queries.
+
+## How it works
+
+### 1. Database Fundamentals: Relational vs Key-Value Models
+- **Relational databases** (SQLite, PostgreSQL) enforce schemas, typed columns, relationships, and multi-row transactions. They excel at filtering, sorting, pagination, and relational consistency (orders, messages, product catalogs).
+- **Key-value / document stores** (DataStore, SharedPreferences) store small unstructured settings or serialized blobs by key. They are fast for settings but poor for cross-entity queries like "all unread messages from starred contacts".
+
+### 2. SQL Basics (`DDL` vs `DML`)
+SQL divides into **Data Definition Language (`DDL`)** for structure and **Data Manipulation Language (`DML`)** for data:
+- **DDL**: `CREATE TABLE`, `ALTER TABLE ... ADD COLUMN`, `DROP TABLE`, `CREATE INDEX`.
+- **DML**: `SELECT`, `INSERT`, `UPDATE`, `DELETE`.
+- **Filtering & aggregation**: Combine `WHERE` (row-level filter), `IN` / `LIKE` / `BETWEEN`, `GROUP BY` (bucketing), `HAVING` (post-aggregation filter), `ORDER BY`, and `LIMIT` / `OFFSET` for paging.
+
+### 3. CRUD Operations
+1. **Create (`INSERT`)**: Adds new rows. In mobile sync, `INSERT ... ON CONFLICT DO UPDATE` (upsert) prevents duplicate-key crashes when re-fetching server items.
+2. **Read (`SELECT`)**: Always select only needed columns (`SELECT id, name, price_paise`) rather than `SELECT *` so large text or metadata columns do not bloat cursors or memory.
+3. **Update (`UPDATE`)**: Always pair with a strict `WHERE` predicate—an unguarded `UPDATE` rewrites every row in the table.
+4. **Delete (`DELETE` vs Soft Delete)**: Hard `DELETE` removes rows immediately; **soft delete** sets `is_deleted = 1` (or `deleted_at`) so an offline sync worker still knows which item deletion to push to the server later.
+
+### 4. Primary Keys, Foreign Keys & Cascading Actions
+- **Primary Key (`PK`)**: Uniquely identifies each row (`NOT NULL` + unique). Use **natural/server IDs** (`product_id TEXT PRIMARY KEY`) when syncing backend records, or **surrogate auto-increment IDs** (`INTEGER PRIMARY KEY AUTOINCREMENT`) for local outbox queues. **Composite primary keys** combine two columns (`PRIMARY KEY (order_id, product_id)`) to prevent duplicates in join tables.
+- **Foreign Key (`FK`)**: Ensures a child row (`order_items.order_id`) points to an existing parent row (`orders.id`).
+- **Referential actions**:
+  - `ON DELETE CASCADE`: Deleting an order automatically deletes its line items.
+  - `ON DELETE SET NULL`: Deleting a category clears `category_id` on products instead of deleting products.
+  - `ON DELETE RESTRICT`: Blocks deleting a parent while children still exist.
+- **Android SQLite caveat**: SQLite disables foreign-key enforcement by default per connection unless `PRAGMA foreign_keys = ON` is enabled (Room handles this automatically).
+
+### 5. Joins (`INNER`, `LEFT`, `CROSS`)
+- **`INNER JOIN`**: Returns only rows with matching keys in **both** tables (e.g., orders that have at least one line item).
+- **`LEFT JOIN` (`LEFT OUTER JOIN`)**: Returns **all** rows from the left table, filling `NULL` for right-table columns when no match exists (e.g., all categories plus product count, including empty categories). Note that older Android SQLite versions lack `RIGHT` and `FULL OUTER` join (added in SQLite 3.39.0), so `LEFT JOIN` is the portable standard.
+- **`CROSS JOIN`**: Produces the **Cartesian product** (every row of A paired with every row of B). Useful for generating size-by-color variant grids, dangerous if written by omitting a `JOIN ... ON` condition.
+
+### 6. Indexing & Read/Write Trade-Offs
+Without an index, `WHERE user_id = ?` triggers a **full table scan (`O(n)`)** visiting every disk page. A **B-Tree index** stores sorted key pointers in a balanced tree, cutting lookup time to **`O(log n)`**.
+- **Trade-off**: Every index accelerates reads (`WHERE`, `JOIN`, `ORDER BY`) **but slows down writes** (`INSERT`, `UPDATE`, `DELETE`) because SQLite must update every affected B-Tree and split pages, while consuming extra flash storage. Index high-selectivity foreign keys and query filters; avoid indexing low-selectivity booleans alone.
+
+### 7. Transactions & ACID Guarantees
+A **transaction** (`BEGIN TRANSACTION ... COMMIT` / `ROLLBACK`) treats multiple SQL statements as one unit:
+- **Atomicity**: Either all statements commit or none do (e.g., debiting inventory and creating an order item).
+- **Consistency**: Constraints (`PK`, `FK`, `NOT NULL`, `CHECK`) remain valid before and after commit.
+- **Isolation**: Concurrent readers never see half-written mutations from an uncommitted transaction.
+- **Durability**: Committed changes survive app kills and power loss once flushed to storage (`fsync`).
+
+### 8. Normalization (`1NF`, `2NF`, `3NF`) vs Mobile Denormalization
+- **1NF (First Normal Form)**: Every cell holds a single atomic value (no comma-separated `"tag1,tag2"` strings) and every row is unique.
+- **2NF (Second Normal Form)**: Satisfies `1NF` and every non-key column depends on the **entire** primary key (no partial dependencies on composite keys—for example, moving `product_name` out of `(order_id, product_id)` back into `products`).
+- **3NF (Third Normal Form)**: Satisfies `2NF` and has no **transitive dependencies** (non-key columns cannot depend on other non-key columns—for example, storing `brand_logo_url` inside `products` when it depends on `brand_id`).
+- **Intentional Denormalization on Mobile**: Strict `3NF` can require 4-way joins on every scroll frame. In read-heavy feeds or chat lists, intentionally duplicating lightweight fields like `last_message_preview` or `unread_count` on `conversations` turns multi-table joins into a single indexed `SELECT` with zero scroll jank.
+
+### 9. Database Relationships
+1. **One-to-One (`1:1`)**: `users` ↔ `user_profiles` (shared or unique FK linking sensitive/optional columns cleanly).
+2. **One-to-Many (`1:N`)**: `categories` → `products` (`products.category_id` references `categories.id`).
+3. **Many-to-Many (`M:N`)**: `products` ↔ `tags` connected through a **junction table** `product_tags(product_id, tag_id)` with composite PK and foreign keys to both parents.
+
+## Code example
+```sql
+-- Clean 3NF E-Commerce Schema with Constraints, Cascading FKs & Targeted Indexing
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE categories (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL
+);
+
+CREATE TABLE products (
+    id TEXT PRIMARY KEY NOT NULL,
+    category_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    price_paise INTEGER NOT NULL CHECK (price_paise >= 0),
+    in_stock INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE RESTRICT
+);
+
+-- Many-to-Many junction table linking products and tags
+CREATE TABLE tags (
+    id TEXT PRIMARY KEY NOT NULL,
+    label TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE product_tags (
+    product_id TEXT NOT NULL,
+    tag_id TEXT NOT NULL,
+    PRIMARY KEY (product_id, tag_id),
+    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+    FOREIGN KEY (tag_id) REFERENCES tags(id) ON DELETE CASCADE
+);
+
+-- Index FK & price filter for fast catalog browsing
+CREATE INDEX idx_products_category_price ON products(category_id, price_paise);
+
+-- LEFT JOIN keeps categories even if zero matching in-stock products exist
+SELECT c.id, c.name, COUNT(p.id) AS active_count
+FROM categories AS c
+LEFT JOIN products AS p
+    ON p.category_id = c.id AND p.in_stock = 1
+GROUP BY c.id, c.name
+ORDER BY c.name ASC;
+
+-- Atomic transaction: insert product + tag links all-or-nothing
+BEGIN TRANSACTION;
+INSERT INTO products (id, category_id, title, price_paise, in_stock)
+VALUES ('sku_101', 'cat_sunglasses', 'Wayfarer Matte', 299900, 1)
+ON CONFLICT(id) DO UPDATE SET
+    title = excluded.title,
+    price_paise = excluded.price_paise,
+    in_stock = excluded.in_stock;
+INSERT OR IGNORE INTO product_tags (product_id, tag_id) VALUES ('sku_101', 'tag_polarized');
+COMMIT;
+```
+
+## Common mistakes & Best practices
+- **Filtering the right table of a `LEFT JOIN` inside `WHERE`**: Writing `LEFT JOIN products p ON p.category_id = c.id WHERE p.in_stock = 1` silently discards unmatched `NULL` rows and turns your `LEFT JOIN` into an `INNER JOIN`! Put right-table filters inside the `ON` clause as shown above.
+- **Storing comma-separated IDs inside one column (`"tag1,tag2"`)**: Violates `1NF`, defeats indexes, and forces slow `LIKE '%tag1%'` full-table scans. Use a junction table instead.
+- **Wrapping bulk inserts without an explicit transaction**: Inserting 1,000 rows in autocommit mode triggers 1,000 separate disk commits (`fsync`). Wrapping all 1,000 inserts in one transaction cuts write latency dramatically.
+- **Over-indexing write-heavy outbox or analytics tables**: Adding 6 indexes to an append-heavy logging table slows every write and bloats storage. Index only the columns appearing in hot `WHERE` and `ORDER BY` clauses.
+
+## Internals & performance
+- **Disk I/O dominates CPU**: On Android flash storage, each transaction commit waits for durable storage sync (`fsync`). Batching writes in one transaction amortizes that I/O cost across hundreds of rows.
+- **B-Tree locality**: Tables ordered by clustered `INTEGER PRIMARY KEY` (`rowid`) keep sequential IDs adjacent on disk pages, making range scans and pagination far faster than random UUID primary keys on massive local datasets.
+
+## Quick revision
+- **Keys**: `PK` uniquely identifies a row; `FK` enforces parent links (`ON DELETE CASCADE` cleans children automatically).
+- **Joins**: `INNER JOIN` returns matches only; `LEFT JOIN` keeps all left rows (filter right-table conditions inside `ON`, not `WHERE`).
+- **Indexing**: B-Tree indexes speed reads (`O(log n)`) but add storage and write cost on mutations.
+- **ACID & Normalization**: Group bulk mutations inside transactions; normalize to `3NF` by default, and denormalize selectively for scroll-critical feeds.
+
+<QuickCheck
+  question={'You query all categories and the count of their in-stock products using LEFT JOIN products p ON p.category_id = c.id. Where must the condition p.in_stock = 1 go so empty categories still appear with count 0?'}
+  options={[
+    "Inside the WHERE clause (WHERE p.in_stock = 1)",
+    "Inside the LEFT JOIN ... ON clause (ON p.category_id = c.id AND p.in_stock = 1)",
+    "Inside GROUP BY p.in_stock",
+    "Inside HAVING COUNT(*) > 0"
+  ]}
+  correctIndex={1}
+  explanation="Putting p.in_stock = 1 in WHERE filters out unmatched rows where p.in_stock is NULL, turning the LEFT JOIN into an INNER JOIN. Placing it inside the ON clause filters products before joining while preserving empty categories."
+/>
+
+## References
+- [SQLite Query Language & Expressions](https://www.sqlite.org/lang.html)
+- [SQLite Foreign Key Support](https://www.sqlite.org/foreignkeys.html)
+- [SQLite Query Planning & Indexing](https://www.sqlite.org/queryplanner.html)

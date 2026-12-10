@@ -1,0 +1,108 @@
+export const meta = {
+  slug: 'coroutines-exception-propagation',
+  title: 'Exception Propagation, CoroutineExceptionHandler & async Rules',
+  module: '2-2-coroutines-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 9,
+  tags: ['exceptions', 'coroutineexceptionhandler', 'async', 'launch', 'propagation'],
+  prerequisites: ['coroutines-job-vs-supervisorjob'],
+  related: ['coroutines-runcatching-cancellation-trap', 'coroutines-structured-scopes'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.2',
+  order: 10,
+}
+
+# Exception Propagation, `CoroutineExceptionHandler` & `async` Rules
+
+## Concept
+Exception behavior in coroutines depends on **two variables**: which builder started the coroutine (`launch`, `async`, or `coroutineScope`) and which `Job` sits above it (`Job` vs `SupervisorJob`). Knowing these exact propagation rules prevents uncaught crashes and useless `CoroutineExceptionHandler` placements.
+
+<Callout type="memory" title="Memory Hook: Propagate vs Expose">
+- **`launch`**: Propagates uncaught exceptions upward along the `Job` tree to a root `CoroutineExceptionHandler` (or crashes the thread's uncaught handler).
+- **`async`**: Stores the exception inside `Deferred` for `.await()`—and still cancels a non-supervisor parent immediately!
+- **`CoroutineExceptionHandler`**: Only runs on **root** `launch` coroutines or direct `SupervisorJob` children—ignored on nested child coroutines and `async`.
+</Callout>
+
+## Why
+Wrapping `launch { ... }` in an outer `try { scope.launch { ... } } catch (e: Exception)` catches nothing because `launch` returns `Job` immediately and runs asynchronously later—allowing the exception to propagate upward and crash Android. Putting `try/catch` **inside** the coroutine or understanding root handler attachment prevents production crashes.
+
+## How it works
+1. **Why Outer `try { launch { } } catch` Fails**:
+   - `launch` enqueues work on a dispatcher and returns right away. When an exception occurs later, the outer `try/catch` stack frame no longer exists, so `JobSupport` routes the error up the parent tree.
+2. **Where `CoroutineExceptionHandler` Works**:
+   - **Active**: Installed on a root `CoroutineScope(SupervisorJob() + handler)` or passed directly to a root `scope.launch(handler)` whose parent is a `SupervisorJob` (such as `viewModelScope.launch(handler)`).
+   - **Ignored**: Passed to a nested child (`coroutineScope { launch(handler) { ... } }`)—child coroutines delegate uncaught failures to their parent `Job`—or passed to `async`, which defers errors to `.await()`.
+3. **`async` Under `coroutineScope` vs `supervisorScope`**:
+   - Inside `coroutineScope`, wrapping `try { deferred.await() } catch (e: Exception)` does **not** save the parent if `async` fails—the uncaught exception inside `async` still cancels `coroutineScope` immediately.
+   - Inside `supervisorScope`, `try { deferred.await() } catch (e: Exception)` isolates the failure cleanly.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+
+val handler = CoroutineExceptionHandler { _, throwable ->
+    println("Caught at root scope: ${throwable.message}")
+}
+
+// Works: viewModelScope uses SupervisorJob, so launch(handler) acts as a supervised root
+fun onButtonClick(viewModelScope: CoroutineScope) {
+    viewModelScope.launch(handler) {
+        error("Network failure")
+    }
+}
+
+// Ignored: handler on a nested child under coroutineScope does nothing
+suspend fun brokenHandlerPlacement() = coroutineScope {
+    launch(handler) {
+        error("Boom") // Propagates out of coroutineScope instead of calling handler
+    }
+}
+
+// Trap: outer try/catch around launch never catches asynchronous exceptions
+fun uselessTryCatch(scope: CoroutineScope) {
+    try {
+        scope.launch { throw IllegalStateException("Crash") }
+    } catch (_: Exception) {
+        // Never reached
+    }
+}
+```
+
+## Real-world Android scenario
+In a `CatalogViewModel`, installing a shared `CoroutineExceptionHandler` on `viewModelScope.launch(errorHandler)` acts as a last-resort crash guard because `viewModelScope` uses `SupervisorJob()`. However, for recoverable domain failures (offline banners, retry buttons), explicit `try/catch` inside `launch` or typed `Result` wrappers are essential because `CoroutineExceptionHandler` only runs after the failed coroutine has already terminated.
+
+## Common mistakes & best practices
+- **Wrapping `scope.launch { ... }` in an outer `try/catch`**: Place `try/catch` **inside** `launch { try { ... } catch (...) }` instead.
+- **Passing `CoroutineExceptionHandler` inside `coroutineScope`**: Ignored silently; `coroutineScope` rethrows to its caller.
+- **Using `CoroutineExceptionHandler` for normal retry flows**: It cannot resume the dead coroutine—use it strictly for fatal fallback logging or last-resort UI error reporting.
+
+## Internals & performance
+When multiple sibling coroutines fail concurrently during cancellation inside `JobSupport`, the **first** non-cancellation exception becomes the primary exception and subsequent sibling exceptions attach cleanly via Java's `Throwable.addSuppressed()`, preserving complete diagnostic traces.
+
+## Quick revision
+- Put `try/catch` **inside** `launch`, never around `launch`.
+- `CoroutineExceptionHandler` works only on root `launch` or direct `SupervisorJob` children (ignored on child `launch` and `async`).
+- `async` defers exceptions to `.await()`, yet cancels non-supervisor parents immediately.
+- Concurrent sibling exceptions attach via `addSuppressed()`.
+
+<QuickCheck
+  question={'You wrap `val d = async { error("boom") }` inside `coroutineScope` and wrap ONLY `try { d.await() } catch (e: Exception) { fallback() }` in try/catch. What happens?'}
+  options={[
+    'fallback() runs and coroutineScope returns normally',
+    'The uncaught exception inside `async` immediately cancels the parent `coroutineScope`, which rethrows "boom" anyway',
+    'CoroutineExceptionHandler catches it silently',
+    'd.await() returns null'
+  ]}
+  correctIndex={1}
+  explanation="Even though async exposes its exception on .await(), inside a regular coroutineScope an unhandled failure in async propagates upward immediately and cancels the scope. Use supervisorScope (or catch inside async) to handle partial failures."
+/>
+
+## References
+- [Coroutine Exceptions Handling (Kotlin Docs)](https://kotlinlang.org/docs/exception-handling.html)
+- [CoroutineExceptionHandler API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-coroutine-exception-handler/)

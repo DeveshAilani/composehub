@@ -1,0 +1,297 @@
+export const meta = {
+  slug: 'coroutines-structured-scopes',
+  title: 'Structured Concurrency: CoroutineScope, GlobalScope, coroutineScope & supervisorScope',
+  module: '2-2-coroutines-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 12,
+  tags: ['structured-concurrency', 'coroutinescope', 'supervisorscope', 'globalscope', 'cancellation', 'Q11', 'Q13'],
+  prerequisites: ['coroutines-builders-launch-async'],
+  related: ['coroutines-job-vs-supervisorjob', 'coroutines-exception-propagation', 'coroutines-android-anr-leak-prevention'],
+  isImportant: true,
+  interviewQuestions: ['Q11', 'Q13'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.2',
+  order: 7,
+}
+
+# Structured Concurrency: `CoroutineScope`, `GlobalScope`, `coroutineScope` & `supervisorScope`
+
+## Concept
+**Structured Concurrency** enforces a strict parent-child contract: **every coroutine belongs to a well-defined `CoroutineScope`**, and no child coroutine can silently outlive its parent scope. Inside `suspend` functions, **`coroutineScope { }`** (fail-all-together) and **`supervisorScope { }`** (isolate sibling failures) bind parallel child coroutines to the caller's lifetime—replacing fire-and-forget `GlobalScope` leaks.
+
+<Callout type="memory" title="Memory Hook: All-for-One vs Isolate Failures">
+- **`CoroutineScope`**: Lifecycle owner (`viewModelScope`, `lifecycleScope`, or `SupervisorJob()` root)—cancelling it cancels every descendant.
+- **`GlobalScope`**: Unstructured application-long singleton (`@DelicateCoroutinesApi`) with no parent `Job`—avoid in production UI/repos.
+- **`coroutineScope { }`**: Normal `Job`. One child fails -> cancels siblings and rethrows.
+- **`supervisorScope { }`**: `SupervisorJob`. One child fails -> siblings continue running.
+</Callout>
+
+## Why
+Before structured concurrency, calling `GlobalScope.launch { ... }` inside a helper meant callers could not wait for completion, could not cancel orphaned work on screen exit, and lost exceptions silently or leaked Activities. Structured scopes guarantee cleanup, predictable wait points, and explicit error policies.
+
+## How it works
+1. **`CoroutineScope` vs `GlobalScope`**:
+   - `interface CoroutineScope { val coroutineContext: CoroutineContext }` simply holds a context whose `Job` governs child lifetime.
+   - `GlobalScope` implements `CoroutineScope` with `EmptyCoroutineContext`—it has **no parent `Job`**, escapes test virtual schedulers, and leaks references if tasks outlive a screen. Use `viewModelScope`, `lifecycleScope`, or an injected `@ApplicationScope` instead.
+2. **Scope Suspension**:
+   - Both `coroutineScope { }` and `supervisorScope { }` inherit the outer coroutine's context (dispatcher, name, parent `Job`) and suspend until **all** child coroutines launched inside `{ }` finish.
+3. **Failure Propagation in `coroutineScope` vs `supervisorScope`**:
+   - **`coroutineScope`** uses `ScopeCoroutine` (normal `Job`): if Child A throws, `ScopeCoroutine` immediately cancels Child B and rethrows the exception to the caller.
+   - **`supervisorScope`** uses `SupervisorCoroutine` (`SupervisorJob`): if a child `launch` or `async` throws, sibling coroutines are **not** automatically cancelled—though uncaught errors inside `launch` still need `try/catch` or `CoroutineExceptionHandler`, and errors directly thrown inside `supervisorScope`'s own body (or un-caught `deferred.await()`) still cancel siblings!
+
+<CoroutinesDiagram
+  type="structured-concurrency-tree"
+  caption="Compare how Child #1 failing impacts Scope Root and Child #2 in coroutineScope vs supervisorScope."
+/>
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.supervisorScope
+
+// 1. Atomic transaction: failure in either child cancels the other immediately
+suspend fun loadCheckoutTotals(api: Api): Pair<Cart, Tax> = coroutineScope {
+    val cart = async { api.fetchCart() }
+    val tax = async { api.fetchTax() }
+    cart.await() to tax.await()
+}
+
+// 2. Partial degradation: failing reviews must not hide product details
+suspend fun loadProductPage(api: Api): ProductPage = supervisorScope {
+    val productDeferred = async { api.fetchProduct() }
+    val reviewsDeferred = async { api.fetchReviews() }
+
+    val reviews = try {
+        reviewsDeferred.await()
+    } catch (e: CancellationException) {
+        throw e // Preserve parent cancellation
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    ProductPage(
+        product = productDeferred.await(),
+        reviews = reviews
+    )
+}
+
+interface Api {
+    suspend fun fetchCart(): Cart
+    suspend fun fetchTax(): Tax
+    suspend fun fetchProduct(): String
+    suspend fun fetchReviews(): List<String>
+}
+class Cart
+class Tax
+data class ProductPage(val product: String, val reviews: List<String>)
+```
+
+## Real-world Android scenario
+On a product detail screen, reserving warehouse stock and deducting loyalty points run inside **`coroutineScope`** so either failure rolls back the other immediately, while fetching product specs, reviews, and recommendations runs inside **`supervisorScope`** so an intermittent 500 error in recommendations never blocks rendering the main product page.
+
+## Common mistakes & best practices
+- **Assuming `supervisorScope` handles exceptions automatically**: Inside `supervisorScope { launch { error("boom") } }`, sibling coroutines survive *only* if the failing `launch` uses `try/catch` or installs a `CoroutineExceptionHandler`—otherwise the exception still crashes the root handler!
+- **Swallowing `CancellationException` on `deferred.await()`**: Always rethrow `CancellationException` before falling back to defaults.
+- **Writing `CoroutineScope(coroutineContext).launch { }` inside a `suspend` function**: Creates a broken scope detached from waiting and parent cancellation. Always use `coroutineScope { }` or `supervisorScope { }`.
+
+## Internals & performance
+Both `coroutineScope` and `supervisorScope` wrap `$completion` inside lightweight `ScopeCoroutine` / `SupervisorCoroutine` objects and run immediately on the caller's existing dispatcher with zero extra thread-pool switches.
+
+## Interview Q&A
+
+### Q11. What is structured concurrency?
+Structured concurrency is the guarantee that **every coroutine runs inside a defined parent scope**, forming a `Job` hierarchy where the parent controls child lifetimes and waits for children to complete before completing itself.
+
+This brings four practical guarantees:
+1. **Top-down cancellation**: Cancelling a parent `CoroutineScope` (like `viewModelScope` in `onCleared()`) automatically cancels all active child and grandchild coroutines.
+2. **Completion barrier**: A parent scope enters `Completing` and does not return or mark itself `Completed` until every child finishes.
+3. **Predictable error propagation**: Uncaught child failures notify the parent according to `Job` (fail-fast) or `SupervisorJob` (isolated) rules instead of disappearing silently.
+4. **No leaked work**: Background work stops when the owning screen or operation ends, avoiding `GlobalScope` memory leaks and wasted battery.
+
+#### Simple Example
+```kotlin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+suspend fun loadAllSteps() = coroutineScope {
+    launch { delay(100); println("Step 1") }
+    launch { delay(200); println("Step 2") }
+    // coroutineScope waits until both Step 1 and Step 2 complete before returning
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+class SearchViewModel : ViewModel() {
+    private var activeSearch: Job? = null
+
+    fun onQueryChanged(query: String) {
+        activeSearch?.cancel() // Cancels previous child without killing viewModelScope
+        activeSearch = viewModelScope.launch {
+            delay(300)
+            println("Searching for $query")
+        }
+        // When user exits screen permanently, viewModelScope.cancel() cancels activeSearch automatically
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+// Production rule: never use GlobalScope for work outliving a screen.
+// Inject an explicit supervised ApplicationScope that can be controlled in tests and teardown.
+class AnalyticsDispatcher(
+    ioDispatcher: CoroutineDispatcher
+) {
+    private val appScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    fun trackOrderCompleted(orderId: String) {
+        appScope.launch {
+            // Survives screen close, isolated from sibling failures, cancellable in tests
+            uploadMetric(orderId)
+        }
+    }
+
+    fun shutdown() {
+        appScope.cancel()
+    }
+
+    private suspend fun uploadMetric(orderId: String) {}
+}
+```
+
+---
+
+### Q13. What is the difference between `coroutineScope` and `supervisorScope`?
+Both `coroutineScope` and `supervisorScope` create a structured concurrency boundary that inherits the outer context and suspends until all child coroutines finish. They differ purely in **failure policy**:
+- **`coroutineScope`** uses a standard `Job`: if any child fails (with a non-`CancellationException`), the scope immediately **cancels all sibling children** and rethrows the exception to the caller. Use it when sub-tasks depend on one another (all-or-nothing).
+- **`supervisorScope`** uses a `SupervisorJob` (`childCancelled()` returns `false`): if one child fails, **sibling coroutines keep running** unaffected. Use it for independent dashboard sections where partial failure is acceptable.
+
+Remember two critical subtleties: `supervisorScope` does **not** swallow exceptions automatically (you still need `try/catch` inside `launch` or around `deferred.await()`, or a `CoroutineExceptionHandler` on child `launch`), and throwing directly in the **`supervisorScope` block body itself** still cancels every child inside it.
+
+#### Simple Example
+```kotlin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+
+suspend fun isolatedTasks() = supervisorScope {
+    launch {
+        try {
+            error("Task A failed")
+        } catch (e: Exception) {
+            println("Handled Task A: ${e.message}")
+        }
+    }
+    launch {
+        delay(100)
+        println("Task B completed safely")
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
+
+data class HomeUiData(val banners: List<String>, val loyaltyPoints: Int?)
+
+suspend fun loadHomeDashboard(api: HomeApi): HomeUiData = supervisorScope {
+    val banners = async { api.getBanners() } // Mandatory
+    val loyalty = async { api.getLoyaltyPoints() } // Optional widget
+
+    val points = try {
+        loyalty.await()
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Exception) {
+        null // Degrades widget gracefully without cancelling banners
+    }
+    HomeUiData(banners.await(), points)
+}
+
+interface HomeApi {
+    suspend fun getBanners(): List<String>
+    suspend fun getLoyaltyPoints(): Int
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+
+// Subtle trap:
+// 1. Failing child `async` inside supervisorScope does NOT cancel siblings until `.await()` throws into the body!
+// 2. If the body lets an exception escape (e.g. un-caught `d1.await()`), ALL remaining children cancel.
+suspend fun demonstrateBodyThrowTrap(): String = supervisorScope {
+    val slowChild = launch {
+        delay(500)
+        println("Slow child survived only if body doesn't throw")
+    }
+
+    val failingAsync = async<String> {
+        delay(50)
+        throw IllegalStateException("Async failed")
+    }
+
+    val handler = CoroutineExceptionHandler { _, err ->
+        println("Handled child launch error: ${err.message}")
+    }
+    launch(handler) { throw RuntimeException("Launch failed independently") }
+
+    // Safe await prevents failingAsync from tearing down slowChild!
+    runCatching { failingAsync.await() }
+        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+        .getOrElse { "Fallback" }
+        .also { slowChild.join() }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Answers (Q11 & Q13)">
+- **Q11**: "Structured concurrency means every child coroutine is scoped to a parent `Job` that controls its lifetime: parents wait for all children, cancelling a parent cancels all descendants, and errors follow defined propagation rules—preventing background leaks like `GlobalScope`."
+- **Q13**: "Both `coroutineScope` and `supervisorScope` wait for all children to finish, but `coroutineScope` cancels all siblings on any child failure (all-or-nothing), while `supervisorScope` isolates child failures so siblings keep running—provided you still catch or handle child errors properly."
+</Callout>
+
+## Quick revision
+- Structured Concurrency = parent waits for children, downward cancellation, explicit failure policy, zero `GlobalScope` leaks.
+- `coroutineScope` = `Job` (child failure cancels siblings and rethrows).
+- `supervisorScope` = `SupervisorJob` (child failure isolated; throwing in scope body still cancels children).
+- Always rethrow `CancellationException` when catching `await()`.
+
+<QuickCheck
+  question={'Inside `supervisorScope { val d = async { throw IOException() }; launch { delay(500); println("Done") } }`, what happens if you do NOT call `d.await()`?'}
+  options={[
+    'The entire supervisorScope crashes immediately and cancels the launch coroutine',
+    'The launch coroutine finishes and prints "Done", while the exception stays stored inside `d` unless awaited',
+    'Both coroutines deadlock waiting for each other',
+    'supervisorScope automatically converts the IOException to null'
+  ]}
+  correctIndex={1}
+  explanation="Inside supervisorScope, a failing async child does not cancel the parent supervisor or sibling launch coroutines—its exception stays stored in the Deferred until .await() is called."
+/>
+
+## References
+- [Structured Concurrency (Kotlin Docs)](https://kotlinlang.org/docs/coroutines-basics.html#structured-concurrency)
+- [Supervision Scope & Exception Handling](https://kotlinlang.org/docs/exception-handling.html#supervision-scope)

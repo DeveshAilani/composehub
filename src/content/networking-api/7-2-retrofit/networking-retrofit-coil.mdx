@@ -1,0 +1,226 @@
+export const meta = {
+  slug: 'networking-retrofit-coil',
+  title: 'Retrofit & Coil: Type-Safe APIs, Coroutines, Internals & Image Loading',
+  module: '7-2-retrofit',
+  difficulty: 'intermediate',
+  estimatedMinutes: 14,
+  tags: ['retrofit', 'networking', 'api', 'coil', 'asyncimage', 'serialization', 'coroutines', 'internals'],
+  prerequisites: ['networking-http-rest-oauth-multipart', 'mvvm-viewmodel', 'coroutines-flow-integration'],
+  related: ['okhttp-interceptors-pool-pinning', 'room-datastore-persistence', 'error-handling'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 07',
+  guideTopic: '7.2',
+  order: 1,
+}
+
+# Retrofit & Coil: Type-Safe APIs, Coroutines, Internals & Image Loading
+
+## Concept
+Compose itself has **no networking layer**—it only renders state. **Retrofit** acts as a declarative contract translator: you write a Kotlin interface with HTTP annotations, and Retrofit turns each method call into an executable OkHttp request whose JSON response is deserialized into domain DTOs. Meanwhile, **Coil** sits beside Retrofit on the UI side, reusing the shared `OkHttpClient` to download, downsample, and cache product images asynchronously via `AsyncImage`.
+
+<Callout type="memory" title="Memory Hook: Retrofit + Coil Division of Labor">
+- **Retrofit = Declarative API Layer:** Converts Kotlin interfaces (`@GET`, `suspend`) into `OkHttp` calls via **Java dynamic proxies** (`Proxy.newProxyInstance`).
+- **Converter vs CallAdapter:** **`Converter.Factory`** transforms HTTP bodies (`JSON <-> DTO`); **`CallAdapter.Factory`** transforms return shapes (`Call<T> -> Deferred<T>` or custom `ApiResult<T>`).
+- **Suspend safety:** Retrofit's built-in `suspend` support awaits OkHttp's async `enqueue` callback cleanly and cancels the underlying OkHttp `Call` when the coroutine cancels.
+- **Coil in lists:** Always prefer **`AsyncImage`** with painter placeholders over **`SubcomposeAsyncImage`** inside `LazyColumn` / `LazyVerticalGrid`.
+</Callout>
+
+## Why
+Hand-writing `Request.Builder`, URL encoding, query escaping, and JSON parsing per endpoint creates hundreds of lines of error-prone boilerplate. Keeping HTTP calls inside `suspend` Repository functions backed by Retrofit and OkHttp keeps network I/O off the main thread, ties request cancellation to `viewModelScope`, and exposes clean typed failures to the domain layer—while a singleton Coil `ImageLoader` ensures product grids scroll smoothly without decoding oversized bitmaps on the main thread.
+
+## How it works
+
+### 1. Retrofit Fundamentals & Architecture
+Retrofit has a focused, layered architecture built on top of an OkHttp `Call.Factory`:
+1. **`Retrofit` Builder:** Holds the `baseUrl`, `OkHttpClient` (acting as `Call.Factory`), ordered lists of `Converter.Factory` instances, and `CallAdapter.Factory` instances.
+2. **Service Interface:** A Kotlin `interface` annotated with HTTP verbs and parameter bindings.
+3. **`ServiceMethod` Cache:** Lazily parses annotations once per method and caches the compiled `HttpServiceMethod` in a `ConcurrentHashMap`.
+
+### 2. Essential Retrofit Annotations
+- **HTTP Verbs:** `@GET`, `@POST`, `@PUT`, `@PATCH`, `@DELETE`, `@HEAD`.
+- **URL & Query Binding:** `@Path("id")` substitutes `{id}` segments safely; `@Query("page")` and `@QueryMap` append URL-encoded query parameters (passing `null` omits optional query params automatically).
+- **Bodies & Headers:** `@Body` serializes a Kotlin DTO via the configured `Converter.Factory`; `@Header("X-Trace-Id")` and `@HeaderMap` attach per-call headers.
+- **Forms, Multipart & Streaming:** `@FormUrlEncoded` + `@Field` for form submissions; `@Multipart` + `@Part` for file uploads; `@Streaming` on large downloads so Retrofit skips buffering the full `ResponseBody` in memory.
+
+### 3. Converters (`kotlinx.serialization` Built-In)
+Retrofit delegates request/response body serialization to `Converter.Factory`. Since Retrofit 2.11+ (and 3.0), Square ships an official first-party converter artifact (`com.squareup.retrofit2:converter-kotlinx-serialization`):
+- Configure `Json { ignoreUnknownKeys = true; coerceInputValues = true }` so non-breaking backend fields do not crash older app versions.
+- Add `ScalarsConverterFactory` *before* JSON converters if any endpoint returns plain `String` responses; keep general JSON converters **last** in the chain.
+
+### 4. Call Adapters & Interceptors Hook Point
+- **Call Adapters (`CallAdapter.Factory`):** Adapt `Call<T>` into alternative return wrappers. Modern Kotlin codebases rarely need custom adapters because `suspend` functions are supported natively—except when modeling domain-level sealed wrappers (`ApiResult<T>`) uniformly across endpoints via a custom `CallAdapter`.
+- **Interceptors Hook Point:** Retrofit itself does **not** run interceptors—it delegates every request to the `OkHttpClient` passed to `.client(okHttpClient)`. Auth headers, gzip, logging, caching, and token refresh all plug into OkHttp's interceptor pipeline (covered in depth in [OkHttp Internals & Interceptors](/topics/okhttp-interceptors-pool-pinning)).
+
+### 5. Coroutine Integration, Flow Integration & Error Handling
+- **Coroutine Integration (`suspend`):** Under the hood, Retrofit compiles `suspend fun getFrames(): List<ProductDto>` as a `Call<List<ProductDto>>` executed via OkHttp `Call.enqueue` inside `suspendCancellableCoroutine` (`KotlinExtensions.await`). Crucially, `invokeOnCancellation { call.cancel() }` immediately aborts the in-flight socket request if `viewModelScope` cancels when the user navigates away.
+- **Flow Integration:** Retrofit does not natively stream JSON arrays as `Flow<T>` out of the box. Instead, expose a `Flow<UiState<T>>` in your Repository that wraps `suspend` calls (`flow { emit(api.getFrames()) }.flowOn(...)`) or observes Room while Retrofit refreshes the database in the background.
+- **Error Handling (`HttpException` vs `IOException` vs `CancellationException`):**
+  - Returning `T` directly from a `suspend` function throws `HttpException` on non-`2xx` codes (`4xx`/`5xx`).
+  - Returning `Response<T>` lets you inspect `response.code()` and `response.errorBody()` without throwing on `4xx`/`5xx`.
+  - Network drops, timeouts, and DNS errors throw `IOException`.
+  - **Golden coroutine rule:** When wrapping calls in `try/catch` or `runCatching`, **always rethrow `CancellationException`** so structured concurrency is never broken.
+
+### 6. Retrofit Internals (`Proxy.newProxyInstance()` & `ServiceMethod`)
+When you call `retrofit.create(LenskartApi::class.java)`:
+1. Retrofit invokes Java's `Proxy.newProxyInstance(classLoader, arrayOf(service), InvocationHandler)` to generate an in-memory runtime implementation of your interface.
+2. When any interface method is invoked, `InvocationHandler.invoke()` checks a `ConcurrentHashMap<Method, ServiceMethod<?>>` cache.
+3. On cache miss, `RequestFactory.parseAnnotations()` inspects HTTP annotations, parameter types, and generic return type (`Type` via reflection once), picks a matching `Converter` and `CallAdapter` (or `SuspendForBody`), and builds a reusable `HttpServiceMethod`.
+4. Each call constructs an `OkHttpCall` wrapping `RequestFactory.create(args)` and dispatches asynchronously through `okHttpClient.newCall(request)`.
+
+### 7. Loading Images Efficiently with Coil (`AsyncImage` vs `SubcomposeAsyncImage`)
+Coil pairs tightly with Compose and OkHttp:
+- **Automatic Downsampling & Lifecycle Cancellation:** `AsyncImage` measures the Composable's exact layout constraints, decodes the bitmap downsampled to those pixel bounds (`inSampleSize`) off the main thread, caches both memory and disk layers, and cancels in-flight downloads the instant a list item scrolls off-screen.
+- **`AsyncImage` vs `SubcomposeAsyncImage`:** `SubcomposeAsyncImage` runs a `SubcomposeLayout` pass for every item so you can pass `@Composable` loading/error slots—noticeably slower inside fast-scrolling `LazyColumn` or `LazyVerticalGrid` lists. Use `AsyncImage` with `painterResource` / lightweight `Painter` placeholders instead.
+- **Singleton `ImageLoader`:** In Coil 3, implement `SingletonImageLoader.Factory` on your `Application` class (with `coil-network-okhttp` sharing your app's `OkHttpClient`) so every screen shares one memory cache and disk cache.
+
+## Code example
+```kotlin
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.ResponseBody
+import retrofit2.HttpException
+import retrofit2.Retrofit
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import retrofit2.http.GET
+import retrofit2.http.Path
+import retrofit2.http.Query
+import retrofit2.http.Streaming
+import java.io.IOException
+
+@Serializable
+data class ProductDto(
+    val id: Long,
+    val title: String,
+    @SerialName("price_inr") val priceInr: Int,
+    @SerialName("image_url") val imageUrl: String
+)
+
+interface LenskartApi {
+    @GET("v1/catalog/frames")
+    suspend fun getFrames(
+        @Query("category") category: String?,
+        @Query("page") page: Int = 1
+    ): List<ProductDto>
+
+    @GET("v1/frames/{id}")
+    suspend fun getFrameDetail(@Path("id") id: Long): ProductDto
+
+    @Streaming
+    @GET
+    suspend fun downloadCatalogAsset(@retrofit2.http.Url fileUrl: String): ResponseBody
+}
+
+fun provideLenskartApi(okHttpClient: OkHttpClient): LenskartApi {
+    val json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+    }
+    return Retrofit.Builder()
+        .baseUrl("https://api.example.com/")
+        .client(okHttpClient)
+        .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+        .build()
+        .create(LenskartApi::class.java)
+}
+
+class CatalogRepository(
+    private val api: LenskartApi
+) {
+    suspend fun fetchFrames(category: String?): Result<List<Product>> = try {
+        val frames = api.getFrames(category).map { dto ->
+            Product(
+                id = dto.id,
+                name = dto.title,
+                price = dto.priceInr,
+                imageUrl = dto.imageUrl
+            )
+        }
+        Result.success(frames)
+    } catch (e: CancellationException) {
+        throw e // Preserve structured concurrency cancellation
+    } catch (e: HttpException) {
+        Result.failure(IllegalStateException("HTTP ${e.code()}: ${e.message()}", e))
+    } catch (e: IOException) {
+        Result.failure(e)
+    }
+}
+
+@Composable
+fun FrameImage(
+    imageUrl: String,
+    contentDescription: String,
+    modifier: Modifier = Modifier
+) {
+    AsyncImage(
+        model = ImageRequest.Builder(LocalContext.current)
+            .data(imageUrl)
+            .crossfade(true)
+            .build(),
+        contentDescription = contentDescription,
+        placeholder = painterResource(R.drawable.frame_placeholder),
+        error = painterResource(R.drawable.frame_fallback),
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+    )
+}
+```
+
+<Callout type="lenskart">
+On Lenskart's catalog grid, Coil automatically downsamples high-res product photos to the exact pixel bounds measured by `AsyncImage`, shares one memory and disk cache across tabs, and cancels in-flight downloads the instant a user scrolls a card off-screen.
+</Callout>
+
+## Common mistakes & Best practices
+- **Calling Retrofit inside `LaunchedEffect` directly from a `@Composable`:** Ties network requests to UI composition instead of `ViewModel`, causing duplicate calls on rotation. Keep Retrofit behind Repository + `ViewModel`.
+- **Swallowing `CancellationException` in `try/catch (e: Exception)` or `runCatching`:** Breaks coroutine cancellation when navigating away. Always rethrow `CancellationException`.
+- **Creating a new `Retrofit` or `ImageLoader` per screen:** Rebuilding `Retrofit` discards the `ServiceMethod` reflection cache, while creating a new `ImageLoader` inside a `@Composable` destroys shared memory/disk caches. Provide both as singletons via Hilt or `SingletonImageLoader.Factory`.
+- **Using `SubcomposeAsyncImage` inside `LazyColumn` / `LazyVerticalGrid`:** `SubcomposeLayout` per cell harms 60/120fps scroll performance; stick to `AsyncImage` with `Painter` placeholders.
+- **Wrapping Retrofit `suspend` functions in `withContext(Dispatchers.IO)` unnecessarily:** `suspend` Retrofit functions already execute asynchronously via OkHttp's dispatcher callbacks (`enqueue`) without blocking the calling thread—though mapping huge JSON responses or streaming files to disk still belongs on `Dispatchers.IO` or `Default`.
+
+## Internals & performance
+- **Zero-reflection repeat calls:** Even though `Retrofit.create()` uses `Proxy.newProxyInstance` and inspects `Method` annotations lazily, it caches the parsed `ServiceMethod` once per endpoint signature, making subsequent API calls allocate only a light `Request` and `OkHttpCall`.
+- **Kotlinx Serialization vs Reflection Converters:** Pairing Retrofit with `converter-kotlinx-serialization` avoids runtime reflection adapters altogether—important for ProGuard/R8 shrinking and fast cold starts.
+- **Coil Memory & Disk Pooling:** Sharing the same `OkHttpClient` between Retrofit and Coil (`OkHttpNetworkFetcherFactory`) lets image requests reuse warm HTTP/2 connections instead of opening a separate socket pool.
+
+## Quick revision
+- **Retrofit role:** Translates annotated Kotlin interfaces into OkHttp `Call`s using `Proxy.newProxyInstance()` and a cached `ServiceMethod` lookup.
+- **Converters & Adapters:** `Converter.Factory` (`kotlinx.serialization`) handles body parsing; `CallAdapter.Factory` adapts call wrappers (`suspend` handles coroutine cancellation natively).
+- **Error safety:** Differentiate `HttpException`, `IOException`, and always rethrow `CancellationException`.
+- **Coil optimization:** Use a singleton `ImageLoader` sharing your `OkHttpClient` and prefer `AsyncImage` over `SubcomposeAsyncImage` inside lazy lists.
+
+<QuickCheck
+  question={'Why should you prefer AsyncImage over SubcomposeAsyncImage inside a LazyColumn or LazyVerticalGrid?'}
+  options={[
+    "SubcomposeAsyncImage cannot load HTTPS URLs",
+    "AsyncImage avoids per-item subcomposition overhead, keeping scrolling smooth at 60/120fps",
+    "AsyncImage caches JSON responses in Room automatically",
+    "SubcomposeAsyncImage does not support ContentScale.Crop"
+  ]}
+  correctIndex={1}
+  explanation={'SubcomposeAsyncImage introduces SubcomposeLayout per row/cell for composable placeholders, which is noticeably slower during rapid LazyColumn or Grid scrolling than AsyncImage with Painter placeholders.'}
+/>
+
+## References
+- [Retrofit Official Documentation](https://square.github.io/retrofit/)
+- [Retrofit Kotlinx Serialization Converter](https://github.com/square/retrofit/tree/trunk/retrofit-converters/kotlinx-serialization)
+- [Coil for Jetpack Compose](https://coil-kt.github.io/coil/compose/)

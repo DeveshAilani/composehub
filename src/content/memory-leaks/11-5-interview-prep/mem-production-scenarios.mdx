@@ -1,0 +1,143 @@
+export const meta = {
+  slug: 'mem-production-scenarios',
+  title: 'Production Memory Playbooks: GC Thrashing, Leak Triage, Heap Dumps & Field OOMs',
+  module: '11-5-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 12,
+  tags: ['production-memory', 'applicationexitinfo', 'oom', 'lmkd', 'heap-dump', 'playbook'],
+  prerequisites: ['mem-heap-gc-references', 'mem-leaks-oom-scenarios', 'mem-leakcanary-profiler-hprof'],
+  related: ['mem-bitmap-collections-tuning', 'coroutines-android-anr-leak-prevention', 'performance-optimization'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 11',
+  guideTopic: '11.5',
+  order: 1,
+}
+
+# Production Memory Playbooks: GC Thrashing, Leak Triage, Heap Dumps & Field OOMs
+
+## Concept
+Real production memory incidents rarely show up cleanly as one textbook `OutOfMemoryError` stack trace. Often the user experiences scroll jank from **GC thrashing**, or the app silently restarts cold because Linux **`lmkd`** killed it in the background without triggering `Thread.UncaughtExceptionHandler`. This playbook pulls together GC, leak, heap dump, and field telemetry workflows from Lessons `11.1`–`11.4` into actionable production debugging steps.
+
+<Callout type="memory" title="Memory Hook: Field Memory Incidents Beyond Crashlytics">
+1. **Java OOM != All Memory Deaths:** Linux `lmkd` kills (`REASON_LOW_MEMORY`) bypass Java crash handlers completely—inspect **`ApplicationExitInfo`** on next launch!
+2. **GC Jank Pattern:** Sawtooth memory graph + `Explicit` / `Alloc` GC pauses in Perfetto = hot-path allocation churn or near-full heap.
+3. **Heap Dump Triage Rule:** Check **Dominator Tree Retained Size** first, then trace **Path to GC Roots** (and compare `Native` + `Graphics` separately from Java heap).
+</Callout>
+
+## Why
+Senior/Lead Android engineers own **Android Vitals** (`Excessive background kills`, `Slow/Frozen frames`, `Native & Java OOMs`) across millions of heterogeneous OEM devices—including low-RAM Android Go phones where 256 MB Java heaps and tight zRAM limits expose subtle leaks and oversized assets immediately.
+
+## How it works
+
+### 1. Garbage Collection & Churn Triage Playbook
+*(Deep dive & `Q53` covered in [Memory Fundamentals & ART GC](/topics/mem-heap-gc-references))*
+- **Symptom:** App doesn't crash, yet scrolling stutters (`P90 > 16.6 ms`) and Logcat/Perfetto shows frequent `AllocSpace` or `CollectorTransition` GC slices.
+- **Root Causes:**
+  1. Heap is operating near `Runtime.maxMemory()` (`> 85%` full), forcing ART Generational CC/CMC into repeated full-heap collections (**GC thrashing**).
+  2. High allocation rate inside `onDraw`, `LazyColumn` items, or `Flow` mappers (`Enum.values()`, boxed `Array<Int>`, capturing lambdas).
+- **Playbook Fix:** Profile a `profileable` release build in Perfetto (`heapprofd`), move allocations out of frame paths, bound `LruCache`s below `maxMemory() / 8`, and evict UI caches in `onTrimMemory(TRIM_MEMORY_UI_HIDDEN)`.
+
+### 2. Rapid Memory Leak Triage Matrix
+*(Deep dive & `Q29` covered in [Memory Leaks vs OOM & Classic Leak Patterns](/topics/mem-leaks-oom-scenarios))*
+
+| Suspect Object in `.hprof` | Most Likely Culprit | Immediate Production Fix |
+|---|---|---|
+| Multiple **`Activity`** instances | Singleton/static `Context`, unremoved `Handler`, uncancelled `GlobalScope`, `inner class` callback | Pass `applicationContext`, static `Handler` + `WeakReference` + `removeCallbacksAndMessages(null)`, lifecycle scopes |
+| Destroyed **`Fragment` View** (`DecorView` / `RecyclerView`) | `_binding` not cleared in `onDestroyView()`, or collecting `lifecycleScope` instead of `viewLifecycleOwner` | Null `_binding = null` in `onDestroyView()`; use `viewLifecycleOwner.lifecycleScope` |
+| Retained **`ViewModel`** | Passed `ViewModel` or `ViewModelStoreOwner` into a long-lived singleton or non-UI scope | Inject dependencies via Hilt/constructor; never pass `ViewModel` to global registries |
+| Stuck **`Compose` / `AndroidComposeView`** | Unregistered listener inside composition or non-disposed `DisposableEffect` | Register/unregister system callbacks strictly inside `DisposableEffect` + `onDispose {}` |
+| Growing **`Thread` / `Coroutine`** count | Unbounded `Executors.newCachedThreadPool()` or leaked `CoroutineScope(Job())` | Use shared bounded dispatchers/pools and structured cancellation (`viewModelScope`, `close()`) |
+
+### 3. Heap Dump Analysis Playbook
+*(Deep dive & `Q54` covered in [Leak Detection: LeakCanary, Profiler & HPROF](/topics/mem-leakcanary-profiler-hprof))*
+1. **Validate the symptom:** Confirm monotonic growth across repeated open/exit + Force GC cycles rather than a single high-water working set.
+2. **Open `.hprof` in Android Studio Profiler or Eclipse MAT (`hprof-conv`):**
+   - Check **`Activity` / `Fragment` class instance counts** (`> 1` for single-instance screens signals a leak immediately).
+   - Sort the **Dominator Tree** by **Retained Size** to spot the top 3 memory owners.
+   - Trace **Path to GC Roots** (excluding weak/soft/phantom links) to pinpoint the exact field retaining the dead subgraph.
+3. **Never forget Native/Graphics:** If Java heap is small (`< 40 MB`) yet `dumpsys meminfo` shows `300+ MB` PSS, examine **Native** (`Bitmap` pixels, WebView, ExoPlayer, PDF/Camera NDK buffers) and **Graphics** (`GraphicBuffer` / RenderThread surfaces).
+
+### 4. Production Memory Issues & Field Telemetry
+- **Tracking Silent `lmkd` Kills with `ApplicationExitInfo` (API 30+):** When Linux `lmkd` kills your app due to memory pressure, Crashlytics/Firebase sees nothing unless you query `ActivityManager.getHistoricalProcessExitReasons()` on the next cold start! Log `REASON_LOW_MEMORY`, `REASON_EXCESSIVE_RESOURCE_USAGE`, `pss`, and `rss` alongside the **last visited screen breadcrumb** so you know *which screen* pushed users into `lmkd` kills.
+- **Safe Non-Production / Dogfood Heap Capture:** Never run full LeakCanary in Play Store production builds (heap dumps pause the app). Instead:
+  - Run LeakCanary in debug + internal dogfood/QA builds, streaming Shark summaries (`OnHeapAnalyzedListener`) to Slack/Firebase.
+  - In automated Jetpack Macrobenchmark / Espresso CI gates, fail PRs if `MemoryUsageMetric` regresses or `FailTestOnLeakRunListener` flags a leak.
+- **Reacting cleanly to `onTrimMemory()`:** On Android 14+, clear heavy UI image/preview caches on `TRIM_MEMORY_UI_HIDDEN` and clear all non-essential memory caches on `TRIM_MEMORY_BACKGROUND` so your cached PSS stays low and survives app-switching longer.
+
+## Code example
+```kotlin
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
+import android.content.Context
+import android.os.Build
+
+data class FieldMemoryKillReport(
+    val reason: String,
+    val pssKb: Long,
+    val rssKb: Long,
+    val description: String,
+    val timestampMs: Long
+)
+
+// Production telemetry helper (API 30+): captures silent lmkd / low-memory kills on next cold start
+fun inspectPreviousMemoryKills(context: Context): List<FieldMemoryKillReport> {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
+
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    val exits = am.getHistoricalProcessExitReasons(context.packageName, 0, 10)
+
+    return exits.filter { info ->
+        info.reason == ApplicationExitInfo.REASON_LOW_MEMORY ||
+            info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+            info.reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE
+    }.map { info ->
+        val reasonLabel = when (info.reason) {
+            ApplicationExitInfo.REASON_LOW_MEMORY -> "LMKD_LOW_MEMORY"
+            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RESOURCE_USAGE"
+            ApplicationExitInfo.REASON_CRASH_NATIVE -> "NATIVE_CRASH_OR_OOM"
+            else -> "OTHER_${info.reason}"
+        }
+        FieldMemoryKillReport(
+            reason = reasonLabel,
+            pssKb = info.pss,
+            rssKb = info.rss,
+            description = info.description.orEmpty(),
+            timestampMs = info.timestamp
+        )
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Looking only at Crashlytics OOM rate:** Many low-RAM devices suffer silent `lmkd` kills (`ApplicationExitInfo.REASON_LOW_MEMORY`) before an `OutOfMemoryError` ever throws—monitor both!
+- **Shipping LeakCanary enabled in release builds:** Causes UI pauses during `.hprof` dumps for real users. Use `debugImplementation` (or `leakcanary-android-release` only for controlled internal beta cohorts with strict sampling).
+- **Testing memory only on flagship 12–16 GB RAM devices:** Always verify navigation memory and bitmap limits on 2–4 GB RAM emulators or low-tier physical devices where `memoryClass` and `lmkd` thresholds are strict.
+- **Forgetting to attach screen/feature breadcrumbs to `ApplicationExitInfo`:** Knowing `REASON_LOW_MEMORY` happened at `pss = 480 MB` becomes 10× more actionable when paired with the user's last active route (`CheckoutCameraScreen`).
+
+## Internals & performance
+`ApplicationExitInfo.getPss()` and `getRss()` report the process memory footprint measured around exit time in kilobytes. Comparing `pss` distributions across releases in analytics lets platform teams catch silent native/bitmap memory regressions (like a PDF/AR/WebView SDK update adding +120 MB RSS) within hours of a staged rollout.
+
+## Quick revision
+- **GC Thrashing:** High allocation rate or >85% full heap causing frequent pauses—verify with `profileable` Release + Perfetto `heapprofd`.
+- **Leak Triage:** Compare before/after navigation + Force GC; inspect `Dominator Tree` Retained Size and `Path to GC Roots`.
+- **Silent Production Kills:** Query **`ApplicationExitInfo`** (`REASON_LOW_MEMORY`) on cold start to capture `lmkd` evictions missed by Java crash reporters.
+- **Prevention Loop:** Gate PRs with CI leak tests (`FailTestOnLeakRunListener`) and `Macrobenchmark` `MemoryUsageMetric`.
+
+<QuickCheck
+  question={'Users on 3 GB RAM phones report your app restarts from scratch whenever they switch to a camera or browser app and return, yet Crashlytics shows zero OutOfMemoryError crashes. What API lets you verify if Linux lmkd killed your process?'}
+  options={[
+    'Thread.setDefaultUncaughtExceptionHandler',
+    'ActivityManager.getHistoricalProcessExitReasons() inspecting ApplicationExitInfo.REASON_LOW_MEMORY',
+    'System.gc() return code check',
+    'Runtime.getRuntime().totalMemory() inside onCreate()'
+  ]}
+  correctIndex={1}
+  explanation="When Linux lmkd kills a backgrounded process due to memory pressure, the Java runtime cannot run an UncaughtExceptionHandler. On Android 11+ (API 30+), ApplicationExitInfo surfaces REASON_LOW_MEMORY along with PSS/RSS metrics on the next launch."
+/>
+
+## References
+- [`ApplicationExitInfo` (Android Developers)](https://developer.android.com/reference/android/app/ApplicationExitInfo)
+- [Memory Overview & `lmkd` Diagnostics](https://developer.android.com/topic/performance/memory-overview)
+- [LeakCanary Running in Release / CI Builds](https://square.github.io/leakcanary/recipes/)

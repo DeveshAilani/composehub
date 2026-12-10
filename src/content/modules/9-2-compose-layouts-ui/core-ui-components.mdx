@@ -1,0 +1,178 @@
+export const meta = {
+  slug: 'core-ui-components',
+  title: 'Core UI Elements: Text, Image, Button, Card & Surface',
+  module: '9-2-compose-layouts-ui',
+  difficulty: 'beginner',
+  estimatedMinutes: 9,
+  tags: ['text', 'image', 'icon', 'button', 'card', 'surface', 'ui'],
+  prerequisites: ['compose-basics', 'compose-setup-preview'],
+  related: ['user-input-forms', 'layouts-scaffold'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.2',
+  order: 1,
+}
+
+# Core UI Elements: `Text`, `Image`, `Button`, `Card`, and `Surface`
+
+## Concept
+Jetpack Compose replaces XML widgets (`TextView`, `ImageView`, `MaterialButton`, `CardView`) with composable building blocks driven by the **Slot API** pattern (`content: @Composable () -> Unit`). Instead of memorizing dozens of XML attributes, you compose focused primitives inside `Row`, `Column`, `Button`, `Card`, and `Surface`.
+
+## Why
+Slot-based UI components let you place any layout—icons, loading indicators, badges, or stacked text—inside buttons and cards without subclassing views or writing custom XML styles for every variation.
+
+<PhoneMockup
+  variant="lenskart-card"
+  title="Lenskart Product Card Output"
+  caption="Built with Card, Surface, Icon, Text, AnnotatedString, and local remember state for the wishlist heart button."
+/>
+
+## Essential UI Building Blocks
+
+### 1. `Text` & `AnnotatedString` (Rich Styled Text)
+```kotlin
+@Composable
+fun PriceBadge(mrp: Int, offerPrice: Int) {
+    val styledPrice = buildAnnotatedString {
+        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Color(0xFF059669))) {
+            append("₹$offerPrice ")
+        }
+        withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = Color.Gray)) {
+            append("₹$mrp")
+        }
+    }
+    Text(
+        text = styledPrice,
+        style = MaterialTheme.typography.titleMedium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+```
+
+### 2. `Image` & `Icon`
+- **`Image`**: Renders multi-color photos, bitmaps, and illustrations (`painterResource` or Coil's `AsyncImage`) with `ContentScale`.
+- **`Icon`**: Renders single-color vector glyphs (`Icons.Rounded.*`) tinted automatically using `LocalContentColor`.
+
+```kotlin
+@Composable
+fun FrameThumbnail(isWishlisted: Boolean, onToggle: () -> Unit) {
+    Box {
+        Image(
+            painter = painterResource(R.drawable.vincent_chase_air),
+            contentDescription = "Vincent Chase Air Matte Black Frame",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(160.dp)
+                .clip(RoundedCornerShape(12.dp))
+        )
+        IconButton(
+            onClick = onToggle,
+            modifier = Modifier.align(Alignment.TopEnd)
+        ) {
+            Icon(
+                imageVector = if (isWishlisted) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                contentDescription = if (isWishlisted) "Remove from wishlist" else "Add to wishlist",
+                tint = if (isWishlisted) Color.Red else Color.DarkGray
+            )
+        }
+    }
+}
+```
+
+### 3. `Button` Variants, `Card`, and `Surface`
+- **`Button`** (filled high-emphasis), **`OutlinedButton`** (medium), **`TextButton`** (low-emphasis).
+- **`Surface`** sets background color, shape clipping, tonal/shadow elevation, touch blocking, and updates `LocalContentColor` via `contentColorFor(color)` so nested `Text` and `Icon` contrast cleanly in Light and Dark themes.
+- **`Card` / `ElevatedCard`** wraps `Surface` with Material 3 shape and elevation defaults.
+
+```kotlin
+@Composable
+fun LenskartEyewearCard(
+    name: String,
+    subtitle: String,
+    offerPrice: Int,
+    mrp: Int,
+    onAddToCart: () -> Unit
+) {
+    ElevatedCard(
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text(
+                    text = "3D TRY-ON",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(name, style = MaterialTheme.typography.titleMedium)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PriceBadge(mrp = mrp, offerPrice = offerPrice)
+                Button(onClick = onAddToCart) {
+                    Icon(
+                        imageVector = Icons.Outlined.ShoppingBag,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add")
+                }
+            }
+        }
+    }
+}
+```
+
+<Callout type="lenskart">
+In the product card above, `Surface` wraps the `"3D TRY-ON"` badge. Because `Surface` provides `LocalContentColor` matching `onSecondaryContainer`, the inner `Text` adapts automatically across Light and Dark themes without hardcoding hex colors.
+</Callout>
+
+## Common mistakes
+- **Hardcoding `Color.Black` on `Text`:** Breaks Dark Mode. Omit `color` inside `Surface` or use `MaterialTheme.colorScheme.onSurface`.
+- **Using `Image` instead of `Icon` for UI glyphs:** `Image` does not inherit `LocalContentColor` tinting automatically.
+- **Squeezing buttons off-screen inside a `Row`:** Give flexible `Text` `Modifier.weight(1f)` + `maxLines = 1` + `overflow = TextOverflow.Ellipsis` so trailing prices and buttons keep their width.
+- **Omitting `contentDescription`:** Pass `null` only for decorative icons paired with explicit text labels; always provide descriptive labels for standalone icon buttons and product photos.
+
+## Try It Yourself
+Build a `GoldMembershipBanner` composable using `Card`, a `Row`, an `Icon(Icons.Rounded.Verified)`, two stacked `Text` lines (`"Lenskart Gold"`, `"Buy 1 Get 1 Free on Frames"`), and an `OutlinedButton("Join Now")`.
+
+<QuickCheck
+  question="What extra behavior does Surface provide compared to a plain Box with Modifier.background()?"
+  options={[
+    "Surface adds lazy scrolling automatically",
+    "Surface handles shape clipping, elevation, border, touch blocking, and updates LocalContentColor",
+    "Surface turns off recomposition for child composables",
+    "Surface automatically saves UI state across process death"
+  ]}
+  correctIndex={1}
+  explanation="Surface sets LocalContentColor based on its background color, clips content to its shape, applies tonal/shadow elevation, and prevents click-through to elements behind it."
+/>
+
+## Quick revision
+- Slot APIs (`Button { ... }`, `Card { ... }`) let you compose arbitrary children instead of rigid attributes.
+- Use `buildAnnotatedString` for multi-style inline text like offer price + strikethrough MRP.
+- `Surface` provides background, clipping, elevation, touch interception, and `LocalContentColor`.
+- Pair `Modifier.weight(1f)` and `TextOverflow.Ellipsis` to protect adjacent buttons inside `Row`.
+
+## References
+- [Text in Compose](https://developer.android.com/develop/ui/compose/text)
+- [Material Components](https://developer.android.com/develop/ui/compose/components)
+- [Images and graphics](https://developer.android.com/develop/ui/compose/graphics/images/loading)

@@ -1,0 +1,278 @@
+export const meta = {
+  slug: 'mem-leaks-oom-scenarios',
+  title: 'Memory Leaks vs OutOfMemoryError & Every Classic Android Leak Pattern',
+  module: '11-2-memory-leaks',
+  difficulty: 'intermediate',
+  estimatedMinutes: 15,
+  tags: ['memory-leak', 'oom', 'activity-leak', 'fragment', 'handler', 'coroutines', 'context', 'Q29'],
+  prerequisites: ['mem-heap-gc-references'],
+  related: ['mem-leakcanary-profiler-hprof', 'coroutines-android-anr-leak-prevention', 'oop-pillars-abstract-vs-interface'],
+  isImportant: true,
+  interviewQuestions: ['Q29'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 11',
+  guideTopic: '11.2',
+  order: 1,
+}
+
+# Memory Leaks vs `OutOfMemoryError` & Every Classic Android Leak Pattern
+
+## Concept
+A **memory leak** happens when an object outlives its intended lifecycle because an accidental strong reference path connects it to a **GC Root**—preventing ART from reclaiming it. An **`OutOfMemoryError` (OOM)** is a runtime allocation failure thrown when the process cannot satisfy a memory request within its heap or address-space budget.
+
+<Callout type="memory" title="Memory Hook: Retention Bug vs Allocation Failure">
+1. **Memory Leak = Retention problem:** The object is dead logically (`Activity` finished, Fragment View destroyed), yet stays strongly reachable from a GC Root (`static`, thread, `MessageQueue`, singleton).
+2. **`OutOfMemoryError` = Allocation failure:** Can happen **with** leaks (accumulated rotated `Activity`s fill the heap) OR **without** leaks (loading an unscaled 4K bitmap array or spawning thousands of threads).
+</Callout>
+
+## Why
+Every leaked `Activity` retains its entire `Window`, `DecorView`, view tree, adapters, and local drawables—easily `5–30 MB` per screen rotation or navigation cycle. On mid-range Android devices with 192–256 MB Java heap limits, just a handful of leaked screens degrade GC pause times into visible jank before crashing the app with `OutOfMemoryError` or causing Linux `lmkd` termination in the background.
+
+## How it works
+
+### 1. Memory Leaks vs `OutOfMemoryError` (OOM)
+
+| Aspect | Memory Leak | `OutOfMemoryError` (OOM) |
+|---|---|---|
+| **Root Definition** | Unneeded object remains strongly reachable from a GC Root | Process cannot allocate requested heap/native memory or thread stack |
+| **Immediate Crash?** | No—ramps up retained memory silently over time | Yes—throws `java.lang.OutOfMemoryError` (`Fatal Exception`) or native abort |
+| **Relationship** | Repeated leaks shrink free headroom and **cause** OOM later | Can occur **without any leak** (e.g., giant `ByteArray`, un-sampled bitmap, infinite list) |
+| **Main OOM Varieties** | `Activity`, Fragment View, `Handler`, Listener, Scope leaks | Java heap exhausted, `pthread_create` failed (too many threads), Native/ashmem exhaustion |
+
+### 2. All 8 Classic Android Leak Patterns & Exact Fixes
+
+1. **Activity Memory Leak:** Passing `this` (`Activity`) to a long-lived manager, analytics singleton, or background callback that survives `finish()` or configuration changes. Fix: pass `applicationContext` or clear references in `onDestroy()`.
+2. **Fragment Memory Leak (View Binding Trap):** When a Fragment enters the back stack, `onDestroyView()` runs and its `View` hierarchy is destroyed, **but the `Fragment` instance remains alive**. Holding `private var binding: FragmentHomeBinding?` without setting `_binding = null` in `onDestroyView()` leaks the entire `View` tree on every back-stack push!
+3. **Context Memory Leak:** Using `Activity` Context for database builders, Retrofit/Coil singletons, or dependency graphs instead of `Application` Context (`context.applicationContext`). Rule of thumb: use `Activity` Context only for UI inflation/theming/dialogs bound strictly to that screen's lifecycle.
+4. **Static Reference Leak:** Storing a `View`, `Drawable`, `Activity`, or non-application `Context` inside a Java `static` field, Kotlin `object`, or `companion object`. Static class metadata is a permanent **GC Root** for the life of the process.
+5. **Listener and Callback Leak:** Registering listeners on global or system registries (`SensorManager`, `LocationManager`, `ConnectivityManager.NetworkCallback`, `BroadcastReceiver`, `ViewTreeObserver`) without symmetrical unregistration in `onStop()` or `onDestroy()`.
+   - *Subtle `SharedPreferences` edge case:* `SharedPreferences` stores listeners in a `WeakHashMap`, so registering a temporary inline lambda gets GC'd prematurely unless stored in a field—while holding a strong `Activity` reference in a regular `CopyOnWriteArrayList` registry leaks the `Activity`.
+6. **Handler Memory Leak:** Declaring a non-static `inner` or anonymous `Handler` inside an `Activity` holds an implicit `this$0` reference to the outer `Activity`. Posting `handler.postDelayed(runnable, 60_000)` puts a `Message` (whose `.target` points to `Handler` and `.callback` points to `Runnable`) into the **Main `Looper`'s `MessageQueue`**, keeping the `Activity` alive until the message executes. Fix: use a top-level/`static` class with `WeakReference<Activity>` AND call `handler.removeCallbacksAndMessages(null)` in `onDestroy()`.
+7. **Coroutine Scope Leak:** Launching work in `GlobalScope` or an uncancelled custom `CoroutineScope(SupervisorJob() + Dispatchers.IO)` that captures a `View` or `Activity`, or launching UI-bound coroutines inside a Fragment's `lifecycleScope` instead of **`viewLifecycleOwner.lifecycleScope`** (remember to pair with `repeatOnLifecycle(Lifecycle.State.STARTED)`).
+8. **Anonymous Inner Class & Capturing Lambda Leak:** In Java/Kotlin, a non-static `inner class` or anonymous `object : Runnable { ... }` / capturing lambda implicitly stores a synthetic **`this$0`** field pointing to the enclosing `Activity` or `Fragment`. If passed to an executor or long-lived listener, the outer screen leaks even if you never explicitly type `this@MainActivity`.
+
+## Code example
+```kotlin
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import androidx.fragment.app.Fragment
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
+
+// 1. Leak-free Fragment: clears ViewBinding in onDestroyView() + scopes UI flows to viewLifecycleOwner
+class OrderHistoryFragment : Fragment() {
+    private var _binding: OrderBinding? = null
+    private val binding get() = _binding!!
+
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
+        _binding = OrderBinding(container)
+        return binding.root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        // Always use viewLifecycleOwner (not Fragment's lifecycleScope) for View-bound collection
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                // Collect StateFlow safely while View is STARTED
+            }
+        }
+    }
+
+    override fun onDestroyView() {
+        // Detach adapters/listeners first, then null out binding so the View tree can be GC'd
+        _binding = null
+        super.onDestroyView()
+    }
+}
+
+// 2. Leak-free Handler: static/nested class (no 'inner') + WeakReference + removeCallbacksAndMessages
+class SafeTimeoutHandler(target: TimeoutHost) : Handler(Looper.getMainLooper()) {
+    private val hostRef = WeakReference(target)
+
+    fun scheduleSessionWarning(delayMs: Long) {
+        postDelayed({
+            hostRef.get()?.onSessionExpiring()
+        }, delayMs)
+    }
+
+    fun clear() {
+        removeCallbacksAndMessages(null)
+    }
+}
+
+interface TimeoutHost { fun onSessionExpiring() }
+class OrderBinding(val root: View?)
+```
+
+## Common mistakes & Best practices
+- **Holding `Fragment` `ViewBinding` with `lateinit var`:** Leaves the destroyed `View` hierarchy pinned whenever the Fragment sits on the back stack. Always make `_binding` nullable and clear it in `onDestroyView()`.
+- **Passing `Activity` to Singleton `getInstance(this)`:** Even if you only need `SharedPreferences` or `Resources`, convert immediately inside the singleton via `context.applicationContext`.
+- **Creating an `inner class` adapter or `Thread` inside an `Activity`:** Prefer a top-level or plain nested Kotlin `class` (which is `static` by default in bytecode with zero `this$0` outer reference).
+- **Forgetting `DisposableEffect` cleanup in Jetpack Compose:** When bridging imperative listeners (`BroadcastReceiver`, `LifecycleEventObserver`, `ExoPlayer`) inside a Composable, always unregister in `DisposableEffect`'s `onDispose { }` block.
+
+## Internals & performance
+Why does a Kotlin `inner class` or anonymous `object` leak when a plain nested `class` does not? At bytecode level, a plain nested `class Foo` compiles to a static nested class (`Outer$Foo`) taking no outer parameter. Marking it `inner class Foo` or writing an anonymous `object : Callback` inside an `Activity` method causes `kotlinc` to generate a constructor parameter `Outer$Foo(Outer this$0)` stored in a synthetic `final` field `this$0`. As long as any GC Root retains `Foo`, `Outer` (and its entire View tree) remains strongly reachable.
+
+## Interview Q&A
+
+### Q29. Explain Android memory leaks versus OutOfMemoryError.
+
+A **memory leak** and an **`OutOfMemoryError` (OOM)** are distinct problems that often interact:
+
+- **Memory Leak (Retention Problem):** Objects are no longer needed by the app (such as a finished `Activity` or destroyed Fragment `View` tree) yet remain **strongly reachable from a GC Root** (for instance via a `static` field, singleton, uncancelled `CoroutineScope`, `Handler` message in `MessageQueue`, or `this$0` inner-class reference). Because the object is reachable, ART's garbage collector **cannot** reclaim it.
+- **`OutOfMemoryError` (Allocation Failure):** The process cannot satisfy a memory allocation because the ART Java heap (`maxMemory()`), native/bitmap space, or thread/FD address space is exhausted.
+- **Key Relationship & Trade-offs:** Repeated memory leaks gradually consume free heap until a subsequent routine allocation triggers an **OOM**, **but OOMs also happen without any leak** (e.g., decoding an oversized un-sampled camera image into memory, caching unbounded data, or spawning thousands of threads via unpooled `Thread {}` calls). Conversely, a small leak may never throw OOM during a short session yet cause severe GC thrashing (frame drops) and earlier **`lmkd`** process eviction in the background.
+- **Prevention & Debugging:** Detect retention paths using **LeakCanary** and **Android Studio Memory Profiler / `.hprof` heap dumps**, use `applicationContext` for long-lived dependencies, clear Fragment `_binding` in `onDestroyView()`, unregister listeners/receivers symmetrically, remove `Handler` callbacks, scope coroutines to `viewModelScope`/`viewLifecycleOwner.lifecycleScope`, and bound caches (`LruCache`) + bitmap dimensions.
+
+#### Simple Example
+```kotlin
+// Memory Leak: Singleton retains Activity directly after Activity finishes
+object AnalyticsTracker {
+    var lastScreen: android.app.Activity? = null // GC Root -> keeps Activity + View tree alive!
+}
+
+// Instant OOM without any leak: single allocation exceeds heap ceiling
+fun causeOomWithoutLeak() {
+    val oversized = ArrayList<ByteArray>()
+    while (true) {
+        oversized.add(ByteArray(16 * 1024 * 1024)) // Legitimate strong ref until heap runs out -> OOM
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import android.app.Activity
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import java.lang.ref.WeakReference
+
+// Common Mid-Level Bug vs Fix:
+// 1. Singleton accepting Context -> always store applicationContext
+class AppPreferences private constructor(context: Context) {
+    private val appContext = context.applicationContext // Never pins an Activity!
+    private val prefs = appContext.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+
+    companion object {
+        @Volatile private var instance: AppPreferences? = null
+        fun get(context: Context): AppPreferences =
+            instance ?: synchronized(this) {
+                instance ?: AppPreferences(context.applicationContext).also { instance = it }
+            }
+    }
+}
+
+// 2. Non-inner static Handler + WeakReference prevents delayed Message from leaking Activity
+class BannerTimerHandler(activity: Activity) : Handler(Looper.getMainLooper()) {
+    private val activityRef = WeakReference(activity)
+
+    override fun handleMessage(msg: Message) {
+        val activity = activityRef.get() ?: return
+        if (!activity.isFinishing && !activity.isDestroyed) {
+            // Safely update banner
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+// Production pitfall:
+// A custom manager inside an SDK or Feature screen launches an uncancelled CoroutineScope AND
+// registers a BroadcastReceiver with an anonymous inner class capturing the host Context.
+// Even after the screen exits, BOTH the BroadcastReceiver registry (AMS Binder/LoadedApk)
+// and the active coroutine keep the Activity & Compose/View tree alive!
+class SafeCheckoutSessionController(
+    context: Context
+) : AutoCloseable {
+    private val appContext = context.applicationContext
+    private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun warmCheckoutConfig() {
+        controllerScope.launch {
+            // Fetch config safely; cancelled automatically when close() runs
+        }
+    }
+
+    override fun close() {
+        controllerScope.cancel() // Stops in-flight work and clears closure captures
+    }
+}
+
+@Composable
+fun NetworkStatusEffect(onConnectivityChanged: (Boolean) -> Unit) {
+    val context = LocalContext.current
+    val currentCallback by rememberUpdatedState(onConnectivityChanged)
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                currentCallback(true)
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter("android.net.conn.CONNECTIVITY_CHANGE"),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        onDispose {
+            // Without unregisterReceiver, LoadedApk holds a strong ref to 'receiver' -> Activity leak!
+            context.unregisterReceiver(receiver)
+        }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Answer (Q29)">
+"A memory leak is a retention bug: an object is no longer needed, like a finished Activity or destroyed Fragment view, yet stays strongly reachable from a GC Root such as a static field, singleton, uncancelled coroutine scope, or pending `Handler` message. An `OutOfMemoryError` is an allocation failure when the process exhausts its Java heap or native/thread limits. Leaks often lead to OOM over time by shrinking available headroom, but an OOM can also happen with zero leaks if you allocate an oversized un-sampled bitmap or unbounded cache. To prevent leaks, I pass `applicationContext` to long-lived objects, null Fragment ViewBindings in `onDestroyView()`, clean up listeners and `Handler` callbacks, scope coroutines to `viewModelScope` or `viewLifecycleOwner`, and verify with LeakCanary and `.hprof` heap dumps."
+</Callout>
+
+## Quick revision
+- **Leak** = unwanted strong GC Root path; **OOM** = allocation failure (can occur without a leak).
+- **Fragment trap:** Always clear `_binding = null` inside `onDestroyView()`.
+- **Handler trap:** Plain nested/top-level `Handler` + `WeakReference` + `removeCallbacksAndMessages(null)` in `onDestroy()`.
+- **Bytecode trap:** `inner class` and anonymous `object`s capture `this$0` implicitly; prefer static/plain nested classes and lifecycle-bound scopes.
+
+<QuickCheck
+  question={'A Fragment navigates forward onto the back stack (onDestroyView runs, Fragment stays alive). Which member causes a guaranteed View hierarchy leak until the back stack is popped?'}
+  options={[
+    'A primitive Int counter stored on the Fragment',
+    'A non-null private var binding: FragmentHomeBinding? that was NOT reset to null in onDestroyView()',
+    'Using viewLifecycleOwner.lifecycleScope with repeatOnLifecycle(STARTED)',
+    'Injecting a @Singleton Repository via Hilt'
+  ]}
+  correctIndex={1}
+  explanation="When a Fragment goes onto the back stack, its View tree is destroyed while the Fragment instance stays in memory inside FragmentManager. Keeping a reference to ViewBinding pins the entire View hierarchy until you null _binding in onDestroyView()."
+/>
+
+## References
+- [Overview of Android Memory Management](https://developer.android.com/topic/performance/memory-overview)
+- [View Binding in Fragments (Cleanup in `onDestroyView`)](https://developer.android.com/topic/libraries/view-binding#fragments)
+- [Coroutines Best Practices on Android](https://developer.android.com/kotlin/coroutines/coroutines-best-practices)

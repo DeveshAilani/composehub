@@ -1,0 +1,365 @@
+export const meta = {
+  slug: 'android-custom-components-practical',
+  title: 'Practical Implementations: Custom View, LiveData, LifecycleObserver, ViewModel & Handler',
+  module: '4-6-practical-implementation',
+  difficulty: 'advanced',
+  estimatedMinutes: 14,
+  tags: ['custom-view', 'custom-livedata', 'lifecycle-observer', 'custom-viewmodel', 'handler', 'process-death', 'config-changes'],
+  prerequisites: ['android-views-measure-layout-touch', 'android-looper-handler-anr', 'android-jetpack-lifecycle-viewmodel-paging'],
+  related: ['android-internals-debugging-scenarios', 'android-config-changes-process-death'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 04',
+  guideTopic: '4.6',
+  order: 1,
+}
+
+# Practical Implementations: Custom View, `LiveData`, `LifecycleObserver`, `ViewModel` & `Handler`
+
+## Concept
+Senior Android engineers are routinely asked in machine-coding or system-design interviews to build simplified versions of core Android primitives—a custom `View`, a lifecycle-aware observable (`LiveData`), a `LifecycleObserver`, a retained `ViewModel` store, and a safe `Handler` worker—alongside wiring process-death and configuration-change restoration end to end. Implementing each primitive from scratch locks in the exact mechanics behind Jetpack.
+
+<Callout type="memory" title="Memory Hook: Building Android Primitives">
+- **Custom View**: Pre-allocate `Paint`/`RectF`, honor `MeasureSpec`, save state via `BaseSavedState`.
+- **Custom `LiveData`**: Track `activeCount` (`onActive`/`onInactive`) + `version` counter wrapped in `LifecycleEventObserver`.
+- **Custom `LifecycleObserver`**: `DefaultLifecycleObserver` removes callbacks on `onStop()`/`onDestroy()`—zero leaked `Activity` references.
+- **Custom `ViewModelStore`**: Survives rotation in host retention object; triggers `onCleared()` when `isChangingConfigurations == false`.
+</Callout>
+
+## Why
+When an interviewer asks *"How would you build your own `LiveData` or retain state across rotation without `androidx.lifecycle`?"*, reciting buzzwords falls flat. Writing concise, leak-free implementations proves you understand the contracts (`LifecycleEventObserver`, `Looper`, `SavedStateRegistry`, `MeasureSpec`) underneath AndroidX.
+
+## How it works & Code examples
+
+### 1. Implement a Custom View (with State Restoration)
+Notice how `ProgressBadgeView` caches `Paint`, handles `MeasureSpec`, calls `invalidate()` on progress changes, and preserves state across process death/rotation via `SavedState`:
+
+```kotlin
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.os.Parcel
+import android.os.Parcelable
+import android.util.AttributeSet
+import android.view.View
+
+class ProgressBadgeView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : View(context, attrs) {
+
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF10B981.toInt()
+    }
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x3364748B
+    }
+
+    var percent: Int = 0
+        set(value) {
+            field = value.coerceIn(0, 100)
+            invalidate()
+        }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val desiredW = (180 * resources.displayMetrics.density).toInt()
+        val desiredH = (16 * resources.displayMetrics.density).toInt()
+        setMeasuredDimension(
+            resolveSize(desiredW, widthMeasureSpec),
+            resolveSize(desiredH, heightMeasureSpec)
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val r = height / 2f
+        canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, trackPaint)
+        val fillW = width * (percent / 100f)
+        canvas.drawRoundRect(0f, 0f, fillW, height.toFloat(), r, r, barPaint)
+    }
+
+    override fun onSaveInstanceState(): Parcelable {
+        val superState = super.onSaveInstanceState()
+        return SavedState(superState, percent)
+    }
+
+    override fun onRestoreInstanceState(state: Parcelable?) {
+        if (state is SavedState) {
+            super.onRestoreInstanceState(state.superState)
+            percent = state.percent
+        } else {
+            super.onRestoreInstanceState(state)
+        }
+    }
+
+    private class SavedState : BaseSavedState {
+        val percent: Int
+
+        constructor(superState: Parcelable?, percent: Int) : super(superState) {
+            this.percent = percent
+        }
+
+        private constructor(parcel: Parcel) : super(parcel) {
+            this.percent = parcel.readInt()
+        }
+
+        override fun writeToParcel(out: Parcel, flags: Int) {
+            super.writeToParcel(out, flags)
+            out.writeInt(percent)
+        }
+
+        companion object CREATOR : Parcelable.Creator<SavedState> {
+            override fun createFromParcel(source: Parcel) = SavedState(source)
+            override fun newArray(size: Int): Array<SavedState?> = arrayOfNulls(size)
+        }
+    }
+}
+```
+
+### 2. Implement a Custom `LiveData`
+A real `LiveData` tracks: (a) a monotonic `version` counter so newly active observers don't miss the latest value, (b) active observer counting (`onActive()` / `onInactive()`), and (c) automatic detachment on `ON_DESTROY`:
+
+```kotlin
+import android.os.Handler
+import android.os.Looper
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+
+open class MiniLiveData<T>(initialValue: T? = null) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var currentValue: T? = initialValue
+    private var version: Int = if (initialValue != null) 0 else -1
+    private var activeCount = 0
+
+    private val observers = mutableMapOf<(T) -> Unit, LifecycleBoundWrapper>()
+
+    open fun onActive() {}
+    open fun onInactive() {}
+
+    fun observe(owner: LifecycleOwner, observer: (T) -> Unit) {
+        if (owner.lifecycle.currentState == Lifecycle.State.DESTROYED) return
+        val wrapper = LifecycleBoundWrapper(owner, observer)
+        val existing = observers.putIfAbsent(observer, wrapper)
+        if (existing != null) return
+        owner.lifecycle.addObserver(wrapper)
+    }
+
+    fun setValue(value: T) {
+        check(Looper.myLooper() == Looper.getMainLooper()) { "setValue must run on Main thread" }
+        version++
+        currentValue = value
+        dispatchAll()
+    }
+
+    fun postValue(value: T) {
+        mainHandler.post { setValue(value) }
+    }
+
+    private fun dispatchAll() {
+        for (wrapper in observers.values.toList()) {
+            considerNotify(wrapper)
+        }
+    }
+
+    private fun considerNotify(wrapper: LifecycleBoundWrapper) {
+        if (!wrapper.active) return
+        if (wrapper.lastVersion >= version) return
+        wrapper.lastVersion = version
+        @Suppress("UNCHECKED_CAST")
+        wrapper.observer(currentValue as T)
+    }
+
+    private inner class LifecycleBoundWrapper(
+        val owner: LifecycleOwner,
+        val observer: (T) -> Unit
+    ) : LifecycleEventObserver {
+        var active = false
+        var lastVersion = -1
+
+        override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
+            if (source.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+                observers.remove(observer)
+                source.lifecycle.removeObserver(this)
+                updateActiveState(false)
+                return
+            }
+            val nowActive = source.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            updateActiveState(nowActive)
+            if (nowActive) considerNotify(this)
+        }
+
+        private fun updateActiveState(newActive: Boolean) {
+            if (active == newActive) return
+            active = newActive
+            val prevCount = activeCount
+            activeCount += if (newActive) 1 else -1
+            if (prevCount == 0 && activeCount > 0) onActive()
+            if (prevCount > 0 && activeCount == 0) onInactive()
+        }
+    }
+}
+```
+
+### 3. Implement a Custom `LifecycleObserver`
+Using `DefaultLifecycleObserver` avoids reflection and keeps resources bound strictly between `onStart` and `onStop`:
+
+```kotlin
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+
+class LocationTrackingObserver(
+    private val startUpdates: () -> Unit,
+    private val stopUpdates: () -> Unit
+) : DefaultLifecycleObserver {
+
+    override fun onStart(owner: LifecycleOwner) {
+        startUpdates()
+    }
+
+    override fun onStop(owner: LifecycleOwner) {
+        stopUpdates()
+    }
+
+    override fun onDestroy(owner: LifecycleOwner) {
+        owner.lifecycle.removeObserver(this)
+    }
+}
+```
+
+### 4. Implement a Custom `ViewModel` & `RetainedStore`
+Under the hood, `ViewModel` works simply by keeping a `Map<String, MiniViewModel>` alive inside a retention container (`NonConfigurationInstances`) and invoking `clear()` only when the screen permanently exits:
+
+```kotlin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+
+abstract class MiniViewModel {
+    protected val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    open fun onCleared() {}
+
+    internal fun clear() {
+        vmScope.cancel()
+        onCleared()
+    }
+}
+
+class MiniViewModelStore {
+    private val map = HashMap<String, MiniViewModel>()
+
+    @Suppress("UNCHECKED_CAST")
+    fun <T : MiniViewModel> getOrCreate(key: String, factory: () -> T): T {
+        return map.getOrPut(key, factory) as T
+    }
+
+    fun clearAll() {
+        map.values.forEach { it.clear() }
+        map.clear()
+    }
+}
+```
+
+### 5. Implement a Custom `Handler` Worker
+A reusable debounced serial worker using `HandlerThread` + `Message.obtain()` + explicit cancellation on teardown:
+
+```kotlin
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Message
+
+class DebouncedBackgroundHandler(
+    name: String,
+    private val onExecute: (String) -> Unit
+) {
+    private val thread = HandlerThread(name).apply { start() }
+    private val worker = object : Handler(thread.looper) {
+        override fun handleMessage(msg: Message) {
+            if (msg.what == MSG_WORK) {
+                onExecute(msg.obj as String)
+            }
+        }
+    }
+
+    fun submitDebounced(payload: String, delayMs: Long = 250L) {
+        worker.removeMessages(MSG_WORK)
+        worker.sendMessageDelayed(Message.obtain(worker, MSG_WORK, payload), delayMs)
+    }
+
+    fun shutdown() {
+        worker.removeCallbacksAndMessages(null)
+        thread.quitSafely()
+    }
+
+    companion object {
+        private const val MSG_WORK = 1
+    }
+}
+```
+
+### 6 & 7. Handling Process Death & Configuration Changes Together
+Combine `SavedStateHandle` (lightweight keys/filters), `Room` (durable domain records), `ViewModel` (`StateFlow` survival across rotation), `WindowInsets` (Android 15+ edge-to-edge), and `OnBackPressedCallback`:
+
+```kotlin
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CartRestorationViewModel(
+    private val savedStateHandle: SavedStateHandle,
+    private val observeCartFromRoom: (activeFilter: String) -> Flow<List<String>>
+) : ViewModel() {
+
+    // Survives config changes AND OS process death via SavedStateRegistry Bundle
+    val filter: StateFlow<String> = savedStateHandle.getStateFlow("cart_filter", "ALL")
+
+    // Survives rotation in RAM; re-queries Room automatically after fresh process fork!
+    val items: StateFlow<List<String>> = filter
+        .flatMapLatest { f -> observeCartFromRoom(f) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun selectFilter(newFilter: String) {
+        savedStateHandle["cart_filter"] = newFilter
+    }
+}
+```
+
+## Common mistakes & best practices
+- **Missing `android:id` on custom Views that override `onSaveInstanceState()`**: Android's `ViewHierarchyState` skips saving/restoring custom view state for Views without an assigned XML/programmatic `id`!
+- **Dispatching stale values in custom `LiveData` without `version` tracking**: Re-subscribing after `onStop()` → `onStart()` would miss updates or redundantly fire unchanged values without a monotonic `lastVersion < version` guard.
+- **Forgetting `thread.quitSafely()` on custom `HandlerThread`s**: Leaves zombie background threads blocked in `Looper.loop()` until process termination.
+
+## Internals & performance
+Notice how `MiniLiveData`'s `activeCount` transitions (`0 → 1` calls `onActive()`, `1 → 0` calls `onInactive()`) mirror AndroidX `LiveData`—allowing hardware sensors, Room `InvalidationTracker`, or WebSocket listeners to detach automatically when zero screens are `STARTED`, saving battery and preventing leaks.
+
+## Quick revision
+- Custom Views save state using `BaseSavedState` (`Parcelable`) and require an explicit `View` `id`.
+- `LiveData` prevents leaks via `LifecycleEventObserver` (`ON_DESTROY` auto-removal) and tracks monotonic `version` integers.
+- `ViewModelStore` stays alive across rotation via `NonConfigurationInstances` and calls `onCleared()` only on permanent exit.
+- Always pair `SavedStateHandle` (small keys) + Room/DataStore (durable data) for true process-death resilience.
+
+<QuickCheck
+  question={'In a custom LiveData implementation, why is a monotonic integer version counter stored on both LiveData and each observer wrapper?'}
+  options={[
+    'To encrypt values stored inside SavedStateHandle',
+    'So inactive observers moving back to STARTED receive missed updates once without re-delivering the exact same value on unrelated resume transitions',
+    'Because Handler requires version numbers to sort MessageQueue entries',
+    'To convert postValue() calls into synchronous setValue() calls'
+  ]}
+  correctIndex={1}
+  explanation="Comparing wrapper.lastVersion < liveData.version guarantees an observer receives any newer emission when transitioning back to STARTED, while skipping duplicate callbacks if no new value was set while stopped."
+/>
+
+## References
+- [Saving UI states](https://developer.android.com/topic/libraries/architecture/saving-states)
+- [Handling Lifecycles with Lifecycle-Aware Components](https://developer.android.com/topic/libraries/architecture/lifecycle)
+- [Creating Custom Views](https://developer.android.com/develop/ui/views/layout/custom-views/create-view)

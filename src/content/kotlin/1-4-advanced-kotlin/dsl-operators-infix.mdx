@@ -1,0 +1,132 @@
+export const meta = {
+  slug: 'dsl-operators-infix',
+  title: 'Operator Overloading, invoke, Type-Safe DSLs & @DslMarker',
+  module: '1-4-advanced-kotlin',
+  difficulty: 'advanced',
+  estimatedMinutes: 9,
+  tags: ['dsl', 'dslmarker', 'operator-overloading', 'invoke', 'lambda-with-receiver', 'contracts'],
+  prerequisites: ['extension-functions-properties', 'functions-lambdas-hof'],
+  related: ['inline-noinline-crossinline', 'delegation-by', 'destructuring-typealias-contracts'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.4',
+  order: 6,
+}
+
+# Operator Overloading, `invoke`, Type-Safe DSLs & `@DslMarker`
+
+## Concept
+Kotlin's expressive DSLs—such as Jetpack Compose (`LazyColumn { item { ... } }`), Gradle Kotlin DSL (`dependencies { implementation(...) }`), and Ktor routing—are built from three composable language mechanisms: **lambdas with receivers (`Builder.() -> Unit`)**, **operator overloading (`invoke`, `plus`, `get`)**, and **`@DslMarker`** to prevent outer-scope leakage.
+
+<Callout type="memory" title="Memory Hook: DSL Recipe = Receiver + Operator + @DslMarker">
+1. **`Builder.() -> Unit`**: Makes the builder `this` inside `{ }`, so callers write `host = "..."`.
+2. **`operator fun invoke()`**: Lets an object or UseCase be invoked like a function (`getCartUseCase()`).
+3. **`@DslMarker`**: Stops inner `{ }` blocks from implicitly calling outer `{ }` builders.
+</Callout>
+
+## Why
+Classic Java builders turn into verbose chains (`.setTitle(...).addItem(new ItemBuilder()...)`). Kotlin DSLs express nested trees, UI layouts, SQL queries, and Clean Architecture UseCases as declarative, type-checked code.
+
+## How it works
+
+### 1. Lambda with Receiver (`T.() -> Unit`)
+Inside a lambda with receiver, `this` binds to `T`, letting callers call methods and properties of `T` without repeating `it.`.
+
+### 2. Operator Overloading (`operator fun`)
+Kotlin maps a fixed set of operators to named member or extension functions:
+- `a + b` → `a.plus(b)`
+- `a[i]` / `a[i] = v` → `a.get(i)` / `a.set(i, v)`
+- `x in c` → `c.contains(x)`
+- `a()` → `a.invoke()` (widely used in Clean Architecture `UseCase` classes)
+- `val (x, y) = obj` → `component1()`, `component2()`
+
+### 3. `@DslMarker` Scope Control
+Without `@DslMarker`, nested blocks like `order { item { ... } }` expose both inner and outer `this` receivers—meaning code inside `item { }` can accidentally call `order`'s properties or nest invalid blocks. Annotating DSL classes with a custom `@DslMarker` meta-annotation tells the compiler to **restrict implicit calls to the innermost DSL receiver only** (forcing explicit `this@order` if ever truly needed).
+
+## Code example
+```kotlin
+// 1. @DslMarker prevents calling outer builder methods inside nested blocks
+@DslMarker
+annotation class CheckoutDsl
+
+@CheckoutDsl
+class OrderBuilder {
+    var couponCode: String? = null
+    private val items = mutableListOf<ItemSpec>()
+
+    fun item(block: ItemBuilder.() -> Unit) {
+        items += ItemBuilder().apply(block).build()
+    }
+
+    fun build(): Pair<String?, List<ItemSpec>> = couponCode to items
+}
+
+@CheckoutDsl
+class ItemBuilder {
+    var sku: String = ""
+    var qty: Int = 1
+    fun build() = ItemSpec(sku, qty)
+}
+
+data class ItemSpec(val sku: String, val qty: Int)
+
+fun checkoutOrder(block: OrderBuilder.() -> Unit) = OrderBuilder().apply(block).build()
+
+fun dslDemo() {
+    val (coupon, items) = checkoutOrder {
+        couponCode = "SAVE20"
+        item {
+            sku = "VC-AIR"
+            qty = 2
+            // couponCode = "X" // Compile error thanks to @DslMarker!
+        }
+    }
+    println("coupon=$coupon, items=$items")
+}
+
+// 2. `operator fun invoke` in Clean Architecture UseCases
+class GetCartTotalUseCase {
+    operator fun invoke(prices: List<Int>): Int = prices.sum()
+}
+```
+
+## Real-world Clean Architecture & Navigation DSL
+In Clean Architecture, `class AddToWishlistUseCase(private val repo: WishlistRepository)` defines `suspend operator fun invoke(productId: Long)`, letting ViewModels call `addToWishlist(id)` cleanly while still supporting constructor DI and fakes. Meanwhile, Navigation and Compose builders rely on `@DslMarker` so nested `composable { }` blocks cannot accidentally call parent `navigation { }` methods.
+
+<Callout type="takeaway" title="Key Summary: @DslMarker & Lambda with Receiver">
+Kotlin DSLs combine **lambdas with receivers** (`Builder.() -> Unit`), which set the builder as `this` inside `{ }`, with **`@DslMarker`** annotations on builder classes/interfaces so inner blocks cannot implicitly access outer receivers—catching structural nesting errors at compile time.
+</Callout>
+
+## Common mistakes & Best practices
+- **Omitting `@DslMarker` on nested builders**: Lets callers mutate outer configuration inside child blocks silently.
+- **Overloading operators with surprising behavior**: Never use `+` to delete elements or mutate unrelated state; keep operator semantics intuitive.
+- **Over-exposing `invoke` on stateful managers**: Save `operator fun invoke()` for single-purpose UseCases or DSL factories.
+
+## Internals & performance
+- Marking small DSL entry functions `inline` (`inline fun item(block: ItemBuilder.() -> Unit)`) eliminates lambda object allocation.
+- `operator fun invoke()` compiles down to a standard JVM `invoke(...)` method call (`INVOKEVIRTUAL`) with zero reflection.
+
+## Quick revision
+- `Builder.() -> Unit` = lambda with receiver (`this` inside `{ }`).
+- `@DslMarker` = blocks accidental implicit calls to outer DSL receivers.
+- `operator fun invoke` = callable objects (`useCase()`).
+- `component1()..N()` powers destructuring; fixed operator set prevents arbitrary custom symbols.
+
+<QuickCheck
+  question={'Why should you annotate nested DSL builder classes with a custom `@DslMarker` annotation?'}
+  options={[
+    "To automatically serialize the DSL to JSON",
+    "To prevent inner DSL blocks from implicitly calling methods on outer receivers",
+    "To allow operator overloading inside the class",
+    "To make the DSL run asynchronously on Dispatchers.IO"
+  ]}
+  correctIndex={1}
+  explanation="@DslMarker restricts implicit receiver visibility to the nearest enclosing DSL scope so outer builder methods cannot be invoked accidentally inside child blocks."
+/>
+
+## References
+- [Type-safe builders (DSLs)](https://kotlinlang.org/docs/type-safe-builders.html)
+- [Operator overloading](https://kotlinlang.org/docs/operator-overloading.html)
+- [Scope control: @DslMarker](https://kotlinlang.org/docs/type-safe-builders.html#scope-control-dslmarker)

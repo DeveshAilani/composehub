@@ -1,0 +1,339 @@
+export const meta = {
+  slug: 'patterns-senior-scenarios',
+  title: 'Architecture & Design Patterns Interview Mastery: Senior Scenarios',
+  module: '5-9-architecture-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 16,
+  tags: ['interview-prep', 'shopping-app', 'refactoring', 'when-statement', 'payment-sdk', 'mistakes', 'Q125', 'Q126', 'Q127'],
+  prerequisites: ['arch-solid-design-principles', 'patterns-factory-deep-dive', 'patterns-structural-adapter-decorator-facade-proxy', 'patterns-behavioral-strategy-observer-state-command-chain-repo', 'clean-architecture-layers-usecases', 'multi-module-architecture'],
+  related: ['mvvm-viewmodel', 'mvi-udf', 'architecture-practical-blueprints'],
+  isImportant: true,
+  interviewQuestions: ['Q125', 'Q126', 'Q127'],
+  interviewCount: 3,
+  guideGroup: 'GROUP 05',
+  guideTopic: '5.9',
+  order: 1,
+}
+
+# Architecture & Design Patterns Interview Mastery: Senior Scenarios
+
+## Concept
+Senior/Lead Android interviews rarely ask you to recite textbook GoF definitions in isolation. Instead, interviewers give you a **real production scenario**—like architecting an e-commerce app, auditing an over-engineered PR, or refactoring a fragile 400-line `when` block dispatching multiple payment SDKs—and evaluate whether you choose **simple, composable boundaries** with clear trade-offs.
+
+<Callout type="memory" title="Memory Hook: The 3-Step Senior Pattern Answer">
+For any architecture or pattern question, answer in three beats:
+1. **Problem it solves** (coupling, state races, SDK churn).
+2. **Concrete Kotlin / Android implementation** (interfaces, Hilt bindings, lifecycle safety).
+3. **Trade-off** (when the extra abstraction is justified vs when a simpler `when` or function wins).
+</Callout>
+
+## Why
+Knowing 14 pattern names without knowing *when NOT to use them* fails Senior interviews. Interviewers test your judgment on real Android apps: keeping Checkout idempotent under network timeouts, keeping SDK types out of ViewModels, and resisting premature abstractions.
+
+## How it works
+
+### 1. Real-World Android Shopping App Pattern Matrix
+How patterns collaborate in a single e-commerce flow without fighting each other:
+
+| App Feature | Pattern(s) Applied | Why It Fits |
+| --- | --- | --- |
+| **Multi-SDK Payment Gateway** | **Factory/Registry + Strategy + Adapter** | Select PayU/Juspay/Razorpay dynamically, vary payment behavior, isolate vendor SDK APIs |
+| **Complex Search / Filter Requests** | **Builder / Kotlin Default Args** | Validate and assemble optional filters cleanly |
+| **Catalog & Cart Data Access** | **Repository (SSOT)** | Hide Room, Retrofit, and cache synchronization behind domain flows |
+| **Compose Screen Rendering** | **Observer + UDF (`StateFlow`)** | React to immutable screen state lifecycle-aware |
+| **HTTP Auth, Logging & Retries** | **Chain of Responsibility** | Compose OkHttp interceptors cleanly without duplicating headers |
+| **Repository Caching / Metrics** | **Decorator** | Layer caching or logging around a repository without touching callers |
+| **Checkout Lifecycle** | **State Machine / State** | Reject double-clicks and enforce `Idle -> Processing -> PendingVerification` |
+| **Order Placement Orchestration** | **Facade** | Expose one clean `CheckoutFacade` entry point over cart, stock, and payment |
+| **App-Scoped Dependencies** | **DI (`@Singleton` / Scopes)** | Control instance lifetimes cleanly without static global state |
+
+### 2. Design Pattern Revision Priorities (Senior Android Order)
+Focus your interview prep in four priority tiers:
+1. **Tier 1 — Factory, Strategy, and Adapter**: Directly used in multi-SDK payment integrations, analytics engines, and swappable providers.
+2. **Tier 2 — Repository, Observer, and State**: Core backbone of MVVM, MVI, `StateFlow`, Compose, and offline-first architectures.
+3. **Tier 3 — Builder, Decorator, and Chain of Responsibility**: Key for SDK configuration, layered caching, and OkHttp middleware.
+4. **Tier 4 — Abstract Factory, Facade, and Command**: Understand intent, Kotlin implementation, and trade-offs rather than memorizing boilerplate.
+
+### 3. Quick Cross-Topic Architecture Checklist (5.1–5.6 Review)
+- **SOLID & Principles (`Q34`)**: Review [SOLID & Design Principles](/topics/arch-solid-design-principles).
+- **MVVM vs MVP vs MVC vs MVI (`Q33`) & UI State/Events (`Q31`, `Q37`)**: Review [Android Architecture Patterns](/topics/mvi-udf) and [MVVM & ViewModel](/topics/mvvm-viewmodel).
+- **Clean Architecture (`Q32`) & Multi-Module (`Q36`)**: Review [Clean Architecture](/topics/clean-architecture-layers-usecases) and [Multi-Module Architecture](/topics/multi-module-architecture).
+
+<AndroidGuideDiagram
+  type="checkout-state-machine"
+  caption="Real-world Checkout combines State Machine, Adapter, Factory, and Idempotency across presentation and data layers."
+/>
+
+## Code example
+```kotlin
+// Preview: Refactoring tangled SDK switching into Domain Contract + Adapters + Registry
+enum class PaymentProvider { PAYU, JUSPAY, RAZORPAY }
+
+data class PaymentRequest(val orderId: String, val amountPaise: Long, val idempotencyKey: String)
+sealed interface PaymentOutcome {
+    data class Paid(val txnId: String) : PaymentOutcome
+    data class PendingVerification(val idempotencyKey: String) : PaymentOutcome
+    data class Failed(val message: String) : PaymentOutcome
+}
+
+interface PaymentGateway {
+    suspend fun pay(request: PaymentRequest): PaymentOutcome
+}
+
+class PaymentGatewayRegistry(
+    private val providers: Map<PaymentProvider, () -> PaymentGateway>
+) {
+    fun get(provider: PaymentProvider): PaymentGateway =
+        requireNotNull(providers[provider]) { "Unsupported provider: $provider" }.invoke()
+}
+```
+
+## Common mistakes & Best practices
+- **Discussing architecture without trade-offs**: Always state *why* you chose MVVM+UDF over heavy MVI, or *when* a 3-branch `when` beats Hilt multibinding.
+- **Forgetting idempotency & process death during payment refactors**: Isolating PayU/Razorpay behind an Adapter is incomplete if you lose the `idempotencyKey` on rotation or double-charge on retry.
+- **Confusing DI with Factory**: Hilt injects dependencies and manages lifetimes; a Factory/Registry resolves dynamic runtime selection.
+
+## Internals & performance
+- **Lazy provider lookup**: Using `Provider<PaymentGateway>` (or `() -> PaymentGateway`) in a `Map<PaymentProvider, Provider<PaymentGateway>>` ensures selecting PayU never eagerly initializes Razorpay's or Juspay's native SDK classes, keeping memory and checkout launch latency low.
+
+## Interview Q&A
+
+### Q125. Which design patterns would you use in a real Android shopping app?
+In a production e-commerce Android app, patterns collaborate across layers rather than living in isolation:
+- **Multi-provider Checkout (PayU, Juspay, Razorpay)**: **Adapter** wraps each vendor SDK behind a uniform `PaymentGateway` interface, **Factory / DI Registry** resolves the selected provider dynamically, **Strategy** varies discount/pricing rules, and a **State machine** guards checkout transitions (`Idle -> Processing -> PendingVerification -> Paid/Failed`) with idempotency.
+- **Catalog, Search & Offline Cart**: **Repository** acts as the Single Source of Truth over Room + Retrofit, **Decorator** layers in-memory TTL caching or telemetry cleanly, **Builder** (or Kotlin default params) constructs complex search filters, and **Chain of Responsibility** (OkHttp interceptors) handles auth headers, token refresh, and logging.
+- **Presentation & Wiring**: **Observer** (`StateFlow` + `collectAsStateWithLifecycle()`) drives Compose UI under **MVVM/UDF**, **Facade** exposes a cohesive `CheckoutFacade` when multiple subsystems coordinate, and **Hilt DI (`@Singleton` / `@ViewModelScoped`)** manages component lifetimes cleanly.
+
+#### Simple Example
+```kotlin
+// Mapping 3 core shopping patterns cleanly: Repository + Strategy + Observer
+interface CartRepo { fun observeTotalPaise(): kotlinx.coroutines.flow.Flow<Long> }
+fun interface DiscountRule { fun apply(totalPaise: Long): Long }
+
+class SimpleCartSummary(repo: CartRepo, discount: DiscountRule) {
+    val payableFlow = repo.observeTotalPaise().map { discount.apply(it) }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Shopping Checkout combining Facade + Factory + Adapter + Strategy
+class CheckoutCoordinatorFacade(
+    private val gatewayRegistry: PaymentGatewayRegistry,
+    private val discountStrategy: (Long) -> Long
+) {
+    suspend fun payOrder(
+        provider: PaymentProvider,
+        orderId: String,
+        subtotalPaise: Long,
+        idempotencyKey: String
+    ): PaymentOutcome {
+        val payable = (subtotalPaise - discountStrategy(subtotalPaise)).coerceAtLeast(0L)
+        val gateway = gatewayRegistry.get(provider)
+        return gateway.pay(PaymentRequest(orderId, payable, idempotencyKey))
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Shopping Checkout combining State Machine + Decorator + Interceptor Chain + Idempotency
+class IdempotentCheckoutUseCase(
+    private val gatewayRegistry: PaymentGatewayRegistry,
+    private val txStore: TransactionLocalStore,
+    private val verifierApi: BackendVerificationApi
+) {
+    suspend fun execute(
+        provider: PaymentProvider,
+        orderId: String,
+        amountPaise: Long
+    ): PaymentOutcome {
+        // Persist idempotencyKey before launching SDK so rotation/process death won't double-charge
+        val idempotencyKey = txStore.getOrCreateKey(orderId)
+        val outcome = gatewayRegistry.get(provider)
+            .pay(PaymentRequest(orderId, amountPaise, idempotencyKey))
+
+        return when (outcome) {
+            is PaymentOutcome.Paid -> {
+                txStore.markConfirmed(orderId, outcome.txnId)
+                outcome
+            }
+            is PaymentOutcome.PendingVerification -> {
+                // Authoritative server verification resolves ambiguous SDK timeouts safely
+                verifierApi.pollOrderStatus(orderId, idempotencyKey)
+            }
+            is PaymentOutcome.Failed -> outcome
+        }
+    }
+}
+```
+
+### Q126. What are the most common mistakes when applying design patterns?
+Senior engineers spot pattern misuse quickly during code reviews. The eight most frequent mistakes in Android codebases are:
+1. **Premature abstraction**: Adding factories, interfaces, and strategies before there is a second implementation or genuine test need.
+2. **Pass-through Factories**: Writing a `UserFactory` that simply forwards constructor parameters without any dynamic selection or setup logic.
+3. **Abusing Singleton (`object`) for mutable screen/session state**: Leaks `Activity` contexts, causes stale state across user logouts, and makes tests flaky.
+4. **God Facades**: Putting all business math, Room queries, and error formatting inside a huge `CheckoutFacade` instead of delegating to focused subsystems.
+5. **Overusing Strategy for a tiny branch**: Creating five classes for a stable two-line `when` expression.
+6. **Confusing DI with Factory**: Using a static factory to manually instantiate Retrofit/DB dependencies instead of letting Hilt build and inject them.
+7. **Inheritance over Composition**: Building brittle `BaseActivity` / `BaseViewModel` trees instead of injecting small collaborators or using Kotlin `by` delegation.
+8. **1-to-1 Interface boilerplate (`FooImpl : Foo`)**: Creating an interface for every concrete class without a real substitution, multi-module, or testing boundary.
+
+**Rule of thumb:** Choose the simplest design that meets current requirements cleanly while leaving a clear refactor seam for likely future growth.
+
+#### Simple Example
+```kotlin
+// ❌ Over-engineered: pass-through Factory + unnecessary interface for 1 constant rule
+interface TaxRateProvider { fun rate(): Int }
+class DefaultTaxRateProvider : TaxRateProvider { override fun rate() = 18 }
+class TaxRateFactory { fun create(): TaxRateProvider = DefaultTaxRateProvider() }
+
+// ✅ Clean & KISS: plain function or constant until real variation arrives
+const val STANDARD_GST_PERCENT = 18
+```
+
+#### Mid-Level Example
+```kotlin
+// ❌ Mistake: Mutable screen/session state inside a process-wide Kotlin `object` Singleton
+object BadSessionCache {
+    var activeActivityContext: android.content.Context? = null // Leaks Activity!
+    var currentCartItems: MutableList<String> = mutableListOf() // Cross-user stale state!
+}
+
+// ✅ Fix: Inject a scoped repository via Hilt without retaining View/Activity references
+class SafeCartHolder {
+    private val _items = kotlinx.coroutines.flow.MutableStateFlow<List<String>>(emptyList())
+    val items: kotlinx.coroutines.flow.StateFlow<List<String>> = _items
+    fun clearOnLogout() { _items.value = emptyList() }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// ❌ Mistake: God Facade + leaking SDK types + swallowing exceptions inside Strategy/Factory
+// ✅ Production fix: Keep Facade thin, delegate rules cleanly, keep interfaces at real boundaries
+class CleanOrderCoordinator(
+    private val validator: CartValidator,
+    private val pricing: DiscountCalculator,
+    private val gateway: PaymentGateway // Real volatile SDK boundary!
+) {
+    suspend fun placeOrder(cart: CartSnapshot, idempotencyKey: String): PaymentOutcome {
+        if (!validator.isValid(cart)) return PaymentOutcome.Failed("Cart has unavailable items")
+        val payable = pricing.computePayable(cart)
+        return gateway.pay(PaymentRequest(cart.id, payable, idempotencyKey))
+    }
+}
+```
+
+### Q127. How would you refactor a large `when` statement that creates multiple payment SDK implementations?
+When a codebase accumulates a 300-line `when (provider)` block full of SDK setup, API keys, callbacks, and error parsing inside a ViewModel or manager, I refactor it systematically:
+1. **Define a stable domain contract (`PaymentGateway`)**: Express inputs (`PaymentRequest` with `idempotencyKey`) and outputs (`PaymentOutcome`) in pure domain types with zero vendor SDK imports.
+2. **Isolate each vendor into its own Adapter**: Move SDK initialization, coroutine/callback bridging, and error-code translation inside `PayUGatewayAdapter`, `JuspayGatewayAdapter`, and `RazorpayGatewayAdapter`.
+3. **Wire with DI + Lazy Registry (`@IntoMap` / `Provider<PaymentGateway>`)**: Have Hilt construct and inject dependencies for each adapter and bind them into `Map<PaymentProvider, Provider<PaymentGateway>>`.
+4. **Preserve safety guarantees**: Keep transaction verification, idempotency key persistence, and `CancellationException` propagation intact inside the checkout coordinator.
+5. **Test independently**: Unit-test each adapter's SDK mapping in isolation and test provider selection/fallback in the registry separately.
+
+**Senior judgment:** I never refactor a small 3-branch `when` solely to collect design pattern buzzwords—I refactor when SDK dependencies, module boundaries, or team ownership make the `when` block fragile.
+
+#### Simple Example
+```kotlin
+// Before: scattered `when` logic mixing selection + construction + execution
+fun payBefore(provider: String, amount: Long) {
+    when (provider) {
+        "PAYU" -> println("Init PayU SDK and charge $amount")
+        "RAZORPAY" -> println("Init Razorpay SDK and charge $amount")
+    }
+}
+
+// After: map lookup + common contract
+val gateways: Map<String, (Long) -> Unit> = mapOf(
+    "PAYU" to { amount -> println("PayUAdapter charges $amount") },
+    "RAZORPAY" to { amount -> println("RazorpayAdapter charges $amount") }
+)
+```
+
+#### Mid-Level Example
+```kotlin
+// Moving SDK adapters behind PaymentGateway + Provider registry
+class PayUAdapter(private val sdkKey: String) : PaymentGateway {
+    override suspend fun pay(request: PaymentRequest): PaymentOutcome =
+        PaymentOutcome.Paid("payu_${request.orderId}")
+}
+
+class RazorpayAdapter(private val sdkKey: String) : PaymentGateway {
+    override suspend fun pay(request: PaymentRequest): PaymentOutcome =
+        PaymentOutcome.Paid("rzp_${request.orderId}")
+}
+
+class RefactoredPaymentSelector(
+    private val map: Map<PaymentProvider, () -> PaymentGateway>
+) {
+    suspend fun charge(provider: PaymentProvider, req: PaymentRequest): PaymentOutcome {
+        val gateway = map[provider]?.invoke()
+            ?: return PaymentOutcome.Failed("Provider $provider unavailable")
+        return gateway.pay(req)
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production Hilt Multibinding + Adapter + Fallback Routing across independent Gradle SDK modules
+// In :core:payments-api -> PaymentGateway, PaymentProvider, PaymentProviderKey (@MapKey)
+// In :core:payments-payu -> internal PayUGatewayAdapter bound via @Binds @IntoMap
+// In :core:payments-razorpay -> internal RazorpayGatewayAdapter bound via @Binds @IntoMap
+
+class ProductionPaymentRouter(
+    private val providers: Map<PaymentProvider, @JvmSuppressWildcards () -> PaymentGateway>,
+    private val healthCheck: (PaymentProvider) -> Boolean
+) {
+    suspend fun routeAndPay(
+        preferred: PaymentProvider,
+        fallback: PaymentProvider?,
+        request: PaymentRequest
+    ): PaymentOutcome {
+        val chosen = when {
+            healthCheck(preferred) && providers.containsKey(preferred) -> preferred
+            fallback != null && healthCheck(fallback) && providers.containsKey(fallback) -> fallback
+            else -> return PaymentOutcome.Failed("No healthy payment provider available")
+        }
+
+        val gateway = requireNotNull(providers[chosen]).invoke()
+        return try {
+            gateway.pay(request)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e // Never suppress structured cancellation!
+        } catch (_: Exception) {
+            // Ambiguous failure triggers server verification via preserved idempotencyKey
+            PaymentOutcome.PendingVerification(request.idempotencyKey)
+        }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Q125, Q126 & Q127">
+"In a real Android shopping app, I combine Repository (SSOT), Observer (`StateFlow`), Chain of Responsibility (OkHttp interceptors), Decorator (caching), and Adapter + Strategy + Factory/DI Registry + State Machine for multi-SDK checkout. The biggest mistake is adding premature abstractions—like pass-through factories, global mutable singletons, or God facades—when simple Kotlin code suffices. When refactoring a huge payment `when` block, I introduce a `PaymentGateway` interface, wrap each SDK in its own adapter, bind lazy `Provider`s via Hilt `@IntoMap`, and preserve idempotency and verification across ambiguous failures."
+</Callout>
+
+## Quick revision
+- **Shopping app stack**: Adapter + Factory/Registry + Strategy + State (Payments), Repository + Decorator (Data), Observer + UDF (UI), Chain (OkHttp).
+- **Avoid over-engineering**: Skip 1-to-1 interfaces, pass-through factories, mutable `object` caches, and God facades.
+- **Large `when` refactor**: Domain `PaymentGateway` interface -> per-SDK Adapters -> Hilt `@IntoMap` lazy `Provider`s -> preserved idempotency & tests.
+- **Revision order**: 1) Factory/Strategy/Adapter -> 2) Repository/Observer/State -> 3) Builder/Decorator/Chain -> 4) Abstract Factory/Facade/Command.
+
+<QuickCheck
+  question={'When refactoring a 300-line when(provider) payment block into Hilt @IntoMap + PaymentGateway adapters, what important safety detail must stay intact?'}
+  options={[
+    "Every adapter must expose the raw third-party SDK exception directly to Compose UI",
+    "Transaction idempotency keys, CancellationException propagation, and ambiguous timeout verification must remain preserved",
+    "All SDK adapters should be eagerly instantiated in Application.onCreate() as Kotlin objects",
+    "All adapters must share one mutable global state object"
+  ]}
+  correctIndex={1}
+  explanation="Clean abstractions never excuse broken reliability: adapters must map SDK errors safely, preserve idempotency keys for ambiguous timeouts, and never swallow CancellationException."
+/>
+
+## References
+- [Hilt Multibindings (`@IntoMap`)](https://dagger.dev/dev-guide/multibindings)
+- [Guide to app architecture (Android Developers)](https://developer.android.com/topic/architecture)
+- [Refactoring Guru — Anti-patterns & Design Patterns](https://refactoring.guru/design-patterns/catalog)

@@ -1,0 +1,196 @@
+export const meta = {
+  slug: 'extension-functions-properties',
+  title: 'Extension Functions & Properties: Static Dispatch Internals',
+  module: '1-3-functional-programming',
+  difficulty: 'intermediate',
+  estimatedMinutes: 11,
+  tags: ['extensions', 'static-dispatch', 'receiver', 'nullable-receiver', 'properties', 'Q6'],
+  prerequisites: ['functions-lambdas-hof'],
+  related: ['delegation-by', 'dsl-operators-infix'],
+  isImportant: true,
+  interviewQuestions: ['Q6'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.3',
+  order: 3,
+}
+
+# Extension Functions & Properties: Static Dispatch Internals
+
+## Concept
+Extension functions let you add new methods and computed properties to existing classes—even `final` Android SDK classes like `String`, `View`, or `Context`—without inheriting from them or modifying their source code. Under the hood, Kotlin generates a plain **`static` utility method** taking the receiver as its first parameter.
+
+<Callout type="memory" title="Memory Hook: Static Dispatch = Declared Type Wins">
+- **Member function override**: **Dynamic dispatch** (resolved by the **runtime** object).
+- **Extension function**: **Static dispatch** (resolved by the **compile-time declared variable type**).
+If `val shape: Shape = Circle()`, `shape.ext()` ALWAYS calls `Shape.ext()`, never `Circle.ext()`.
+</Callout>
+
+## Why
+Java codebases accumulate disconnected `*Utils` classes (`StringUtils.isBlank(str)`, `DateUtils.format(date)`). Extension functions keep utility code decoupled while restoring discoverable `.autocomplete()` syntax right on the receiver type—and form the backbone of Android KTX (`View.isVisible`, `Context.getSystemService`) and Jetpack Compose (`Modifier.padding(...)`).
+
+## How it works
+
+### 1. JVM Bytecode Lowering
+Declaring `fun String.lastChar(): Char = this[length - 1]` inside `StringExt.kt` compiles to `public static final char lastChar(String $this$lastChar)` on `StringExtKt`. The `String` class bytecode is never altered.
+
+### 2. Static Dispatch vs Dynamic Dispatch
+Because the compiler binds extension calls to a specific `INVOKESTATIC` target at compile time based on the variable's **declared static type**, extensions are **not** virtual and **not** polymorphic.
+
+### 3. Member Precedence & Overloading
+If a class already defines a member function with the exact same name and parameter signature, the **member function always wins** (and the IDE warns that the extension is shadowed). However, an extension with different parameters cleanly **overloads** the member function.
+
+### 4. Nullable Receivers & Extension Properties
+- **Nullable receivers (`String?.orEmpty()`)**: Can be invoked safely on `null` without `?.` (`if (this == null) ...`).
+- **Extension properties**: May define `get()` (and `set()` on `var`), **never a backing field (`field`)** or initializer, because extensions cannot insert memory fields into an existing compiled class.
+
+<KotlinDiagram
+  type="static-vs-dynamic-dispatch"
+  caption="Compare how virtual member functions resolve at runtime vs extension functions resolving statically."
+/>
+
+## Code example
+```kotlin
+open class Frame
+class Aviator : Frame()
+
+fun Frame.badge() = "Standard Frame"
+fun Aviator.badge() = "Aviator Gold"
+
+fun testStaticDispatch() {
+    val frame: Frame = Aviator() // Declared as Frame, runtime object is Aviator
+    println(frame.badge())       // Prints "Standard Frame" (static dispatch!)
+}
+
+// Nullable receiver extension: works safely even when string is null
+fun String?.toSafePrice(): String = this?.trim()?.takeIf { it.isNotEmpty() } ?: "₹0"
+
+// Extension property (computed only — no backing field allowed)
+val String.wordCount: Int
+    get() = trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+
+// Member vs Extension precedence trap
+class Cart {
+    fun clear() = println("Member clear")
+}
+fun Cart.clear() = println("Extension clear")          // Shadowed by member
+fun Cart.clear(reason: String) = println("Overloaded: $reason") // Valid overload
+```
+
+## Common mistakes & Best practices
+- **Expecting extensions to override subclass behavior**: Calling `render()` through a `View` reference always calls `View.render()`, even if the runtime object is a `Button` with `fun Button.render()`.
+- **Expecting access to `private` members**: External extension functions compile outside the target class and can only read `public` or `internal` members (unless declared as a member extension inside that class).
+- **Polluting global autocomplete with `Any.log()`**: Top-level extensions on `Any` or `T` show up everywhere; keep helpers narrowly scoped or `internal`/`private`.
+
+## Internals & performance
+- Extension functions add **zero runtime allocation or reflection**: `str.wordCount` emits the exact same `INVOKESTATIC` instruction as calling a static Java utility method directly.
+
+## Interview Q&A
+
+### Q6. What are extension functions, and can they override member functions?
+Extension functions let you call new functions on an existing class (including `final` third-party or Android SDK classes) without subclassing or modifying the class. **No—extension functions cannot override member functions**, and they are **not polymorphic**.
+
+At compile time, Kotlin lowers `fun Foo.bar(x: Int)` into a `public static final` method `bar(Foo $this, int x)` in the enclosing file's `*Kt` class. Because of this static dispatch:
+1. **Declared type wins**: If `Parent` and `Child : Parent()` both have extension `ext()`, calling `obj.ext()` on `val obj: Parent = Child()` always invokes `Parent.ext()`, ignoring the runtime type `Child`.
+2. **Member function always wins**: If `Foo` already has a member function with the exact same name and signature, the member takes precedence and shadows the extension. (An extension can still *overload* a member with a different parameter list.)
+3. **Failure modes & trade-offs**: Extensions cannot access `private` members of the receiver class, extension properties cannot store backing fields (`field`), and adding extensions on broad types like `Any` or `String` pollutes IDE autocomplete across modules—so scope them cleanly (`internal`/`private`) or place them on specific domain types.
+
+#### Simple Example
+```kotlin
+fun String.isValidEmail(): Boolean = contains("@") && contains(".")
+
+class User {
+    fun role() = "Member Role"
+}
+
+// Same signature -> shadowed by member!
+fun User.role() = "Extension Role"
+
+fun main() {
+    println("dev@droidhub.dev".isValidEmail()) // true
+    println(User().role())                    // "Member Role" (member wins!)
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import android.view.View
+
+// Android KTX style: clean computed extension property (no backing field)
+var View.isVisibleCompat: Boolean
+    get() = visibility == View.VISIBLE
+    set(value) {
+        visibility = if (value) View.VISIBLE else View.GONE
+    }
+
+// Nullable receiver extension safely avoids ?. boilerplate at call sites
+fun String?.orUnavailable(): String = this?.takeIf { it.isNotBlank() } ?: "Unavailable"
+
+fun bindBanner(badge: String?, view: View) {
+    view.isVisibleCompat = badge != null
+    println(badge.orUnavailable())
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Senior trap: Static Dispatch vs Dynamic Dispatch + Member Extension Receivers
+open class NetworkError {
+    open fun message(): String = "Generic error"
+}
+
+class TimeoutError : NetworkError() {
+    override fun message(): String = "Request timed out" // Dynamic dispatch
+}
+
+fun NetworkError.trackTag() = "net_generic"
+fun TimeoutError.trackTag() = "net_timeout"
+
+fun logError(error: NetworkError) {
+    // Dynamic dispatch calls TimeoutError.message(),
+    // while Static dispatch calls NetworkError.trackTag()!
+    println("msg=${error.message()}, tag=${error.trackTag()}")
+}
+
+// Scoped member extension: only callable inside AnalyticsScope (`dispatch receiver`)
+class AnalyticsScope(private val env: String) {
+    fun NetworkError.formatEvent(): String = "[$env] ${trackTag()}"
+
+    fun send(error: NetworkError) {
+        println(error.formatEvent())
+    }
+}
+
+fun main() {
+    val err: NetworkError = TimeoutError()
+    logError(err) // Prints: msg=Request timed out, tag=net_generic
+    AnalyticsScope("PROD").send(err)
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Script: Q6">
+"Extension functions add methods to existing classes without inheritance by compiling to static utility methods that receive the target object as their first parameter. Because they resolve via **static dispatch** at compile time using the variable's declared type—not via dynamic vtable dispatch—they **cannot override** member functions. If a member and an extension share the same signature, the member always wins, though extensions can overload members with different parameters."
+</Callout>
+
+## Quick revision
+- Compiles to `public static final method(Receiver $this, ...)` in `*Kt` class.
+- **Statically dispatched** by compile-time declared type (never polymorphic).
+- Member functions always shadow matching extensions; different signatures overload cleanly.
+- Extension properties cannot store backing fields (`field`).
+- Nullable receivers (`T?.orEmpty()`) work directly on `null`.
+
+<QuickCheck
+  question={'Given `open class Parent; class Child : Parent()`, `fun Parent.who() = "P"`, and `fun Child.who() = "C"`, what does `val obj: Parent = Child(); println(obj.who())` print?'}
+  options={[
+    "C, because the runtime instance is Child",
+    "P, because extension functions are resolved statically by declared type (Parent)",
+    "Compile error: ambiguous extension",
+    "Runtime ClassCastException"
+  ]}
+  correctIndex={1}
+  explanation="Extensions compile to static methods chosen at compile time from the variable's declared type (`Parent`), not via dynamic runtime vtable dispatch."
+/>
+
+## References
+- [Extension functions & properties](https://kotlinlang.org/docs/extensions.html)
+- [Declaring extensions as members](https://kotlinlang.org/docs/extensions.html#declaring-extensions-as-members)

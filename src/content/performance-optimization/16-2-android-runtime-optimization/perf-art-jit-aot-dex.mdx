@@ -1,0 +1,127 @@
+export const meta = {
+  slug: 'perf-art-jit-aot-dex',
+  title: 'Android Runtime (ART) Optimization: JIT, AOT, Class Loading & DEX',
+  module: '16-2-android-runtime-optimization',
+  difficulty: 'advanced',
+  estimatedMinutes: 13,
+  tags: ['art', 'jit', 'aot', 'dex', 'dex2oat', 'class-loading', 'gc', 'profiles'],
+  prerequisites: ['jvm-art-memory-allocation', 'perf-app-startup-baseline-profiles'],
+  related: ['perf-memory-gc-tuning', 'perf-profiler-perfetto-benchmarks'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 16',
+  guideTopic: '16.2',
+  order: 1,
+}
+
+# Android Runtime (ART) Optimization: JIT, AOT, Class Loading & DEX
+
+## Concept
+**Android Runtime (ART)** executes every Kotlin and Java instruction on Android devices by combining register-based `.dex` bytecode interpretation, dynamic **Just-In-Time (JIT)** compilation, and profile-guided **Ahead-Of-Time (AOT)** compilation via `dex2oat`. Optimizing how your code compiles to DEX, loads classes, and interacts with ART's garbage collector eliminates CPU stalls and cold-start sluggishness.
+
+<Callout type="memory">
+- **Register-based `.dex`:** Unlike desktop JVM stack-based `.class` files, `.dex` bytecode maps operands to virtual registers—fewer instructions and lower mobile CPU decode overhead.
+- **Hybrid execution pipeline:** Install fast (`verify` / Cloud Profile) → run with **Interpreter + JIT** → record hot paths in `.prof` → compile hot methods AOT (`speed-profile`) during idle charging.
+- **DEX artifacts:** `.dex` (original bytecode), `.vdex` (verified uncompressed DEX), `.oat` (AOT native ELF machine code), `.art` (pre-initialized app image of hot classes/strings).
+- **Modern ART GC:** Concurrent Copying (CC) moving collector with read barriers and RegionTLABs, evolving to **CMC (`userfaultfd`)** on newer Android kernels.
+</Callout>
+
+## Why
+Every uncompiled Kotlin method during first launch runs through the ART interpreter—often **10x to 30x slower** than native AOT machine code—while triggering JIT compilation steals CPU cycles and thread bandwidth during UI rendering. Understanding ART internals explains why R8 shrinking, Baseline Profiles, avoiding reflection, and keeping `<clinit>` blocks lightweight produce measurable frame-time gains.
+
+## How it works
+
+### 1. Android Runtime Architecture & ART Internals
+When an app installs on Android 7.0+ without a Cloud Profile, ART intentionally avoids full AOT compilation (`speed`) of the entire APK because compiling 100% of a large app bloats `/data` storage and delays Play Store installs. Instead, ART executes a **hybrid profile-guided pipeline**:
+1. **Boot Image & Zygote:** Framework classes (`android.*`, `java.*`) are already precompiled in the system boot `.art`/`.oat` image and mapped into Zygote. Every app forks via Linux Copy-on-Write (COW), inheriting verified framework code with zero cold startup penalty.
+2. **APK Artifacts on Disk:** `dex2oat` generates `.vdex` (fast verified bytecode), `.oat` (compiled native machine code for hot methods), and `.art` (app image storing pre-resolved class metadata and strings for quick startup mapping).
+3. **Cloud Profiles & Baseline Profiles:** On Android 9+, Google Play ships aggregated user profiles (**Cloud Profiles**) alongside your own **Baseline Profiles** (`baseline-prof.txt`), allowing `installd` / `dex2oat` to compile critical paths immediately at install time.
+
+### 2. JIT Compilation vs AOT Compilation
+- **JIT Compilation (Runtime):** As the app runs, ART tracks method invocation counters and loop back-edges. Hot methods compile asynchronously on a JIT thread pool into a memory code cache, using runtime type feedback for aggressive **inlining** and **On-Stack Replacement (OSR)** inside long loops. Simultaneously, a `profile_saver` daemon logs hot methods and classes into a local `.prof` file.
+- **AOT Compilation (Idle / Install):** During idle, charging maintenance windows, background `dexopt` feeds `.prof` into `dex2oat` using `speed-profile` mode. Only hot methods become native `.oat` machine code on disk—keeping APK storage footprint low while giving repeat launches native execution speed.
+
+| Compiler Mode | When It Runs | Startup Speed | Storage Footprint | Runtime Overhead |
+| :--- | :--- | :--- | :--- | :--- |
+| **`verify` (Interpreted + JIT)** | Initial install without profiles | Slower (interpreter + JIT warmup) | Minimal | High JIT CPU + memory cache |
+| **`speed-profile` (Profile-guided AOT)** | Install (with Baseline/Cloud Profile) or after idle bg-dexopt | Fast on critical paths | Balanced (only hot code compiled) | Low |
+| **`speed` (Full AOT)** | System apps or explicit `cmd package compile -m speed` | Fastest execution, though larger `.oat` page-ins | Large (`2x–3x` code size) | Minimal JIT |
+
+### 3. Garbage Collection Interaction
+ART's memory collector runs concurrently with application threads to keep UI frame pauses tiny:
+- **Concurrent Copying (CC) Collector:** Default since Android 8.0, CC divides the heap into 256 KB regions and assigns each thread a **RegionTLAB** (Thread-Local Allocation Buffer) for lock-free bump-pointer allocation. During compaction, CC moves live objects concurrently and uses compiler-injected **read barriers** so application threads automatically resolve moved object pointers without long Stop-The-World pauses.
+- **Generational CC (Android 10+):** Collects short-lived young objects frequently without scanning the entire tenured heap.
+- **CMC Collector (`userfaultfd`):** On Android 13+ with Linux kernel `userfaultfd` support, ART's **Concurrent Mark-Compact (CMC)** collector eliminates read-barrier instruction overhead on every field read by shifting page relocation tracking to kernel page faults—lowering CPU cost and memory footprint across normal execution.
+
+### 4. Class Loading & `<clinit>` Overhead
+Before a class can run on ART, `ClassLoader` (`PathClassLoader`) performs **loading → bytecode verification → `<clinit>` static initialization**:
+- **Static initializer chains (`<clinit>`):** Every `companion object` property, `object` singleton, and top-level initialized constant runs inside `<clinit>` the first time the class is touched. Heavy regex compilations, JSON adapters, or `Enum` tables inside `<clinit>` stall the calling thread.
+- **Unverified classes:** If an app ships uncompiled DEX or dynamic reflection targets missing from `.vdex`/`.art`, ART must verify bytecode instructions on the fly—adding measurable latency on cold startup.
+
+### 5. DEX Optimization & Runtime Performance
+- **D8 / R8 shrinking:** R8 merges unused interfaces, devirtualizes `final`/single-implementation calls, inlines small Kotlin lambdas/adapters, and shrinks DEX method count so ART maps fewer `.dex` pages into RAM.
+- **Startup DEX layout (`startup-prof.txt`):** With R8 enabled, startup classes relocate out of `classes2.dex..classesN.dex` into primary `classes.dex`, shrinking the working set loaded during cold launch.
+- **Runtime Performance rules:** Avoid runtime `kotlin-reflect` (`::class.memberProperties`) on mobile paths (prefer KSP codegen), minimize `Proxy.newProxyInstance` calls on hot paths unless cached (like Retrofit), and replace `Enum.values()` with `Enum.entries`.
+
+## Code example
+```kotlin
+// ❌ Bad: Heavy companion <clinit> executes eagerly on first reference to PaymentValidator,
+// even if the caller only accesses a lightweight constant like PaymentValidator.TAG.
+class PaymentValidator {
+    companion object {
+        const val TAG = "PaymentValidator"
+        // Compiled on whatever thread touches PaymentValidator first (often Main Thread!)
+        val CARD_REGEX = Regex("^(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14})$")
+        val BIN_TABLE: Map<String, String> = loadHeavyBinConfig()
+    }
+}
+
+// ✅ Good: Separate lightweight constants from heavy lazy state or compute on Dispatchers.Default
+object PaymentConstants {
+    const val TAG = "PaymentValidator"
+}
+
+class FastPaymentValidator {
+    // Only compiled when validateCard() is actually invoked off the main thread
+    private val cardRegex by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        Regex("^(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14})$")
+    }
+
+    suspend fun validateCard(number: String): Boolean = withContext(Dispatchers.Default) {
+        cardRegex.matches(number)
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Packing heavy initialization into `companion object` / `object` blocks:** First access to any method or static field triggers `<clinit>` synchronously on the calling thread—often the main thread during startup or UI inflation.
+- **Shipping unshrunk debug-like release builds:** Disabling R8 leaves thousands of dead library classes and un-inlined synthetic lambdas in `.dex`, hurting class-loading latency and JIT code-cache pressure.
+- **Assuming local AOT device behavior matches fresh Play Store users:** A device left overnight on a charger runs background `dex2oat` and builds local `.prof`/`.oat` files. Always test fresh installs with `adb shell cmd package compile -m verify <pkg>` (or `CompilationMode.None()` vs `Partial()` in Macrobenchmark).
+
+## Internals & performance
+- **Inspecting compilation state on device:** You can verify whether ART compiled your app from a Baseline Profile using `adb shell dumpsys package dexopt | grep -A 5 <your.package.name>`—looking for `status=speed-profile` and `[reason=install-dm]` (from Cloud/Baseline `.dm` profile metadata) vs `status=verify`.
+- **JIT code cache pressure:** On low-RAM Android Go devices, ART bounds the JIT code cache tightly; bloating classes with un-inlined anonymous callbacks increases cache evictions and forces repeated re-interpretation.
+
+## Quick revision
+- ART uses **register-based `.dex`** and balances install speed with runtime performance via **Interpreter + JIT + profile-guided AOT (`dex2oat`)**.
+- **Baseline & Cloud Profiles** move your app from slow `verify` mode into fast **`speed-profile`** mode on install.
+- **Concurrent Copying (CC)** and **CMC (`userfaultfd`)** collectors use RegionTLABs and low-overhead relocation to keep GC pauses sub-millisecond.
+- Keep `<clinit>` blocks and `companion object` initializers lean, enable **R8**, and prefer **KSP** over runtime reflection.
+
+<QuickCheck
+  question={'Why does a freshly installed app without a Baseline or Cloud Profile often run slower on its first launch than on its fifth launch?'}
+  options={[
+    "Android intentionally throttles CPU cores for new apps during the first 24 hours",
+    "Without profiles, ART starts in verify mode (interpreting DEX + JIT-compiling hot paths at runtime) before later background dex2oat compiles recorded .prof paths AOT",
+    "Room databases delete indexes after first installation",
+    "Zygote only forks apps starting from the second launch"
+  ]}
+  correctIndex={1}
+  explanation="When no Baseline or Cloud Profile exists at install, ART skips AOT compilation to install quickly (verify mode), leaving the first launch to interpret DEX bytecode and spend CPU cycles JIT-compiling hot paths until background compilation runs speed-profile AOT."
+/>
+
+## References
+- [Implementing ART Just-In-Time (JIT) Compiler](https://source.android.com/docs/core/runtime/jit-compiler)
+- [Configuring ART & dex2oat Compilation Modes](https://source.android.com/docs/core/runtime/configure)
+- [Android Baseline Profiles & Cloud Profiles](https://developer.android.com/topic/performance/baselineprofiles/overview)

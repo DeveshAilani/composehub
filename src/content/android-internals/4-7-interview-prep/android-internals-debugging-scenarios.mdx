@@ -1,0 +1,172 @@
+export const meta = {
+  slug: 'android-internals-debugging-scenarios',
+  title: 'Android Internals Debugging Playbooks & Output Scenarios',
+  module: '4-7-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 12,
+  tags: ['debugging', 'anr', 'lifecycle', 'looper', 'binder', 'paging3', 'process-death', 'output-tracing'],
+  prerequisites: ['android-config-changes-process-death', 'android-looper-handler-anr', 'android-system-services-binder-aidl', 'android-jetpack-lifecycle-viewmodel-paging'],
+  related: ['android-custom-components-practical', 'android-services-broadcast-provider-intents'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 04',
+  guideTopic: '4.7',
+  order: 1,
+}
+
+# Android Internals Debugging Playbooks & Output Scenarios
+
+## Concept
+Senior Android interviews frequently transition from theory into **execution-order tracing** and **production triage**: predicting exact callback logs across Activities/Fragments/Handlers, diagnosing `TransactionTooLargeException`, untangling `ForegroundServiceStartNotAllowedException` / Android 15–16 timeouts, and fixing `ApplicationExitInfo` ANRs. This synthesis lesson brings all of Group 04 together into actionable debugging checklists and trace walkthroughs.
+
+<Callout type="memory" title="Memory Hook: Group 04 Triage Matrix">
+- **Startup slow?** → Audit `ContentProvider`s (run before `Application.onCreate()`), ship Baseline Profiles, measure TTID & TTFD.
+- **Crash on rotation?** → Missing zero-arg Fragment constructor / `FragmentFactory` registered after `super.onCreate()` / `commit()` after `onSaveInstanceState()`.
+- **Crash after Home?** → `TransactionTooLargeException` (shared 1 MB Binder buffer) or lost `@Singleton` token after process death.
+- **ANR in Vitals?** → Inspect `ApplicationExitInfo` / `traces.txt`: check main thread `BLOCKED` lock owner, `BinderProxy.transactNative`, or `QueuedWork`.
+</Callout>
+
+## Why
+Knowing isolated APIs isn't enough when a Crashlytics stack trace shows `RemoteServiceException`, `Fragment$InstantiationException`, or a deadlocked main thread with zero network calls in the stack. Having crisp diagnostic checklists cuts triage time from days to minutes.
+
+## How it works: Rapid Revision Matrices
+
+### 1. Android Fundamentals & OS Internals Triage
+| Failure Symptom | Root Mechanism | Immediate Fix |
+|---|---|---|
+| Cold start > 2s before `Activity.onCreate` | Heavy `ContentProvider`s or `Application.onCreate()` I/O | Merge via Jetpack App Startup; initialize lazily off-main; add Baseline Profile |
+| `TransactionTooLargeException` on background | Shared 1 MB Binder buffer overflowed by `Bundle`s | Store only tiny IDs in `SavedStateHandle`/`Intent`; store lists in Room |
+| `RemoteServiceException` on FGS | `dataSync`/`mediaProcessing` exceeded 6h quota; `onTimeout()` didn't call `stopSelf()` | Cancel job & call `stopSelf(startId)` immediately in `onTimeout()`, or move to `WorkManager` |
+| `ForegroundServiceStartNotAllowedException` | Started FGS from background or `BOOT_COMPLETED` (Android 15+) | Enqueue `WorkManager` (`CoroutineWorker`) or User-Initiated Data Transfer Job |
+| Job stopped unexpectedly on Android 16 | `JobScheduler` job quota hit (`STOP_REASON_QUOTA`) | Check `WorkInfo.getStopReason()` / `getPendingJobReasons()`; use quota-exempt user-initiated transfers |
+
+### 2. Lifecycle & `Looper` Triage
+| Failure Symptom | Root Mechanism | Immediate Fix |
+|---|---|---|
+| Duplicate observers after Fragment back navigation | Observed via `this` (`Fragment`) instead of `viewLifecycleOwner` | Bind `repeatOnLifecycle` & `LiveData` strictly to `viewLifecycleOwner` |
+| `IllegalStateException: Can not perform this action after onSaveInstanceState` | `FragmentTransaction.commit()` fired asynchronously after `onStop()` | Trigger navigation only while lifecycle is `STARTED`, or use Navigation Component / state-driven Compose |
+| Predictive back swipe doesn't animate (Android 15+) | Legacy `override fun onBackPressed()` intercepts dispatch | Migrate to `OnBackPressedCallback` or Compose `PredictiveBackHandler` |
+| `Handler.postDelayed` leaks `Activity` | Queued `Message.target` retains `Handler` -> outer `Activity` | Call `handler.removeCallbacksAndMessages(null)` in `onDestroy()`, or use `lifecycleScope` |
+
+## Output-Based Scenarios
+
+### Scenario 1: `Handler.post` vs `Dispatchers.Main.immediate` Order
+Trace the exact printed lines when running on the **Main Thread**:
+
+```kotlin
+import android.os.Handler
+import android.os.Looper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+fun traceMainOrder(scope: CoroutineScope) {
+    val handler = Handler(Looper.getMainLooper())
+
+    handler.post { println("1: Handler.post") }
+
+    scope.launch(Dispatchers.Main.immediate) {
+        println("2: Main.immediate")
+    }
+
+    scope.launch(Dispatchers.Main) {
+        println("3: Main.dispatched")
+    }
+
+    println("4: Sync line")
+}
+```
+
+**Exact Output:**
+```text
+2: Main.immediate
+4: Sync line
+1: Handler.post
+3: Main.dispatched
+```
+
+**Why:** `Dispatchers.Main.immediate` sees we are **already on the Main `Looper`**, so it executes `"2: Main.immediate"` synchronously right at `launch` before continuing to `"4: Sync line"`. Both `Handler.post` and non-immediate `Dispatchers.Main` enqueue `Message`s at the back of the main `MessageQueue`, so they run on subsequent `Looper` iterations in FIFO order (`"1"` then `"3"`).
+
+---
+
+### Scenario 2: Activity A Launching Activity B & Returning
+Assume `ActivityA` starts full-screen `ActivityB`, then the user presses Back:
+
+```text
+// Launch A -> B:
+ActivityA: onPause
+ActivityB: onCreate
+ActivityB: onStart
+ActivityB: onResume
+ActivityA: onStop       // Only runs if B is opaque (non-translucent)!
+
+// Press Back B -> A:
+ActivityB: onPause
+ActivityA: onRestart
+ActivityA: onStart
+ActivityA: onResume
+ActivityB: onStop
+ActivityB: onDestroy
+```
+
+**Trap to watch:** If `ActivityB` uses `Theme.Translucent` or a dialog theme, `ActivityA.onStop()` **never executes** (A stays visible in `PAUSED` state), and returning invokes `ActivityA.onResume()` directly without `onRestart()` or `onStart()`.
+
+---
+
+### Scenario 3: `SharedPreferences.apply()` Hidden ANR Trace
+Suppose a thread dump in Crashlytics/Play Vitals shows the `"main"` thread stuck here during `onStop()`:
+
+```text
+"main" prio=5 tid=1 Waiting
+  at android.app.QueuedWork.waitToFinish(QueuedWork.java:...)
+  at android.app.ActivityThread.handleStopActivity(ActivityThread.java:...)
+```
+
+**Diagnosis & Fix:** Calling `sharedPreferences.edit().putString(...).apply()` queues disk fsync work onto a background executor, **but** `ActivityThread` calls `QueuedWork.waitToFinish()` inside `onPause()` / `onStop()` / `Service.onStartCommand()` so pending writes don't get lost before process exit. Under slow flash storage or heavy `apply()` bursts, the main thread blocks waiting on disk fsync and triggers an ANR. **Fix:** Migrate preferences to **Jetpack DataStore** (fully asynchronous via Kotlin Coroutines with zero `QueuedWork` main-thread sync barriers).
+
+## Real-World Debugging Playbooks
+
+### Playbook A: Production ANR Investigation (`ApplicationExitInfo` + Perfetto)
+1. Collect historical exit reasons (`ApplicationExitInfo.REASON_ANR`) on Android 11+ via `ActivityManager.getHistoricalProcessExitInfo()`.
+2. Check `"main"` thread state inside the dump:
+   - **`BLOCKED` on monitor `0x...` held by thread `tid=24`**: Fix cross-thread lock contention (replace `synchronized` over slow I/O with immutable snapshots or `Mutex` off-main).
+   - **`NATIVE` inside `BinderProxy.transactNative`**: Move synchronous system-service Binder lookups off the main thread.
+   - **`RUNNABLE` inside `LayoutInflater` / Compose composition**: Flatten layouts, precompute heavy state off-main (`Dispatchers.Default`), and profile with Macrobenchmark + Perfetto.
+
+### Playbook B: Fixing State Loss After Background Process Death
+1. Reproduce locally: Open the screen → enter form input / scroll down → press **Home** (`onSaveInstanceState` runs!) → run `adb shell am kill <your.package.name>` → reopen from **Recents**.
+2. Notice every failure pattern:
+   - Null auth/session token cached only in an `@Singleton` object → rehydrate auth/cart from DataStore/Room or gate behind splash/router validation.
+   - `NullPointerException` on `ViewModel` RAM fields → store small IDs/queries in `SavedStateHandle` and reload full entities from Room.
+   - Scroll jump in Paging 3 → verify `cachedIn(viewModelScope)`, stable `itemKey`, and Room `RemoteMediator` persistence.
+
+## Common mistakes & best practices
+- **Testing restoration by pressing Force Stop in App Info instead of `adb shell am kill`**: Force Stop clears *all* saved Activity state, PendingIntents, and scheduled `WorkManager` jobs (simulating user uninstall/force-kill), whereas `Home` + `adb shell am kill` accurately simulates OS low-memory process death.
+- **Debugging frame drops on a Debug APK**: Debug builds disable R8 optimizations and run extra ART verification checks. Always profile startup and scrolling on a **`profileable` non-debuggable (`release` / `benchmark`) build**.
+
+## Internals & performance
+`adb shell am kill <package>` tells `ActivityManagerService` to kill only safe backgrounded processes—matching real `lmkd` eviction—while preserving `ActivityTaskManagerService`'s serialized `Bundle` record so `onCreate(savedInstanceState)` and `SavedStateHandle` run their true restoration path when reopened.
+
+## Quick revision
+- `Dispatchers.Main.immediate` executes inline if already on Main `Looper`; `Handler.post` always queues.
+- `ActivityA.onPause` completes before `ActivityB.onCreate`; `ActivityA.onStop` follows `ActivityB.onResume`.
+- `QueuedWork.waitToFinish()` in `onStop` reveals `SharedPreferences.apply()` ANRs—replace with DataStore.
+- Test process death via **Home → `adb shell am kill <pkg>` → Recents**, and profile performance only on **`release`/`profileable`** builds.
+
+<QuickCheck
+  question={'A developer presses Home on a checkout screen, runs "adb shell am kill com.example.shop", and reopens the app from Recents. Which state survives reliably?'}
+  options={[
+    'In-memory ViewModel MutableStateFlow fields and Hilt @Singleton caches',
+    'SavedStateHandle keys (<50 KB) and Room / DataStore data persisted to disk',
+    'Unregistered BroadcastReceivers and active coroutines in viewModelScope',
+    'Nothing survives because adb shell am kill wipes app storage'
+  ]}
+  correctIndex={1}
+  explanation="Pressing Home runs onSaveInstanceState() so SavedStateHandle and Navigation back-stack Bundles are saved in system_server before adb shell am kill terminates the background process. Upon return from Recents, those Bundles and disk databases restore cleanly."
+/>
+
+## References
+- [Debugging ANRs & Perfetto Tracing](https://developer.android.com/topic/performance/vitals/anr)
+- [Testing State Restoration & Process Death](https://developer.android.com/topic/libraries/architecture/saving-states#verify-state-restoration)
+- [Profileable applications & Macrobenchmark](https://developer.android.com/topic/performance/benchmarking/macrobenchmark-overview)

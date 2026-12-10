@@ -1,0 +1,181 @@
+export const meta = {
+  slug: 'di-interview-graph-scenarios',
+  title: 'DI Interview Prep: Scope Leaks, Internals & Dependency Graph Scenarios',
+  module: '3-5-di-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 13,
+  tags: ['dagger-internals', 'hilt-scopes', 'scope-leaks', 'singleton', 'circular-dependency', 'multibindings'],
+  prerequisites: ['hilt-architecture-scopes-testing', 'repository-di'],
+  related: ['objects-companion-interfaces', 'coroutines-structured-concurrency', 'kotlin-unit-testing-mockk'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 03',
+  guideTopic: '3.5',
+  order: 1,
+}
+
+# DI Interview Prep: Scope Leaks, Internals & Dependency Graph Scenarios
+
+## Concept
+Senior Android DI interviews rarely stop at annotation definitions—they test whether you can debug **scope leaks**, distinguish **`@Singleton` from Kotlin `object`**, refactor rigid factory `when` switches using **multibindings**, explain **`DoubleCheck` / `ContentProvider` initialization order internals**, and resolve **compile-time dependency cycles (`A -> B -> A`)**.
+
+*(Looking for the canonical `Q35` answer on how DI works and Dagger vs Hilt? Review [Dagger Hilt: Architecture, Scopes, ViewModels, Testing & Dagger vs Hilt](/topics/hilt-architecture-scopes-testing).)*
+
+<Callout type="memory" title="Memory Hook: 5 High-Signal Senior DI Diagnostics">
+- **Scope Rule**: Shorter-lived children can inject longer-lived parents—**never** the reverse (`@Singleton` cannot inject `@ActivityContext` or `@ViewModelScoped`).
+- **`@Singleton` vs Kotlin `object`**: `@Singleton` is tied to one `Component` instance (injectable & replaceable in tests); `object` is a permanent JVM classloader singleton.
+- **Cycle Break (`A -> B -> A`)**: Best fix = extract shared collaborator `C`; quick graph fix = inject `dagger.Lazy<B>` or `Provider<B>`.
+- **Multi-SDK `when` Switch**: Replace with `@IntoMap` + `@StringKey` + `Map<String, Provider<Gateway>>`.
+</Callout>
+
+## Why
+Most production DI outages aren't missing `@Inject` annotations—they are subtle architectural defects: retaining an `Activity` reference inside an `ActivityRetained` analytics callback, leaking a logged-out user's cache inside `@Singleton`, crashing on cold launch because a `ContentProvider` accessed Hilt before `Application.onCreate()`, or introducing a circular dependency between `TokenAuthenticator` and `AuthApi`.
+
+## How it works
+
+### 1. Scope Leak Scenarios
+- **Scenario A — Retaining `Activity` inside `@Singleton` or `@ViewModelScoped`**: Passing an `Activity` `Context` into a singleton `ToastHelper` or caching an `Activity` listener inside a repository prevents the entire `Activity` view hierarchy from being garbage collected on rotation. Always inject `@ApplicationContext` for application/ViewModel lifetimes.
+- **Scenario B — `@Singleton` vs `@ActivityRetainedScoped` vs `@ViewModelScoped`**:
+  - Storing screen UI navigation state inside `@Singleton` causes stale data when reopening the screen later.
+  - `@ActivityRetainedScoped` outlives rotations and is shared across ViewModels in that Activity; `@ViewModelScoped` is destroyed individually when its `ViewModel.onCleared()` runs.
+- **Scenario C — Over-Scoping Everything as `@Singleton`**: Marking stateless mappers, Formatters, and pure UseCases as `@Singleton` keeps them allocated for the entire process lifetime and forces `DoubleCheck` synchronization locks unnecessarily. Leave stateless classes **unscoped**.
+
+### 2. `@Singleton` vs Kotlin `object`
+Interviewers frequently compare DI `@Singleton` (covered structurally in Group 05 `Q114`) with Kotlin's `object` declaration:
+
+| Aspect | Hilt/Dagger `@Singleton` | Kotlin `object` |
+| :--- | :--- | :--- |
+| **Lifetime boundary** | Bound to one `SingletonComponent` instance (recreated per `@HiltAndroidTest`) | Bound to the JVM ClassLoader (`static final INSTANCE` in `<clinit>`) |
+| **Constructor dependencies** | Can inject `Context`, `Retrofit`, `@IoDispatcher` seamlessly | Cannot take constructor parameters; forces Service Locator lookups |
+| **Testing & swapping** | Swapped cleanly via `@TestInstallIn` / `@BindValue` or constructor fakes | Hardcoded global symbol; awkward to mock or reset between parallel tests |
+| **Best suited for** | Stateful services, DBs, HTTP clients, caches with dependencies | Pure stateless utility namespaces or stateless strategy constants |
+
+### 3. Dependency Graph Problems & Cycle Resolution
+When Dagger detects `A -> B -> A` at compile time, it fails with `[Dagger/DependencyCycle]`. You have three principled solutions:
+
+1. **Architectural extraction (Cleanest)**: If `OrderService` needs `PricingEngine` and `PricingEngine` calls back into `OrderService`, extract the shared logic or callback interface `C` so both `A -> C` and `B -> C` form a clean DAG.
+2. **`dagger.Lazy<T>` or `Provider<T>` (Practical breaker)**: In networking, `OkHttpClient` needs `TokenAuthenticator`, `TokenAuthenticator` needs `AuthApi`, and `AuthApi` is created from `Retrofit(OkHttpClient)`—a classic cycle! Injecting `dagger.Lazy<AuthApi>` (or `Provider<AuthApi>`) inside `TokenAuthenticator` breaks the eager constructor loop because Dagger passes a deferred wrapper instead of demanding `AuthApi` up front.
+3. **Separate unauthenticated client**: Even cleaner for OAuth refresh—use `@PublicClient OkHttpClient` (without `TokenAuthenticator`) specifically for `AuthApi`, eliminating the cycle completely.
+
+### 4. Multi-SDK Refactoring Without Giant `when` Statements
+When an interviewer asks how to refactor a massive `when (paymentMethod)` factory creating 8+ payment SDKs (related to Group 05 `Q127`), Hilt **Multibindings** shine:
+- Define `interface PaymentGateway` and bind each SDK implementation in its own module with `@Binds @IntoMap @StringKey("upi")` / `@StringKey("card")`.
+- Inject `Map<String, @JvmSuppressWildcards Provider<PaymentGateway>>` into your coordinator—each new payment gateway is a purely additive binding with zero edits to the coordinator and lazy per-key instantiation via `Provider<T>`.
+
+### 5. Internal Working Scenarios (`DoubleCheck`, `FastInit`, Startup Order)
+- **`ContentProvider` Crash Trap**: Android initializes all `ContentProvider`s *before* `Application.onCreate()`. Even though `@HiltAndroidApp` creates `SingletonComponent` lazily via `ApplicationComponentManager.get()`, calling `EntryPointAccessors.fromApplication(...)` inside a `ContentProvider.onCreate()` can fail if your `Application` hasn't finished initializing third-party state or custom graph dependencies yet—always defer heavy lookups until `query()`/`insert()` or guard initialization carefully.
+- **`DoubleCheck` vs `SingleCheck`**: `@Singleton` uses `DoubleCheck` (thread-safe double-checked locking); `@Reusable` uses `SingleCheck` (non-synchronized racy cache safe only for idempotent stateless factories).
+- **Missing `@AndroidEntryPoint` on Host Activity**: Putting `@AndroidEntryPoint` on a `Fragment` without annotating its parent `FragmentActivity` triggers an immediate runtime `IllegalStateException` (`Hilt Fragments must be attached to an @AndroidEntryPoint Activity`).
+
+## Code example
+```kotlin
+import dagger.Binds
+import dagger.Lazy
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.IntoMap
+import dagger.multibindings.StringKey
+import javax.inject.Inject
+import javax.inject.Provider
+import javax.inject.Singleton
+
+// --- Scenario 1: Breaking a Retrofit <-> Authenticator Cycle with Lazy<T> ---
+interface AuthApi {
+    suspend fun refreshToken(refresh: String): String
+}
+
+class TokenAuthenticator @Inject constructor(
+    // Using Lazy<AuthApi> breaks the eager OkHttp -> Authenticator -> Retrofit -> OkHttp cycle!
+    private val authApi: Lazy<AuthApi>
+) {
+    suspend fun refresh(oldRefresh: String): String = authApi.get().refreshToken(oldRefresh)
+}
+
+// --- Scenario 2: Eliminating a Payment SDK `when` Statement with @IntoMap ---
+interface PaymentGateway {
+    fun pay(amountPaise: Long): String
+}
+
+class UpiPaymentGateway @Inject constructor() : PaymentGateway {
+    override fun pay(amountPaise: Long) = "UPI:$amountPaise"
+}
+
+class CardPaymentGateway @Inject constructor() : PaymentGateway {
+    override fun pay(amountPaise: Long) = "CARD:$amountPaise"
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class PaymentGatewayModule {
+    @Binds @IntoMap @StringKey("upi")
+    abstract fun bindUpi(impl: UpiPaymentGateway): PaymentGateway
+
+    @Binds @IntoMap @StringKey("card")
+    abstract fun bindCard(impl: CardPaymentGateway): PaymentGateway
+}
+
+class PaymentRouter @Inject constructor(
+    // Provider<T> ensures only the chosen SDK is constructed at checkout time
+    private val gateways: Map<String, @JvmSuppressWildcards Provider<PaymentGateway>>
+) {
+    fun process(method: String, amountPaise: Long): String {
+        val gateway = gateways[method]?.get()
+            ?: error("Unsupported payment gateway: $method")
+        return gateway.pay(amountPaise)
+    }
+}
+
+// --- Scenario 3: Proper @Singleton vs Stateless Unscoped Helper ---
+// Good: Unscoped mapper has zero DoubleCheck lock or permanent heap pin
+class OrderMapper @Inject constructor() {
+    fun toSummary(id: String) = "Order#$id"
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+object CleanGraphModule {
+    @Provides
+    @Singleton
+    fun provideSharedRepo(): AuthApi = object : AuthApi {
+        override suspend fun refreshToken(refresh: String) = "new_$refresh"
+    }
+}
+```
+
+## Real-world Android scenario
+During checkout integration, an engineering team initially wrote a `PaymentFactory` with a 12-branch `when (gatewayId)` that eagerly injected all 12 payment SDKs into `CheckoutViewModel`. Refactoring to `@IntoMap @StringKey(...)` with `Map<String, Provider<PaymentGateway>>` cut checkout screen creation allocations by 90% and allowed each payment squad to maintain its SDK binding inside its own module.
+
+## Common mistakes & best practices
+- **Overusing `Lazy<T>` for design cycles**: Breaking every cycle with `Lazy<T>` hides coupling if `OrderRepo` and `UserRepo` legitimately belong in a split domain service. Reserve `Lazy<T>` for genuine structural loops (or fix them cleanly with distinct `@Qualifier` clients).
+- **Missing `@JvmSuppressWildcards`**: Kotlin emits wildcard upper bounds on injected `Map<String, Provider<...>>` generics, causing `[Dagger/MissingBinding]` unless `@JvmSuppressWildcards` is present.
+- **Confusing Factory Pattern vs DI**: A Factory creates new instances dynamically on demand (`create(orderId)`), whereas DI injects pre-wired collaborators into classes (sometimes injecting a Factory itself, like `@AssistedFactory`).
+
+## Internals & performance
+- **Unscoped vs `@Singleton` overhead**: Unscoped classes with `FastInit` incur zero synchronization and allow ART GC to reclaim instances immediately when a screen closes, whereas over-scoping classes as `@Singleton` turns every stateless utility into a volatile-guarded field pinned for the entire process lifetime.
+
+## Quick revision
+- Shorter-lived scopes can inject longer-lived parents—never the inverse.
+- `@Singleton` lives per `Component` instance and supports constructor DI and test replacement; Kotlin `object` lives per JVM ClassLoader.
+- Break cycles cleanly via shared extraction, `@PublicClient` qualifier separation, or `dagger.Lazy<T>` / `Provider<T>`.
+- Replace multi-SDK `when` blocks with `@IntoMap` + `Map<K, Provider<V>>`.
+- Leave stateless mappers/use cases unscoped; avoid `Activity` references in `@Singleton` or `@ActivityRetainedScoped`.
+
+<QuickCheck
+  question={'`OkHttpClient` requires `TokenAuthenticator`, `TokenAuthenticator` requires `AuthApi`, and `AuthApi` is built by `Retrofit` using that same `OkHttpClient`. What happens if you inject `AuthApi` directly into `TokenAuthenticator`?'}
+  options={[
+    "Hilt automatically resolves the loop at runtime via reflection",
+    "Dagger fails compilation with `[Dagger/DependencyCycle]`; fix it by injecting `dagger.Lazy<AuthApi>` or giving `AuthApi` a separate `@PublicClient OkHttpClient`",
+    "Dagger creates two separate SingletonComponents silently",
+    "Retrofit skips calling TokenAuthenticator"
+  ]}
+  correctIndex={1}
+  explanation="Dagger rejects circular constructor dependencies at compile time. Either break the eager loop using `dagger.Lazy<AuthApi>` (or `Provider<AuthApi>`) or separate `@PublicClient` from `@AuthClient`."
+/>
+
+## References
+- [Dagger Dependency Cycles & Lazy](https://dagger.dev/api/latest/dagger/Lazy.html)
+- [Hilt Components & Lifetimes](https://dagger.dev/hilt/components)
+- [Hilt Application & Entry Points](https://dagger.dev/hilt/entry-points)

@@ -9,6 +9,7 @@ export function useSearch(modules: Module[], onNavigate?: () => void) {
   const navigate = useNavigate()
   const [query, setQuery] = useState('')
   const [subjectFilter, setSubjectFilter] = useState<'all' | ActiveSubjectSlug>('all')
+  const [importantOnly, setImportantOnly] = useState(false)
   const [results, setResults] = useState<SearchResult[]>([])
   const [open, setOpen] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(0)
@@ -32,13 +33,13 @@ export function useSearch(modules: Module[], onNavigate?: () => void) {
   }, [])
 
   const runSearch = useCallback(
-    (q: string, filter: 'all' | ActiveSubjectSlug) => {
-      if (!q.trim()) {
+    (q: string, filter: 'all' | ActiveSubjectSlug, impOnly: boolean) => {
+      if (!q.trim() && !impOnly) {
         setResults([])
         setSelectedIndex(0)
         return
       }
-      const searchResults = searchIndex(searchIndexData, q, 12, filter)
+      const searchResults = searchIndex(searchIndexData, q, 20, filter, impOnly)
       setResults(searchResults)
       setSelectedIndex(0)
       setOpen(true)
@@ -49,17 +50,26 @@ export function useSearch(modules: Module[], onNavigate?: () => void) {
   const performSearch = useCallback(
     (q: string) => {
       setQuery(q)
-      runSearch(q, subjectFilter)
+      runSearch(q, subjectFilter, importantOnly)
     },
-    [runSearch, subjectFilter]
+    [runSearch, subjectFilter, importantOnly]
   )
 
   const changeSubjectFilter = useCallback(
     (filter: 'all' | ActiveSubjectSlug) => {
       setSubjectFilter(filter)
-      runSearch(query, filter)
+      runSearch(query, filter, importantOnly)
     },
-    [query, runSearch]
+    [query, runSearch, importantOnly]
+  )
+
+  const toggleImportantOnly = useCallback(
+    (next?: boolean) => {
+      const value = typeof next === 'boolean' ? next : !importantOnly
+      setImportantOnly(value)
+      runSearch(query, subjectFilter, value)
+    },
+    [query, runSearch, subjectFilter, importantOnly]
   )
 
   const selectResult = useCallback(
@@ -108,6 +118,8 @@ export function useSearch(modules: Module[], onNavigate?: () => void) {
     setQuery: performSearch,
     subjectFilter,
     setSubjectFilter: changeSubjectFilter,
+    importantOnly,
+    toggleImportantOnly,
     results,
     open,
     setOpen,

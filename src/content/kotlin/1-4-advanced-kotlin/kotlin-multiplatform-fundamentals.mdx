@@ -1,0 +1,102 @@
+export const meta = {
+  slug: 'kotlin-multiplatform-fundamentals',
+  title: 'Kotlin Multiplatform (KMP): Common Code & expect/actual',
+  module: '1-4-advanced-kotlin',
+  difficulty: 'intermediate',
+  estimatedMinutes: 8,
+  tags: ['kmp', 'multiplatform', 'expect-actual', 'commonmain', 'k2', 'kotlin-native'],
+  prerequisites: ['jvm-bytecode-decompilation', 'objects-companion-interfaces'],
+  related: ['kotlin-unit-testing-mockk', 'kotlin-memory-hooks-cheatsheet'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.4',
+  order: 15,
+}
+
+# Kotlin Multiplatform (KMP): Common Code & `expect` / `actual`
+
+## Concept
+**Kotlin Multiplatform (KMP)** shares business logic, networking (`Ktor`), persistence (`Room KMP`, `SQLDelight`), serialization (`kotlinx.serialization`), and ViewModels in **`commonMain`**—compiling natively to **JVM bytecode (Android)**, **LLVM native frameworks (iOS)**, JS, and Wasm—while keeping platform UI native or optionally using Compose Multiplatform.
+
+<Callout type="memory" title="Memory Hook: Interface + DI Beats Heavy expect/actual">
+- **`expect` / `actual`**: Compile-time platform bridge ideal for small static primitives (`platformName()`, `currentTimeMillis()`).
+- **Interface in `commonMain` + DI**: Much cleaner for stateful or large platform services (Biometrics, Storage, Analytics) because it remains testable with Fakes.
+</Callout>
+
+## Why
+Cross-platform UI frameworks introduce a separate rendering engine or runtime bridge. KMP shares pure native Kotlin logic across Android and iOS with **zero bridge overhead**—iOS links a native `.xcframework` compiled by Kotlin/Native LLVM alongside SwiftUI or UIKit.
+
+## How it works
+
+### 1. Source Set Hierarchy
+- **`commonMain`**: Pure multiplatform Kotlin only (no `java.*` or `android.*` imports).
+- **`androidMain` / `iosMain`**: Platform-specific implementations combined cleanly by Gradle's Default Hierarchy Template (`appleMain` → `iosMain` → `iosArm64Main`).
+
+### 2. `expect` and `actual`
+Declare `expect fun getDevicePlatform(): String` in `commonMain` (no body) and provide matching `actual` implementations in `androidMain` and `iosMain`. The K2 compiler links `expect` to `actual` statically at compile time with zero runtime reflection.
+
+### 3. Modern Kotlin/Native Memory Manager
+Early Kotlin/Native required manual `freeze()` calls for cross-thread sharing. Since Kotlin 1.7.20+ (and default in Kotlin 2.x), Kotlin/Native uses a **concurrent tracing Garbage Collector**, supporting normal multi-threaded Coroutine sharing matching the JVM.
+
+## Code example
+```kotlin
+// 1. Inside commonMain/kotlin/Platform.kt
+expect fun getDevicePlatform(): String
+
+// Inside androidMain/kotlin/Platform.android.kt
+// actual fun getDevicePlatform(): String = "Android"
+
+// Inside iosMain/kotlin/Platform.ios.kt
+// actual fun getDevicePlatform(): String = "iOS"
+
+// 2. Cleaner pattern for testable services: Interface in commonMain + DI
+interface SecureStorage {
+    suspend fun saveToken(token: String)
+    suspend fun readToken(): String?
+}
+
+class AuthSessionManager(private val storage: SecureStorage) {
+    suspend fun isLoggedIn(): Boolean = !storage.readToken().isNullOrBlank()
+}
+```
+
+## Real-world shared domain rules
+Sharing domain validation, pricing/discount calculators, and API serialization models inside a `:shared` KMP module ensures Android and iOS ship identical business behavior—eliminating duplicate validation bugs without forcing a shared UI layer.
+
+<Callout type="takeaway" title="Key Summary: KMP Architecture Choices">
+KMP compiles `commonMain` (which forbids `java.*` and `android.*` APIs) into JVM bytecode for Android and native LLVM binaries for iOS. Reserve `expect`/`actual` for tiny platform utilities and prefer regular `commonMain` interfaces injected via DI for stateful services so `commonTest` can test against simple in-memory Fakes.
+</Callout>
+
+## Common mistakes & Best practices
+- **Importing `java.util.Date` or `java.io.IOException` in `commonMain`**: Fails compilation on non-JVM targets (`iosMain`, `jsMain`). Use multiplatform libraries (`kotlinx-datetime`, `okio`, `ktor`, `kotlinx.serialization`).
+- **Overusing `expect class` for complex services**: Brittle across targets and hard to mock; define an `interface` in `commonMain` instead.
+- **Overlooking Swift interop ergonomics**: Consider tools like **SKIE** or **KMP-NativeCoroutines** to map sealed classes, default arguments, and `Flow`/`suspend` cleanly into Swift `async/await` and exhaustive enums.
+
+## Internals & performance
+- On Android, KMP compiles to standard `.jar`/`.aar` JVM bytecode with zero overhead.
+- On iOS, Kotlin/Native compiles through LLVM straight to native ARM64 machine code (`XCFramework`) without a VM or JavaScript bridge.
+
+## Quick revision
+- `commonMain` = platform-agnostic Kotlin (no `java.*` or `android.*`).
+- Targets JVM bytecode (Android) and LLVM native binaries (iOS).
+- `expect`/`actual` = compile-time binding for lightweight platform utilities.
+- `interface` + DI = preferred for stateful/testable services.
+- Core KMP ecosystem: `Ktor`, `kotlinx.serialization`, `Room KMP` / `SQLDelight`, `Koin`.
+
+<QuickCheck
+  question={'Why does `import java.text.SimpleDateFormat` fail inside KMP\'s `commonMain` source set?'}
+  options={[
+    "SimpleDateFormat is deprecated in Kotlin",
+    "`commonMain` must compile across Android, iOS, JS, and Wasm, so platform-specific `java.*` APIs are forbidden there",
+    "`commonMain` only allows `expect` declarations without imports",
+    "Java classes require `@JvmStatic` inside KMP"
+  ]}
+  correctIndex={1}
+  explanation="`commonMain` targets non-JVM platforms such as iOS (`Kotlin/Native`), so `java.*` and `android.*` APIs are unavailable there. Use `kotlinx-datetime` or `expect`/`actual` instead."
+/>
+
+## References
+- [Kotlin Multiplatform overview](https://kotlinlang.org/docs/multiplatform.html)
+- [Expected and actual declarations](https://kotlinlang.org/docs/multiplatform-expect-actual.html)

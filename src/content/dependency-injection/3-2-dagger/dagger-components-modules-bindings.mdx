@@ -1,0 +1,185 @@
+export const meta = {
+  slug: 'dagger-components-modules-bindings',
+  title: 'Dagger 2 Core: Components, Modules, @Provides, @Binds & Scopes',
+  module: '3-2-dagger',
+  difficulty: 'intermediate',
+  estimatedMinutes: 13,
+  tags: ['dagger', 'components', 'modules', 'provides', 'binds', 'inject', 'qualifier', 'scope', 'singleton'],
+  prerequisites: ['di-fundamentals-ioc'],
+  related: ['dagger-subcomponents-multibindings-internals', 'hilt-architecture-scopes-testing', 'reflection-annotations-ksp'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 03',
+  guideTopic: '3.2',
+  order: 1,
+}
+
+# Dagger 2 Core: Components, Modules, `@Provides`, `@Binds` & Scopes
+
+## Concept
+**Dagger 2** is a fully static, **compile-time** dependency injection framework for Java and Kotlin. You describe *how* objects are built using annotations (`@Inject`, `@Module`, `@Provides`, `@Binds`, `@Qualifier`, `@Scope`) and expose a root graph via `@Component`; Dagger's compiler (run via **KSP** in modern Android builds) validates the entire dependency graph at build time and generates plain factory classes—with zero runtime reflection.
+
+<Callout type="memory" title="Memory Hook: The 5 Core Dagger Building Blocks">
+- **`@Inject`**: Marks your own class constructors (or Activity fields) so Dagger knows how to build/fill them.
+- **`@Module` (`@Provides` / `@Binds`)**: Teaches Dagger how to build third-party classes (`Retrofit`, `Room`) or map an `Interface` to an `Impl`.
+- **`@Component`**: The generated injector graph connecting `@Module`s to consumers.
+- **`@Qualifier`**: Disambiguates two bindings with the same return type (e.g., `@AuthOkHttp` vs `@PublicOkHttp`).
+- **`@Scope` (`@Singleton`)**: Caches **one instance per Component instance**—never a universal JVM process singleton.
+</Callout>
+
+## Why
+Manual DI works cleanly until an app grows dozens of Repositories, interceptors, and screen scopes—at which point writing factory plumbing by hand invites boilerplate and wiring mistakes. Reflection-based DI tools avoid boilerplate but move missing-dependency failures to runtime and slow Android cold startup. Dagger gives you automated wiring *plus* compile-time graph verification.
+
+## How it works
+
+### 1. Dagger Introduction
+Dagger 1 (by Square) resolved graphs at runtime using Java reflection. **Dagger 2** (maintained by Google) eliminated reflection completely by processing `javax.inject` / `jakarta.inject` annotations at compile time and emitting Java/Kotlin factory code (`DaggerAppComponent`). Modern Dagger (`2.57+` / `2.60+`) supports **KSP** (`ksp(libs.dagger.compiler)`) natively, replacing legacy KAPT Java-stub generation.
+
+### 2. `@Inject` (Constructors, Fields, Methods)
+- **Constructor `@Inject`**: Tells Dagger two things simultaneously—how to instantiate the class *and* which parameters Dagger must resolve first. You do not need a `@Module` for classes with `@Inject` constructors unless they implement an interface or need scoping configuration elsewhere.
+- **Field `@Inject`**: Used when Android instantiates the object (`Activity`, `Service`): `@Inject lateinit var analytics: Analytics`.
+- **Method `@Inject`**: Dagger invokes the annotated method right after field injection completes.
+
+### 3. `@Component` and `@Component.Factory`
+A `@Component` interface is the contract between your app and Dagger's generated graph. It lists `modules = [...]` and exposes:
+- **Provision methods** returning a root object: `fun repository(): OrderRepository`
+- **Members-injection methods** populating `@Inject` fields on an existing instance: `fun inject(activity: MainActivity)`
+- **`@Component.Factory`**: Lets callers pass runtime external objects (such as Android `Application` or `Context`) into the graph via `@BindsInstance`. Prefer `@Component.Factory` over the older `@Component.Builder` because missing arguments become compile errors instead of runtime `IllegalStateException`s.
+
+### 4. `@Module` and `@Provides`
+Dagger cannot add `@Inject` to classes inside third-party JARs (`Retrofit`, `OkHttpClient`, `RoomDatabase`) or construct interfaces directly. Put creation logic inside a `@Module`:
+- **`@Provides`**: Annotates a concrete function (ideally inside a Kotlin `object` module so Dagger never allocates a module class instance) that constructs and returns a dependency.
+
+### 5. `@Binds` vs `@Provides`
+- **`@Binds`**: Annotates an `abstract fun` inside an `abstract class @Module` taking one concrete `@Inject`-able parameter and returning its supertype interface.
+- **Why prefer `@Binds` for interfaces**: Dagger generates **no factory class** and no module instantiation code—it wires the implementation directly wherever the interface is requested, shrinking APK method count and build output.
+- **Combining both in one module**: Because `@Binds` requires an `abstract class`, place any `@Provides` helpers inside a `companion object` marked `@JvmStatic` (or keep `@Binds` and `@Provides` in separate modules).
+
+### 6. `@Qualifier`
+If your app provides two `OkHttpClient` instances (one authenticated with OAuth interceptors, one unauthenticated for login/refresh) or two `CoroutineDispatcher`s (`Dispatchers.IO` vs `Dispatchers.Default`), Dagger rejects duplicate bindings (`[Dagger/DuplicateBindings]`). Define custom `@Qualifier` annotations—preferring custom annotations like `@IoDispatcher` over stringly-typed `@Named("io")` so typos fail at compile time.
+
+### 7. `@Scope` and `Singleton Scope`
+- **Unscoped binding (default)**: Every injection point receives a **brand-new instance**.
+- **Scoped binding (`@Scope`)**: If both the `@Component` and the binding (either on the class itself or on its `@Provides`/`@Binds` method) carry the **same `@Scope` annotation**, the component caches **one instance for the lifetime of that component instance**.
+- **What `@Singleton` actually means**: `@Singleton` is just a standard JSR-330 `@Scope` annotation—there is **nothing special or JVM-global** about it! Creating two instances of `@Singleton @Component` produces two separate `@Singleton` objects. True app-wide singleton behavior happens only because your `Application` class creates and holds one `AppComponent` instance for the process lifetime.
+- **Bonus (`@Reusable`)**: Tells Dagger it *may* cache an instance inside the component for performance when exact identity isn't required, without tying the binding strictly to one component scope.
+
+## Code example
+```kotlin
+import dagger.Binds
+import dagger.BindsInstance
+import dagger.Component
+import dagger.Module
+import dagger.Provides
+import javax.inject.Inject
+import javax.inject.Qualifier
+import javax.inject.Scope
+import javax.inject.Singleton
+
+// 1. Custom Qualifiers (type-safe, avoids @Named string typos)
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class AuthClient
+
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class PublicClient
+
+// 2. Custom Scope (equivalent to @Singleton structurally, named by lifetime)
+@Scope
+@Retention(AnnotationRetention.RUNTIME)
+annotation class SessionScope
+
+// 3. Interfaces & @Inject Implementation
+interface TokenStore {
+    fun currentToken(): String
+}
+
+@Singleton // Scoped to the @Singleton AppComponent instance
+class InMemoryTokenStore @Inject constructor() : TokenStore {
+    override fun currentToken(): String = "jwt_abc_123"
+}
+
+class HttpClient(val label: String, val token: String?)
+
+// 4. @Module using @Binds (abstract class) + companion @Provides
+@Module
+abstract class NetworkModule {
+
+    @Binds
+    @Singleton
+    abstract fun bindTokenStore(impl: InMemoryTokenStore): TokenStore
+
+    companion object {
+        @Provides
+        @Singleton
+        @AuthClient
+        fun provideAuthClient(tokenStore: TokenStore): HttpClient =
+            HttpClient(label = "auth", token = tokenStore.currentToken())
+
+        @Provides
+        @Singleton
+        @PublicClient
+        fun providePublicClient(): HttpClient =
+            HttpClient(label = "public", token = null)
+    }
+}
+
+// 5. Consumer requesting qualified dependency
+class CheckoutService @Inject constructor(
+    @AuthClient private val client: HttpClient
+) {
+    fun clientLabel(): String = client.label
+}
+
+// 6. @Component with @Component.Factory & @BindsInstance
+@Singleton
+@Component(modules = [NetworkModule::class])
+interface AppComponent {
+    fun checkoutService(): CheckoutService
+
+    @Component.Factory
+    interface Factory {
+        fun create(@BindsInstance appName: String): AppComponent
+    }
+}
+```
+
+## Real-world Android scenario
+In a fintech or e-commerce app, the unauthenticated `AuthApi` (used for `/login` and `/refresh-token`) uses `@PublicClient OkHttpClient` so an expired-token authenticator never enters an infinite refresh loop against itself, while `CatalogApi` and `OrdersApi` inject `@AuthClient OkHttpClient`. Both live inside `AppComponent` scoped with `@Singleton` so HTTP connection pools and TLS sessions are reused across the entire app.
+
+## Common mistakes & best practices
+- **Assuming `@Singleton` survives multiple Component instances**: `@Singleton` only caches within one `@Component` instance. Calling `DaggerAppComponent.factory().create(...)` twice builds two independent graphs and two different `@Singleton` objects.
+- **Attaching `@Singleton` to stateless classes (Mappers, UseCases)**: Over-scoping keeps objects pinned in memory on the component forever and adds `DoubleCheck` locking overhead. Leave stateless classes unscoped.
+- **Using `@Provides` for trivial Interface-to-Impl mappings**: Use `@Binds` instead to skip unnecessary factory class generation.
+- **Putting `@Provides` in a class instead of `object`:** Forces Dagger to instantiate the module class unnecessarily; prefer `object` modules for `@Provides`.
+
+## Internals & performance
+- **Unscoped bindings**: Compiled into lightweight `Foo_Factory` implementations (or direct `new Foo()` calls in `FastInit` mode) with zero synchronization locks.
+- **Scoped bindings**: Wrapped in `DoubleCheck.provider(...)` inside the generated `DaggerAppComponent`, caching the result on first request using volatile double-checked locking.
+- **`@Binds`**: Generates **zero** extra factory classes—Dagger wires the implementation factory straight into consumers.
+
+## Quick revision
+- `@Inject` teaches Dagger how to build your own classes or inject Android entry-point fields.
+- `@Module` supplies third-party objects (`@Provides`) and interface bindings (`@Binds`).
+- Prefer `@Component.Factory` + `@BindsInstance` for external runtime inputs (`Context`).
+- `@Qualifier` disambiguates same-type bindings safely at compile time.
+- `@Singleton` is just a `@Scope` tied to one `@Component` instance—never a universal JVM global.
+
+<QuickCheck
+  question={'Why does Dagger recommend `@Binds` over `@Provides` when binding an `@Inject` implementation class to its interface?'}
+  options={[
+    "@Binds enables runtime reflection lookup for interfaces",
+    "@Binds is abstract, so Dagger skips generating a wrapper factory method/module instance and wires the implementation directly",
+    "@Provides cannot return interface types in Kotlin",
+    "@Binds automatically makes every binding a @Singleton"
+  ]}
+  correctIndex={1}
+  explanation="Because `@Binds` is an `abstract` declaration mapping `Impl` -> `Interface`, Dagger emits no extra module invocation or wrapper factory class—reducing generated code and APK overhead."
+/>
+
+## References
+- [Dagger User's Guide](https://dagger.dev/dev-guide/)
+- [Dagger KSP Setup](https://dagger.dev/dev-guide/ksp)
+- [Dagger in Android](https://developer.android.com/training/dependency-injection/dagger-android)

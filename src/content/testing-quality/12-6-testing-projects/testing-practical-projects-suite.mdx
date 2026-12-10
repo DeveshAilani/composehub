@@ -1,0 +1,319 @@
+export const meta = {
+  slug: 'testing-practical-projects-suite',
+  title: 'Practical Android Test Suite: End-to-End Product Catalog Verification',
+  module: '12-6-testing-projects',
+  difficulty: 'advanced',
+  estimatedMinutes: 16,
+  tags: [
+    'practical-testing',
+    'viewmodel-test',
+    'repository-test',
+    'usecase-test',
+    'mockwebserver',
+    'room-test',
+    'compose-ui-test',
+    'end-to-end-suite',
+  ],
+  prerequisites: [
+    'coroutine-flow-viewmodel-testing-turbine',
+    'android-room-retrofit-compose-ui-testing',
+  ],
+  related: [
+    'testing-fundamentals-pyramid-tdd',
+    'unit-testing-junit-mockk-test-doubles',
+    'code-quality-lint-detekt-coverage',
+  ],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 12',
+  guideTopic: '12.6',
+  order: 1,
+}
+
+# Practical Android Test Suite: End-to-End `ProductCatalog` Verification
+
+## Concept
+Real production confidence comes from verifying **every architectural layer** of a vertical Android feature without testing the same rule three redundant times. Walking one realistic **`ProductCatalog`** feature from bottom to top shows exactly where each test belongs: **UseCases** verify pure domain filtering/pricing, **API tests (`MockWebServer`)** verify JSON and HTTP error contracts, **Database tests (Room + `runTest`)** verify SQLite queries and reactive `Flow` emissions, **Repository tests** verify offline-first SSOT synchronization, **ViewModel tests** verify `StateFlow` transitions and search cancellation, and **Compose UI tests (`createComposeRule`)** verify rendered semantics and user interactions.
+
+Think of building a car factory: you test brake pads on a friction bench (**UseCase**), check fuel injectors on a test rig (**`MockWebServer`**), verify fuel tank valves (**Room DAO**), test the drivetrain harness (**Repository**), inspect dashboard computer signals (**ViewModel**), and check steering wheel/pedal ergonomics (**Compose UI**)—never repeating brake friction math inside the steering test.
+
+<Callout type="memory" title="Memory Hook: One Layer, One Responsibility in ProductCatalog">
+- **Test UseCase**: Pure JVM—filtering, discount math, sorting, invalid input exceptions.
+- **Test API Layer**: **`MockWebServer`**—HTTP routes, query params, headers, DTO parsing, `4xx`/`5xx`.
+- **Test Database**: **`Room.inMemoryDatabaseBuilder`** + `runTest` + **Turbine**—SQL ordering & reactive updates.
+- **Test Repository**: Real/Fake DAO + Fake remote—offline SSOT fallback & atomic refresh.
+- **Test ViewModel**: `MainDispatcherRule` + `StandardTestDispatcher` + **Turbine**—debounce, `Loading -> Content`, events.
+- **Test Compose UI**: `createComposeRule()` + hoisted state + semantics + **Roborazzi** snapshot.
+</Callout>
+
+## Why
+Many engineers learn unit testing tools in isolation—MockK in one blog post, Room in another, Turbine in a third—yet struggle during real project work or machine coding interviews to decide *which assertions belong in which test file*. Testing business math in UI tests makes them slow and brittle; testing UI click callbacks in ViewModel tests is impossible. Seeing a cohesive `ProductCatalog` test suite clarifies exact layer boundaries and shared `:core:testing` fixtures.
+
+## How it works
+
+The `ProductCatalog` feature follows an **Offline-First Single Source of Truth (SSOT)** architecture:
+
+<AndroidGuideDiagram
+  type="offline-first-ssot"
+  caption="Each arrow in the Offline-First SSOT pipeline maps directly to one dedicated test layer in our ProductCatalog suite."
+/>
+
+Each of the six test targets in `12.6` verifies one distinct seam along this pipeline:
+
+1. **Test Use Cases (`GetDiscountedCatalogUseCaseTest`)**: Pure Kotlin JVM tests verifying business rules (filtering out-of-stock SKUs when toggled, applying member discount math, sorting by price) with zero Android dependencies.
+2. **Test API Layer (`CatalogApiTest`)**: Local `MockWebServer` wiring real Retrofit + converter + OkHttp interceptors to validate endpoint URLs, query parameters, and HTTP `503`/`422` mapping.
+3. **Test Database (`ProductDaoTest`)**: Room `inMemoryDatabaseBuilder` inside `runTest` + Turbine asserting SQL `WHERE` / `ORDER BY` queries, `@Upsert` replacement, and reactive `Flow<List<ProductEntity>>` updates when rows mutate.
+4. **Test Repository (`OfflineFirstCatalogRepositoryTest`)**: Pairs `FakeCatalogRemoteDataSource` (using `CompletableDeferred` and failure toggles) with an in-memory `ProductDao` (or contract-tested `FakeProductDao`) to verify SSOT streaming, atomic cache overwrite on refresh, stale-cache retention on network error, and `CancellationException` propagation.
+5. **Test ViewModel (`CatalogViewModelTest`)**: Uses `MainDispatcherRule`, `StandardTestDispatcher`, `backgroundScope`, and **Turbine (`turbineScope`)** to test initial `Loading`, search `debounce(300)` + `flatMapLatest` cancellation, category filtering, zero-replay `SharedFlow` error snackbars, and `WhileSubscribed(5_000)` teardown.
+6. **Test Compose UI (`CatalogScreenTest`)**: Uses `createComposeRule()` with hoisted `CatalogUiState` and click/search lambdas to verify rendered product cards, loading spinner semantics, error retry clicks, and TalkBack accessibility state descriptions—with zero MockK or ViewModel coupling!
+
+## Code example
+Below is the complete, coordinated test suite across all six layers of our **`ProductCatalog`** feature. Notice how each layer stays concise because shared test fixtures (`testProduct()`) eliminate constructor boilerplate and every assertion tests its own boundary cleanly.
+
+```kotlin
+// Shared models & test fixture (typically inside :core:testing or testFixtures)
+data class Product(
+    val id: String,
+    val name: String,
+    val pricePaise: Long,
+    val inStock: Boolean,
+    val category: String,
+)
+
+fun testProduct(
+    id: String = "sku-1",
+    name: String = "Aviator Classic",
+    pricePaise: Long = 149_900L,
+    inStock: Boolean = true,
+    category: String = "sunglasses",
+) = Product(id, name, pricePaise, inStock, category)
+```
+
+### 1. Test Use Cases (Pure Domain Policy)
+```kotlin
+class FilterAndDiscountCatalogUseCase {
+    operator fun invoke(
+        products: List<Product>,
+        onlyInStock: Boolean,
+        memberDiscountPercent: Int,
+    ): List<Product> {
+        require(memberDiscountPercent in 0..50) { "Discount out of allowed bounds" }
+        return products
+            .asSequence()
+            .filter { !onlyInStock || it.inStock }
+            .map { p ->
+                val discounted = p.pricePaise - (p.pricePaise * memberDiscountPercent) / 100
+                p.copy(pricePaise = discounted)
+            }
+            .sortedBy { it.pricePaise }
+            .toList()
+    }
+}
+
+class FilterAndDiscountCatalogUseCaseTest {
+    private val useCase = FilterAndDiscountCatalogUseCase()
+
+    @Test
+    fun `filters out-of-stock items, applies 10 percent discount, and sorts ascending`() {
+        val items = listOf(
+            testProduct(id = "1", pricePaise = 200_000L, inStock = true),
+            testProduct(id = "2", pricePaise = 50_000L, inStock = false),
+            testProduct(id = "3", pricePaise = 100_000L, inStock = true),
+        )
+
+        val result = useCase(items, onlyInStock = true, memberDiscountPercent = 10)
+
+        assertEquals(listOf("3", "1"), result.map { it.id })
+        assertEquals(listOf(90_000L, 180_000L), result.map { it.pricePaise })
+    }
+}
+```
+
+### 2. Test API Layer (`MockWebServer`)
+```kotlin
+class CatalogNetworkSourceTest {
+    private val server = MockWebServer()
+    private lateinit var api: CatalogApi
+
+    @Before fun setUp() {
+        server.start()
+        api = Retrofit.Builder()
+            .baseUrl(server.url("/"))
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(CatalogApi::class.java)
+    }
+
+    @After fun tearDown() { server.shutdown() }
+
+    @Test
+    fun `fetchCatalog sends category parameter and surfaces HttpException on 503`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(503))
+
+        val error = kotlin.test.assertFailsWith<retrofit2.HttpException> {
+            api.getProducts("eyeglasses")
+        }
+        assertEquals(503, error.code())
+        assertEquals("/v2/products?category=eyeglasses", server.takeRequest().path)
+    }
+}
+```
+
+### 3. Test Database (`Room` + `runTest` + Turbine)
+```kotlin
+@RunWith(AndroidJUnit4::class)
+class ProductDaoTest {
+    private lateinit var db: CatalogDatabase
+    private lateinit var dao: ProductDao
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        dao = db.productDao()
+    }
+
+    @After
+    fun tearDown() { db.close() }
+
+    @Test
+    fun `observeByQuery filters case-insensitively and re-emits after upsert`() = runTest {
+        dao.observeSearch("avi").test {
+            assertEquals(emptyList<ProductEntity>(), awaitItem())
+
+            dao.replaceCategory("sunglasses", listOf(ProductEntity("1", "Aviator Pro", 159_900L, true, "sunglasses")))
+            assertEquals(listOf("Aviator Pro"), awaitItem().map { it.name })
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+}
+```
+
+### 4. Test Repository (SSOT Caching + Failure Retention)
+```kotlin
+class OfflineFirstCatalogRepositoryTest {
+    @Test
+    fun `refresh failure retains existing cached products and returns failure`() = runTest {
+        val fakeDao = FakeProductDao(initial = listOf(testProduct(id = "cached-1")))
+        val fakeRemote = FakeCatalogRemote(shouldFail = true)
+        val repository = OfflineFirstCatalogRepository(fakeDao, fakeRemote)
+
+        val refreshResult = repository.refreshCatalog("sunglasses")
+
+        assertTrue(refreshResult.isFailure)
+        repository.observeCatalog("sunglasses").test {
+            assertEquals(listOf("cached-1"), awaitItem().map { it.id })
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+}
+```
+
+### 5. Test ViewModel (`MainDispatcherRule` + `StandardTestDispatcher` + Turbine)
+```kotlin
+@OptIn(ExperimentalCoroutinesApi::class)
+class CatalogViewModelTest {
+    @get:Rule val mainRule = MainDispatcherRule()
+
+    @Test
+    fun `search query debounces 300ms and updates uiState while error fires snackbar event`() = runTest {
+        val fakeRepo = FakeCatalogRepository()
+        val viewModel = CatalogViewModel(fakeRepo, FilterAndDiscountCatalogUseCase())
+
+        turbineScope {
+            val states = viewModel.uiState.testIn(backgroundScope)
+            val events = viewModel.events.testIn(backgroundScope)
+
+            assertEquals(CatalogUiState.Loading, states.awaitItem())
+            fakeRepo.emitProducts(listOf(testProduct(id = "1", name = "Wayfarer")))
+            assertEquals(listOf("Wayfarer"), (states.awaitItem() as CatalogUiState.Content).items.map { it.name })
+
+            // Rapid typing cancels "wa" before 300ms debounce finishes
+            viewModel.onSearchQueryChange("wa")
+            advanceTimeBy(100); runCurrent()
+            viewModel.onSearchQueryChange("way")
+            advanceTimeBy(300); runCurrent()
+            assertEquals(listOf("way"), fakeRepo.observedSearchQueries)
+
+            // Refresh error keeps cached Content visible and emits one-off SharedFlow snackbar
+            fakeRepo.failNextRefreshWith(IllegalStateException("Timeout"))
+            viewModel.onRefresh()
+            advanceUntilIdle()
+            assertEquals(CatalogEvent.ShowError("Timeout"), events.awaitItem())
+
+            states.cancel()
+            events.cancel()
+        }
+    }
+}
+```
+
+### 6. Test Compose UI (`createComposeRule()` + Hoisted State)
+```kotlin
+class CatalogScreenUiTest {
+    @get:Rule val composeRule = createComposeRule()
+
+    @Test
+    fun `content state renders items, triggers search callback, and exposes stock state`() {
+        var latestQuery = ""
+        composeRule.setContent {
+            CatalogScreen(
+                state = CatalogUiState.Content(
+                    query = "",
+                    items = listOf(testProduct(name = "Aviator Classic", inStock = false)),
+                ),
+                onSearchQueryChange = { latestQuery = it },
+                onRetryClick = {},
+            )
+        }
+
+        composeRule.onNodeWithContentDescription("Search catalog").performTextInput("Aviator")
+        assertEquals("Aviator", latestQuery)
+
+        composeRule.onNodeWithText("Aviator Classic").assertIsDisplayed()
+        composeRule.onNode(
+            hasText("Aviator Classic") and hasStateDescription("Out of stock")
+        ).assertExists()
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Duplicating Domain Assertions in UI Tests**: Do not pass 12 coupon combinations into `CatalogScreenUiTest` when `FilterAndDiscountCatalogUseCaseTest` already verified them in 1 ms. UI tests should confirm **state-to-pixel/semantics binding and callback wiring** only.
+- **Mistake — Letting ViewModel Tests Touch Real Room or `MockWebServer`**: Keep ViewModel unit tests running purely with in-memory Fakes (`FakeCatalogRepository`) so tests execute in milliseconds without Robolectric or loopback socket overhead.
+- **Best Practice — Share Fakes via Gradle `java-test-fixtures`**: Enable `testFixtures { enable = true }` (or publish a `:core:testing` module) so `FakeCatalogRepository`, `MainDispatcherRule`, and `testProduct()` builders stay DRY across feature modules without leaking into release APKs!
+- **Best Practice — Mirror Production `@Transaction` Semantics in Fakes**: Ensure `FakeProductDao.replaceCategory()` mimics real Room SQL ordering/deletion semantics and validate both against one Contract Test.
+
+## Internals & performance
+- **Modular Test Parallelism**: Placing pure UseCase tests in `:feature:catalog:domain` (Kotlin-only Gradle module, zero Android plugin), ViewModel/API tests in `:feature:catalog:impl` (`src/test/`), and keeping instrumented tests minimal lets Gradle execute independent modules in parallel (`org.gradle.parallel=true`), cutting total PR verification time dramatically compared to monolithic `:app` test runs.
+- **Zero Release APK Bloat**: Gradle keeps `src/test/`, `src/androidTest/`, and `testFixtures` completely excluded from `release` DEX and R8 trees, letting you write rich Fakes and Builders freely with zero impact on production APK size.
+
+## Quick revision
+- **UseCase tests** validate pure business filtering, pricing, and validation invariants on the JVM.
+- **API tests** validate Retrofit routes, headers, interceptors, and error responses against `MockWebServer`.
+- **Database tests** run Room `inMemoryDatabaseBuilder` queries inside `runTest` + Turbine.
+- **Repository tests** verify offline-first SSOT emissions, `@Transaction` cache swaps, and network-error retention.
+- **ViewModel tests** assert `StateFlow` transitions, search debounce cancellation, and `SharedFlow` events via `MainDispatcherRule` + Turbine.
+- **Compose UI tests** inject hoisted `UiState` into `createComposeRule()` to check semantics and user callbacks without brittle ViewModel mocking.
+
+<QuickCheck
+  question={'In a well-layered ProductCatalog test suite, where should you verify that a 10% member discount rounds correctly AND filters out-of-stock SKUs across 15 edge cases?'}
+  options={[
+    'Inside CatalogScreenUiTest using createAndroidComposeRule<MainActivity>()',
+    'Inside FilterAndDiscountCatalogUseCaseTest as fast pure-Kotlin JVM unit tests, keeping CatalogScreenUiTest focused on UI rendering and callbacks',
+    'Inside ProductDaoTest using raw SQL triggers',
+    'Inside MockWebServer by inspecting HTTP request headers'
+  ]}
+  correctIndex={1}
+  explanation={'Pure business calculations belong in fast JVM UseCase unit tests where dozens of edge cases run in milliseconds. Compose UI tests only need to confirm that the screen renders the resulting UiState accurately and forwards user interaction callbacks.'}
+/>
+
+## References
+- [Guide to app architecture — Test each layer](https://developer.android.com/topic/architecture)
+- [Testing Kotlin Flows on Android](https://developer.android.com/kotlin/flow/test)
+- [Gradle Java Test Fixtures](https://docs.gradle.org/current/userguide/java_testing.html#sec:java_test_fixtures)
+- [Testing Room Databases](https://developer.android.com/training/data-storage/room/testing-db)
+- [Testing Compose Layouts](https://developer.android.com/develop/ui/compose/testing)

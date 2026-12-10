@@ -1,0 +1,111 @@
+export const meta = {
+  slug: 'collections-functional-api',
+  title: 'Collections (List, Set, Map) & Essential Functional Operators',
+  module: '1-4-advanced-kotlin',
+  difficulty: 'beginner',
+  estimatedMinutes: 9,
+  tags: ['collections', 'list', 'set', 'map', 'fold', 'reduce', 'groupby', 'associateby'],
+  prerequisites: ['functions-lambdas-hof'],
+  related: ['sequences-vs-collections', 'generics-variance-projections'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.4',
+  order: 9,
+}
+
+# Collections (`List`, `Set`, `Map`) & Essential Functional Operators
+
+## Concept
+Kotlin splits collections cleanly into **read-only interfaces (`List`, `Set`, `Map`)** and **mutable interfaces (`MutableList`, `MutableSet`, `MutableMap`)**, paired with rich `inline` functional transformation operators (`map`, `flatMap`, `groupBy`, `associateBy`, `fold`, `partition`).
+
+<Callout type="memory" title="Memory Hook: Read-Only Interface != Immutable">
+`List<T>` in Kotlin is **read-only**, not guaranteed immutable. If a caller passes a `MutableList<T>` upcast to `List<T>` and mutates the underlying list later, your `List<T>` changes unexpectedly. Snapshot defensively with `.toList()` or use `kotlinx.collections.immutable`.
+</Callout>
+
+## Why
+Java Streams require `.stream()...collect(Collectors.toList())` ceremony and lack built-in helpers like `associateBy`, `partition`, or `windowed`. Kotlin provides concise, null-safe operators directly on collections with minimal boilerplate.
+
+## How it works
+
+### 1. Read-Only vs Mutable Collections
+`listOf()` returns an unmodifiable `List`; `mutableListOf()` returns an `ArrayList`. Always expose `List<T>` in public ViewModel/API contracts (`StateFlow<List<Product>>`) and build updated copies via `.toList()`, `+`, or `.toMutableList()`.
+
+### 2. Indexing, Grouping & Splitting Operators
+- **`associateBy { it.id }`**: Builds `Map<K, V>` in `O(n)`—replacing nested `O(n²)` `.find { }` scans with `O(1)` lookups (last duplicate wins).
+- **`groupBy { it.category }`**: Builds `Map<K, List<V>>`, preserving every item per key.
+- **`groupingBy { it.category }.eachCount()`**: Counts per key in a single pass with **zero intermediate `ArrayList` allocations**.
+- **`partition { it.inStock }`**: Splits items into `Pair<List<T>, List<T>>` (`(matching, rest)`) in one pass.
+
+### 3. Flattening & Aggregation (`flatMap`, `fold`, `reduce`)
+- **`flatMap { it.tags }`**: Maps each item to a collection and flattens everything into a single `List`.
+- **`reduce`**: Uses the first element as accumulator and **throws `UnsupportedOperationException` on empty lists** (use `reduceOrNull()`).
+- **`fold(initial)`**: Starts from an explicit initial value (`0`), stays safe on empty lists, and can return a different type from the elements.
+- **`chunked(n)` & `windowed(size, step)`**: Partition batches (for SQLite's 999 bind-parameter limit) or compute sliding windows.
+
+## Code example
+```kotlin
+data class CartItem(val id: Long, val category: String, val price: Int, val tags: List<String>)
+
+fun analyzeCart(items: List<CartItem>) {
+    // 1. O(1) lookup table by ID
+    val itemById: Map<Long, CartItem> = items.associateBy { it.id }
+
+    // 2. Group items -> Map<String, List<CartItem>>
+    val byCategory = items.groupBy { it.category }
+
+    // 3. Single-pass split via destructuring
+    val (premium, budget) = items.partition { it.price >= 2000 }
+
+    // 4. Flatten nested tags into unique set
+    val uniqueTags: Set<String> = items.flatMap { it.tags }.toSet()
+
+    // 5. fold (safe on empty lists!) vs reduce (throws if empty!)
+    val totalPrice = items.fold(0) { acc, item -> acc + item.price }
+
+    // 6. Zero intermediate lists when counting per category
+    val countsPerCategory: Map<String, Int> = items.groupingBy { it.category }.eachCount()
+
+    println("Total=₹$totalPrice, Premium=${premium.size}, Tags=$uniqueTags, Counts=$countsPerCategory")
+}
+```
+
+## Real-world catalog lookup optimization
+When merging 2,000 cart items with a backend price table, calling `prices.find { it.id == cartItem.id }` inside a `.map { }` creates `O(N * M)` nested loops (4,000,000 checks). Indexing `val priceMap = prices.associateBy { it.id }` once cuts work to `O(N + M)` (~4,000 operations).
+
+<Callout type="takeaway" title="Key Summary: fold vs reduce & groupBy vs associateBy">
+`fold(initial)` accepts an explicit starting value, handles empty lists safely, and can accumulate into any return type—whereas `reduce` omits the initial value and throws on empty lists. `groupBy` maps each key to a `List` of matching items (`Map<K, List<V>>`), while `associateBy` maps each key to one single item (`Map<K, V>`).
+</Callout>
+
+## Common mistakes & Best practices
+- **Using `reduce` on empty API lists**: Throws `UnsupportedOperationException`—prefer `fold`, `sumOf`, or `reduceOrNull`.
+- **Nested `.find { }` inside `.map { }`**: Replace `O(N²)` scans with `associateBy` + `O(1)` map lookup.
+- **Using `groupBy { }.mapValues { it.value.size }` to count**: Allocates discarded `ArrayList`s per group—use `groupingBy { }.eachCount()`.
+
+## Internals & performance
+- Collection operators (`map`, `filter`, `forEach`, `fold`) are `inline` functions (zero lambda heap allocation).
+- However, chaining `.filter { }.map { }.take(5)` on `Iterable` allocates a fresh intermediate `ArrayList` at **every stage**. Switch multi-step large pipelines to `Sequence`.
+
+## Quick revision
+- `List` is a read-only view, not deeply immutable (snapshot via `.toList()`).
+- `associateBy` → `Map<K, V>`; `groupBy` → `Map<K, List<V>>`.
+- `partition` splits in 1 pass; `groupingBy().eachCount()` avoids temp lists.
+- `fold(init)` handles empty lists safely; `reduce` throws on empty lists.
+
+<QuickCheck
+  question={'What happens if you call `emptyList<Int>().reduce { acc, i -> acc + i }`?'}
+  options={[
+    "Returns 0",
+    "Returns null",
+    "Throws UnsupportedOperationException: Empty collection can't be reduced",
+    "Fails to compile"
+  ]}
+  correctIndex={2}
+  explanation="Unlike `fold(initial)`, `reduce` has no initial value and throws `UnsupportedOperationException` on empty collections. Use `fold(0)` or `reduceOrNull()`."
+/>
+
+## References
+- [Kotlin Collections Overview](https://kotlinlang.org/docs/collections-overview.html)
+- [Collection Transformations](https://kotlinlang.org/docs/collection-transformations.html)
+- [Grouping & Aggregate operations](https://kotlinlang.org/docs/collection-grouping.html)

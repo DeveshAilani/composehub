@@ -1,0 +1,302 @@
+export const meta = {
+  slug: 'networking-token-refresh-oauth-pkce',
+  title: 'Authentication & Token Refresh: OAuth 2.0 PKCE, Synchronized Authenticator & Secure Storage',
+  module: '7-4-advanced-networking',
+  difficulty: 'advanced',
+  estimatedMinutes: 16,
+  tags: ['oauth2', 'pkce', 'token-refresh', 'authenticator', 'keystore', 'tink', 'datastore', 'Q49'],
+  prerequisites: ['networking-http-rest-oauth-multipart', 'okhttp-interceptors-pool-pinning'],
+  related: ['networking-payment-idempotency-resilience', 'room-datastore-persistence'],
+  isImportant: true,
+  interviewQuestions: ['Q49'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 07',
+  guideTopic: '7.4',
+  order: 1,
+}
+
+# Authentication & Token Refresh: OAuth 2.0 PKCE, Synchronized Authenticator & Secure Storage
+
+## Concept
+Managing user sessions on Android is like checking into a secure office building with two badges: a short-lived **access token** badge clipped to your jacket for every door, and a long-lived **refresh token** locked safely inside a vault. When your badge expires at five doors simultaneously on app resume, only **one coordinated trip** to the front desk (`synchronized` OkHttp `Authenticator`) should swap the refresh token for a new access badge—otherwise five concurrent refresh calls collide and revoke your entire session.
+
+<Callout type="memory" title="Memory Hook: Token Refresh Production Checklist">
+- **OAuth 2.0 + PKCE:** Use **Custom Tabs / AppAuth** with `code_verifier` and `code_challenge`—never embed `client_secret` or run login inside an embedded `WebView`.
+- **Prevent Refresh Storms:** Wrap OkHttp's `Authenticator.authenticate()` in a **`synchronized(lock)`** block and double-check whether another thread already refreshed the token.
+- **Stop Infinite Loops:** Cap retries via `response.priorResponse` depth and run the refresh API call on a **separate `OkHttpClient`** without the `Authenticator`.
+- **Secure Persistence:** Prefer **Android Keystore + Google Tink + Jetpack DataStore** over deprecated `EncryptedSharedPreferences`.
+</Callout>
+
+## Why
+Naively implementing a `401` interceptor works for single sequential tests and fails catastrophically in production. When a home screen launches five parallel Retrofit calls right after a 15-minute access token expires, all five fail with `401 Unauthorized` at once. Without coordination, all five send the same single-use rotating refresh token to the Auth server—triggering refresh-token reuse detection, invalidating the user's session, and forcibly logging active users out.
+
+## How it works
+
+### 1. Authentication vs Authorization & OAuth 2.0 + PKCE Flow
+- **Authentication:** Verifies user identity (returns an **ID Token** or user identity claims).
+- **Authorization:** Grants scoped access to protected APIs (returns an **Access Token** and **Refresh Token**).
+- **PKCE Handshake Steps:**
+  1. App generates a cryptographic random `code_verifier` (43–128 chars) and computes `code_challenge = BASE64URL(SHA256(code_verifier))`.
+  2. App launches Chrome Custom Tabs (`AppAuth`) to `/authorize` with `code_challenge` and `code_challenge_method=S256`.
+  3. User authenticates in the trusted system browser; Auth Server redirects back via verified App Link with a one-time `code`.
+  4. App sends `POST /token` with `code` + `code_verifier`. Server hashes `code_verifier`, confirms it matches `code_challenge`, and returns `access_token` + `refresh_token`.
+
+### 2. Token Attachment Interceptor vs OkHttp `Authenticator`
+Separate attaching headers from refreshing expired tokens:
+- **Request Header Interceptor (`Interceptor`):** Attaches `Authorization: Bearer <accessToken>` on outgoing requests when a non-empty token exists (and skips public endpoints like `/auth/refresh` or `/public/*`).
+- **Challenge Handler (`okhttp3.Authenticator`):** Invoked automatically by OkHttp's `RetryAndFollowUpInterceptor` *only* when the server returns `401 Unauthorized` (or `407`). Returning a rebuilt `Request` tells OkHttp to retry immediately; returning `null` aborts cleanly and propagates the `401`.
+
+### 3. Solving the Refresh Storm (Double-Checked Locking)
+Suppose calls A, B, C, D, and E hit `401` simultaneously with stale token `T1`:
+1. All five enter `authenticate(route, response)` on Dispatcher threads.
+2. Thread A acquires `synchronized(lock)`. Threads B–E block at the lock.
+3. Thread A compares the failed request's header (`T1`) against `tokenStore.currentAccessToken()` (`T1`—matches, so refresh is needed).
+4. Thread A calls `refreshApi.refresh(refreshToken)` **synchronously** using a dedicated `refreshOkHttpClient` (which has *no* `Authenticator` attached), saves `T2`, and returns the retried request with `Bearer T2`.
+5. Threads B–E enter `synchronized(lock)` one by one, see `requestToken (T1) != currentAccessToken (T2)`, **skip the network refresh**, and immediately retry with `T2`.
+
+### 4. Infinite Loop Prevention & Forced Logout
+- **Bounded retries:** Walk the `response.priorResponse` linked list (`attemptCount`); if `>= 2` (or `3`), return `null` immediately so a misconfigured backend returning perpetual `401` never loops forever.
+- **Unrecoverable refresh failures:** When `/auth/refresh` itself returns `400`/`401` (expired or revoked refresh token), clear stored tokens inside the lock and emit an authentication event (`SessionState.LoggedOut`) to a single-source `SessionManager` so the UI navigates cleanly to Login—never loop retries.
+- **Never retry non-idempotent `POST` blindly after refresh? Wait:** Note an important nuance: if the *original* `401` came strictly because the token was rejected at the API gateway *before* execution, retrying with the new Bearer token is standard `Authenticator` behavior—provided you avoid retrying `5xx` or network timeouts blindly on payment endpoints.
+
+### 5. Secure Token Storage & Log Redaction
+- **Why `EncryptedSharedPreferences` is deprecated:** `androidx.security:security-crypto` was deprecated due to synchronous main-thread disk I/O blocking (StrictMode stalls) and OEM Android Keystore keyset corruption bugs on certain devices.
+- **Modern standard (Android Keystore + Tink + DataStore):** Store tokens inside **Jetpack Proto DataStore** (off the main thread via coroutines) backed by a **Google Tink** `Aead` / `StreamingAead` keyset whose master key is hardware-backed in **Android Keystore**.
+- **Redact headers in logs:** Configure `HttpLoggingInterceptor.redactHeader("Authorization")` and `redactHeader("Cookie")`, and disable `Level.BODY` in release builds so tokens and refresh payloads never hit Logcat or crash reporters.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import okhttp3.Authenticator
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.Route
+
+interface TokenStore {
+    fun getAccessToken(): String?
+    fun getRefreshToken(): String?
+    fun saveTokens(accessToken: String, refreshToken: String)
+    fun clearTokens()
+}
+
+interface AuthRefreshClient {
+    // Runs on an isolated OkHttpClient WITHOUT TokenAuthenticator to avoid recursion
+    fun refreshSync(refreshToken: String): Result<TokenPair>
+}
+
+data class TokenPair(val accessToken: String, val refreshToken: String)
+
+class AuthHeaderInterceptor(
+    private val tokenStore: TokenStore
+) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val original = chain.request()
+        if (original.header("No-Authentication") != null) {
+            return chain.proceed(original.newBuilder().removeHeader("No-Authentication").build())
+        }
+        val token = tokenStore.getAccessToken()
+        val authedRequest = if (!token.isNullOrBlank()) {
+            original.newBuilder().header("Authorization", "Bearer $token").build()
+        } else {
+            original
+        }
+        return chain.proceed(authedRequest)
+    }
+}
+
+class TokenAuthenticator(
+    private val tokenStore: TokenStore,
+    private val refreshClient: AuthRefreshClient,
+    private val sessionEvents: MutableSharedFlow<Unit>
+) : Authenticator {
+
+    private val lock = Any()
+
+    override fun authenticate(route: Route?, response: Response): Request? {
+        // 1. Prevent infinite retry loops if server keeps returning 401
+        if (responseCount(response) >= MAX_AUTH_ATTEMPTS) return null
+
+        val requestToken = response.request.header("Authorization")
+            ?.removePrefix("Bearer ")
+            ?.trim()
+
+        synchronized(lock) {
+            val latestToken = tokenStore.getAccessToken()
+
+            // 2. Double-check: another thread already refreshed while we waited for the lock
+            if (!latestToken.isNullOrBlank() && latestToken != requestToken) {
+                return response.request.newBuilder()
+                    .header("Authorization", "Bearer $latestToken")
+                    .build()
+            }
+
+            val refreshToken = tokenStore.getRefreshToken() ?: run {
+                forceLogout()
+                return null
+            }
+
+            // 3. Synchronously execute single-flight refresh on isolated client
+            val refreshed = refreshClient.refreshSync(refreshToken).getOrNull() ?: run {
+                forceLogout()
+                return null
+            }
+
+            tokenStore.saveTokens(refreshed.accessToken, refreshed.refreshToken)
+
+            return response.request.newBuilder()
+                .header("Authorization", "Bearer ${refreshed.accessToken}")
+                .build()
+        }
+    }
+
+    private fun forceLogout() {
+        tokenStore.clearTokens()
+        sessionEvents.tryEmit(Unit)
+    }
+
+    private fun responseCount(response: Response): Int {
+        var count = 1
+        var prior = response.priorResponse
+        while (prior != null) {
+            count++
+            prior = prior.priorResponse
+        }
+        return count
+    }
+
+    private companion object {
+        const val MAX_AUTH_ATTEMPTS = 2
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Refreshing inside an `Interceptor` without synchronization:** Five concurrent `401`s send five parallel refresh requests, triggering single-use refresh token revocation on OAuth servers. Always serialize inside `synchronized(lock)` + stale-token double-check.
+- **Using the same `OkHttpClient` for `/auth/refresh`:** If the refresh endpoint returns `401`, OkHttp re-enters the same `Authenticator`—either deadlocking on `synchronized(lock)` or recursing. Always inject a separate `OkHttpClient` (or `.newBuilder().authenticator(Authenticator.NONE).build()`) for refresh calls.
+- **Calling `runBlocking { dataStore.data.first() }` on the Main Thread:** Keep token reads in an in-memory cached flow backed by DataStore + Tink so `AuthHeaderInterceptor` never stalls a UI frame.
+- **Ignoring `Response` retry count:** Without checking `response.priorResponse`, a broken backend sending `401` even with valid fresh tokens spins endlessly, draining battery and burning data.
+
+## Internals & performance
+- **Separate `Authenticator.NONE` refresh client via `.newBuilder()`:** Using `baseClient.newBuilder().authenticator(Authenticator.NONE).build()` lets the refresh call share the warm `ConnectionPool` and TLS socket with zero extra handshake while bypassing the `Authenticator` hook completely.
+- **Proactive vs Reactive Refresh:** In addition to reactive `401` handling via `Authenticator`, decoding the `exp` claim (with a 60-second clock-skew buffer) lets you trigger a preemptive coroutine refresh before foreground user actions hit a `401` round-trip penalty.
+
+## Interview Q&A
+
+### Q49. How do you handle authentication and token refresh?
+In production Android apps, authentication and token refresh require three coordinated pieces: **OAuth 2.0 + PKCE** login, **Keystore-backed encrypted persistence**, and a **single-flight synchronized `Authenticator`**:
+1. **Login & Storage:** Authenticate via Chrome Custom Tabs (`AppAuth`) using Authorization Code + **PKCE** (`code_verifier` / `code_challenge`, zero embedded `client_secret`). Store access and refresh tokens in **Jetpack DataStore** encrypted with **Google Tink** (`StreamingAead`/`Aead`) backed by Android Keystore (replacing deprecated `EncryptedSharedPreferences`).
+2. **Header Attachment & Synchronized Refresh:** An `AuthHeaderInterceptor` attaches `Authorization: Bearer <token>`. When `401` returns, OkHttp's `Authenticator` enters a `synchronized` lock, double-checks if another thread already updated the token, and otherwise runs a single synchronous refresh call on a separate `OkHttpClient` (`Authenticator.NONE`).
+3. **Failure Guards & Security:** Limit retries via `priorResponse` depth (`<= 2`) to eliminate infinite loops, redact `Authorization` and `Cookie` headers from logs, never log sensitive bodies in release builds, and clear credentials + trigger a forced logout event if refresh fails.
+
+#### Simple Example
+```kotlin
+// Basic Interceptor attaching the current Bearer access token to every request
+class BearerAuthInterceptor(private val getToken: () -> String?) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val token = getToken()
+        val req = if (token != null) {
+            chain.request().newBuilder().header("Authorization", "Bearer $token").build()
+        } else {
+            chain.request()
+        }
+        return chain.proceed(req)
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Single-flight OkHttp Authenticator preventing concurrent 401 refresh storms
+class SingleFlightAuthenticator(
+    private val store: TokenStore,
+    private val refreshSync: (String) -> String?
+) : Authenticator {
+    override fun authenticate(route: Route?, response: Response): Request? {
+        if (response.priorResponse != null) return null // Already retried once
+
+        synchronized(this) {
+            val failedToken = response.request.header("Authorization")?.removePrefix("Bearer ")
+            val currentToken = store.getAccessToken()
+            if (currentToken != null && currentToken != failedToken) {
+                return response.request.newBuilder()
+                    .header("Authorization", "Bearer $currentToken")
+                    .build()
+            }
+            val newToken = refreshSync(store.getRefreshToken() ?: return null) ?: return null
+            store.saveTokens(newToken, store.getRefreshToken()!!)
+            return response.request.newBuilder()
+                .header("Authorization", "Bearer $newToken")
+                .build()
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Production DataStore + Tink Keystore encryption + Isolated Refresh Client + Session Logout Signal
+class TinkTokenSerializer(
+    private val aead: com.google.crypto.tink.Aead
+) : androidx.datastore.core.Serializer<String> {
+    override val defaultValue: String = ""
+
+    override suspend fun readFrom(input: java.io.InputStream): String {
+        val cipherBytes = input.readBytes()
+        if (cipherBytes.isEmpty()) return ""
+        return aead.decrypt(cipherBytes, ASSOCIATED_DATA).decodeToString()
+    }
+
+    override suspend fun writeTo(t: String, output: java.io.OutputStream) {
+        val encrypted = aead.encrypt(t.encodeToByteArray(), ASSOCIATED_DATA)
+        output.write(encrypted)
+    }
+
+    private companion object {
+        val ASSOCIATED_DATA = "auth_tokens_v1".encodeToByteArray()
+    }
+}
+
+fun buildAuthHttpStack(
+    baseClient: OkHttpClient,
+    tokenStore: TokenStore,
+    refreshApiClient: AuthRefreshClient,
+    logoutBus: MutableSharedFlow<Unit>
+): OkHttpClient {
+    // Share ConnectionPool/Cache with baseClient, but ensure Authenticator.NONE on refresh client
+    val authenticator = TokenAuthenticator(tokenStore, refreshApiClient, logoutBus)
+    return baseClient.newBuilder()
+        .addInterceptor(AuthHeaderInterceptor(tokenStore))
+        .authenticator(authenticator)
+        .build()
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"I use OAuth 2.0 Authorization Code with PKCE via Custom Tabs, persist tokens in DataStore encrypted with Google Tink and Android Keystore, and separate header injection from refresh logic. When concurrent calls hit `401`, my OkHttp `Authenticator` uses a `synchronized` double-check pattern so only one thread refreshes the token on an isolated `OkHttpClient` with `Authenticator.NONE`, while other waiting threads reuse the new token. I cap retries via `priorResponse` to stop infinite loops, redact auth headers from logs, and trigger a clean forced logout if refresh fails."
+</Callout>
+
+## Quick revision
+- **PKCE flow:** Generates dynamic `code_verifier` / `code_challenge` in Custom Tabs—zero static secrets inside the APK.
+- **Double-checked `Authenticator`:** `synchronized(lock)` + comparing `requestToken != latestToken` eliminates concurrent refresh storms.
+- **Infinite-loop guard:** Check `response.priorResponse` chain length and isolate the refresh call's `OkHttpClient`.
+- **Storage & logging:** Use Keystore + Tink + DataStore (not deprecated `EncryptedSharedPreferences`) and redact `Authorization` headers.
+
+<QuickCheck
+  question={'Five Retrofit calls launch concurrently after the access token expires and all receive 401. How does double-checked locking inside OkHttp Authenticator prevent five refresh calls?'}
+  options={[
+    "OkHttp drops four of the five requests automatically",
+    "The first thread enters synchronized(lock), refreshes and saves the new token; the next four threads see the saved token differs from their failed request token and retry immediately without calling refresh",
+    "Authenticator converts POST requests into GET requests",
+    "OAuth servers never allow concurrent requests"
+  ]}
+  correctIndex={1}
+  explanation={'Double-checking the failed request Authorization token against the latest persisted token inside the synchronized lock ensures waiting threads reuse the freshly minted token instead of firing redundant refresh requests.'}
+/>
+
+## References
+- [AppAuth for Android (OAuth 2.0 + PKCE)](https://openid.github.io/AppAuth-Android/)
+- [OkHttp Recipes — Handling Authentication](https://square.github.io/okhttp/recipes/#handling-authentication-kt-java)
+- [Google Tink for Android Keystore + DataStore](https://developers.google.com/tink/client-side-encryption)

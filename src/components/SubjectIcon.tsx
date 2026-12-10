@@ -1,18 +1,23 @@
 import { useId } from 'react'
 import {
   Activity,
+  Award,
+  Binary,
   BookOpen,
-  Box,
+  Bot,
+  Boxes,
+  Clock3,
   Compass,
   Cpu,
   Database,
+  FlaskConical,
+  Gauge,
   GitBranch,
-  GitFork,
   Layers,
+  Lock,
   Network,
-  Radio,
-  ShieldCheck,
-  Sparkles,
+  Smartphone,
+  Terminal,
 } from 'lucide-react'
 
 interface SubjectIconProps {
@@ -23,9 +28,7 @@ interface SubjectIconProps {
 }
 
 /**
- * Shared brand logo / domain icon renderer for every DroidHub subject & topic.
- * Always maps each track slug consistently across Home cards, Hero pills,
- * Sidebar, Curriculum, Bookmarks, Progress, and Search.
+ * Shared brand logo / domain icon renderer for every DroidHub Topic Group (01–19).
  */
 export function SubjectIcon({
   slug,
@@ -88,7 +91,6 @@ export function SubjectIcon({
                   <stop offset="100%" stopColor="#10B981" />
                 </linearGradient>
               </defs>
-              {/* Jetpack Compose geometric layered prism */}
               <path d="M12 2.2L20.5 7.1V13.3L12 8.4L3.5 13.3V7.1L12 2.2Z" fill={`url(#${gradTop})`} />
               <path d="M12 11.4L20.5 16.3V17.4L12 22.3L3.5 17.4V16.3L12 11.4Z" fill="#0EA5E9" fillOpacity="0.9" />
               <path d="M12 8.4L20.5 13.3V17.1L12 12.2L3.5 17.1V13.3L12 8.4Z" fill={`url(#${gradRight})`} />
@@ -123,7 +125,6 @@ export function SubjectIcon({
               </linearGradient>
             </defs>
           )}
-          {/* Async suspend wave + flow bolt */}
           <path
             d="M3 8.5C5.5 5 8.5 5 11 8.5C13.5 12 16.5 12 19.5 8.5"
             stroke={variant === 'brand' ? `url(#${gradId})` : 'currentColor'}
@@ -143,30 +144,40 @@ export function SubjectIcon({
       )
     }
 
-    case 'flow-api':
-      return <Radio size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'dependency-injection':
+      return <GitBranch size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'android-internals':
+      return <Smartphone size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'architecture-patterns':
+      return <Compass size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'database-offline':
+      return <Database size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'networking-api':
+      return <Network size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'background-workmanager':
+      return <Clock3 size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'security-apk':
+      return <Lock size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'memory-leaks':
+      return <Activity size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'testing-quality':
+      return <FlaskConical size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'machine-coding':
+      return <Terminal size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'system-design':
+      return <Boxes size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'advanced-android':
+      return <Layers size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'performance-optimization':
+      return <Gauge size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'dsa-algorithms':
+      return <Binary size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'career-interview':
+      return <Award size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
+    case 'ai-for-android':
+      return <Bot size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
     case 'threadpool':
       return <Cpu size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
-    case 'dagger':
-      return <GitBranch size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
-    case 'hilt':
-      return <GitFork size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
-    case 'mvvm-architecture':
-      return <Compass size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
-    case 'mvvm-clean-architecture':
-      return <Layers size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
-    case 'android-jetpack-components':
-      return <Box size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
-    case 'viewmodel-internals':
-      return <Sparkles size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
-    case 'build-your-own-livedata':
-      return <Activity size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
-    case 'room-database':
-      return <Database size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
-    case 'networking-multipart-oauth':
-      return <ShieldCheck size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
-    case 'retrofit-okhttp-internals':
-      return <Network size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
     default:
       return <BookOpen size={size} className={`flex-shrink-0 ${className}`} aria-hidden="true" />
   }

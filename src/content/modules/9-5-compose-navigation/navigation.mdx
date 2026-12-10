@@ -1,0 +1,176 @@
+export const meta = {
+  slug: 'navigation',
+  title: 'Navigation: NavHost, Type-Safe Routes & Deep Links',
+  module: '9-5-compose-navigation',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['navigation', 'navhost', 'navcontroller', 'type-safe', 'serializable', 'deep-links', 'backstack'],
+  prerequisites: ['layouts-scaffold'],
+  related: ['mvvm-viewmodel', 'lenskart-capstone-project'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.5',
+  order: 1,
+}
+
+# Navigation: `NavHost`, Type-Safe Routes & Deep Links
+
+## Concept
+**Navigation Compose** renders screen destinations inside a `NavHost` coordinated by a `NavController`. Since **Navigation 2.8+**, routes and arguments are defined using compile-time **type-safe `@Serializable` Kotlin objects and data classes**, replacing brittle string templates like `"product/{productId}"`.
+
+## Why
+String-based routes crash at runtime if you misspell a query parameter, forget a slash, or mismatch an argument type. Type-safe Navigation enforces route argument contracts at compile time, simplifies nested subgraphs, and auto-generates deep-link URI matchers directly from `@Serializable` schemas.
+
+## How it works
+1. **Route definitions (`@Serializable`):** Use `data object` for parameterless destinations (`CatalogRoute`) and `data class` for parameterized destinations (`ProductDetailRoute(val productId: Long)`).
+2. **`NavHost` & `composable<T>`:** Maps each route type `T` to a destination composable (or `dialog<T>()` for floating dialogs) and extracts typed args via **`backStackEntry.toRoute<T>()`**.
+3. **Nested Navigation Graphs (`navigation<GraphRoute>`):** Groups multi-screen flows (auth, checkout) under a single parent back-stack entry—making shared ViewModels trivial via `navController.getBackStackEntry<CheckoutGraph>()`.
+4. **Type-Safe Deep Links (`navDeepLink<T>`):** Required fields map to URL path segments (`/{productId}`), while fields with default values map to optional query parameters (`?ref=push`).
+5. **Back Stack Control (`popUpTo`, `saveState`, `restoreState`):** Prevents duplicate destinations (`launchSingleTop = true`), clears auth screens (`inclusive = true`), and preserves tab scroll states across bottom-bar switches.
+
+<ComposeDiagram
+  type="navigation-stack"
+  caption="Simulate pushing CheckoutDialog and popping back to HomeRoute on NavController's back stack."
+/>
+
+## Code example
+```kotlin
+// 1. Setup: kotlin-serialization plugin + navigation-compose 2.8+
+@Serializable
+data object ProductListRoute
+
+@Serializable
+data class ProductDetailRoute(
+    val productId: Long,          // Path segment: /product/{productId}
+    val source: String = "list"   // Query param: ?source=...
+)
+
+@Serializable
+data object CheckoutGraph
+
+@Serializable
+data object AddressRoute
+
+@Serializable
+data class PaymentRoute(val addressId: String)
+
+@Composable
+fun AppNavHost(navController: NavHostController = rememberNavController()) {
+    NavHost(
+        navController = navController,
+        startDestination = ProductListRoute
+    ) {
+        composable<ProductListRoute> {
+            ProductListScreen(
+                onProductClick = { id ->
+                    navController.navigate(ProductDetailRoute(productId = id, source = "catalog"))
+                },
+                onCheckoutClick = {
+                    navController.navigate(CheckoutGraph)
+                }
+            )
+        }
+
+        // Type-safe argument extraction + type-safe Deep Link
+        composable<ProductDetailRoute>(
+            deepLinks = listOf(
+                navDeepLink<ProductDetailRoute>(basePath = "https://www.lenskart.com/product")
+            )
+        ) { backStackEntry ->
+            val route: ProductDetailRoute = backStackEntry.toRoute()
+            ProductDetailScreen(
+                productId = route.productId,
+                source = route.source,
+                onBackClick = { navController.navigateUp() }
+            )
+        }
+
+        // Nested graph sharing a single CheckoutViewModel scoped to CheckoutGraph
+        navigation<CheckoutGraph>(startDestination = AddressRoute) {
+            composable<AddressRoute> { backStackEntry ->
+                val parentEntry = remember(backStackEntry) {
+                    navController.getBackStackEntry<CheckoutGraph>()
+                }
+                val checkoutViewModel: CheckoutViewModel = hiltViewModel(parentEntry)
+
+                AddressScreen(
+                    viewModel = checkoutViewModel,
+                    onContinue = { addressId -> navController.navigate(PaymentRoute(addressId)) }
+                )
+            }
+
+            composable<PaymentRoute> { backStackEntry ->
+                val parentEntry = remember(backStackEntry) {
+                    navController.getBackStackEntry<CheckoutGraph>()
+                }
+                val checkoutViewModel: CheckoutViewModel = hiltViewModel(parentEntry)
+                val args = backStackEntry.toRoute<PaymentRoute>()
+
+                PaymentScreen(
+                    addressId = args.addressId,
+                    viewModel = checkoutViewModel,
+                    onOrderSuccess = {
+                        // Clear the entire CheckoutGraph back to ProductListRoute
+                        navController.popBackStack<ProductListRoute>(inclusive = false)
+                    }
+                )
+            }
+        }
+    }
+}
+```
+
+### `AndroidManifest.xml` for External Deep Links
+```xml
+<activity
+    android:name=".MainActivity"
+    android:exported="true">
+    <intent-filter android:autoVerify="true">
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data
+            android:scheme="https"
+            android:host="www.lenskart.com"
+            android:pathPrefix="/product" />
+    </intent-filter>
+</activity>
+```
+
+## Lenskart-inspired scenario
+- **Push-notification deep link:** User taps `"Flash Sale on Aviators"` (`https://www.lenskart.com/product/12345?source=push`). Navigation Compose parses `12345L` and `"push"` directly into `ProductDetailRoute`, builds the synthetic parent back stack, and navigates straight to the frame page.
+- **Multi-step checkout:** `AddressRoute` and `PaymentRoute` share `CheckoutViewModel` scoped to `CheckoutGraph`; once payment completes, `popBackStack<ProductListRoute>(inclusive = false)` pops the entire checkout flow at once.
+
+## Common mistakes
+- **Passing full domain objects as navigation arguments:** Navigation back-stack arguments live inside a size-limited `SavedStateHandle` `Bundle` (~1 MB shared cap). Pass only lightweight IDs (`productId: Long`) and fetch live data from your Repository/Room single source of truth.
+- **Forgetting `saveState` / `restoreState` on bottom tabs:** Navigating between tabs without `popUpTo(graph.findStartDestination().id) { saveState = true }`, `launchSingleTop = true`, and `restoreState = true` resets scroll positions and spawns duplicate tab entries.
+- **Using raw `NavController` inside reusable child screens:** Pass clean navigation lambdas (`onProductClick: (Long) -> Unit`) instead of passing `NavHostController` down into leaf composables so previews and UI tests stay decoupled.
+
+## Internals & performance
+- Every `NavBackStackEntry` implements `LifecycleOwner`, `ViewModelStoreOwner`, and `SavedStateRegistryOwner`—meaning `hiltViewModel()` inside a `composable<T>` lives cleanly until that back-stack entry is popped.
+- Check current active typed route in a bottom bar cleanly with `currentDestination?.hasRoute<ProductListRoute>() == true` instead of comparing raw string routes.
+
+## Quick revision
+- Navigation 2.8+ replaces string routes with `@Serializable` objects/data classes + `composable<Route>` + `backStackEntry.toRoute<Route>()`.
+- Group related flows in `navigation<GraphRoute>` and share ViewModels using `navController.getBackStackEntry<GraphRoute>()`.
+- Declare type-safe deep links via `navDeepLink<Route>(basePath = ...)` alongside `<intent-filter>` in `AndroidManifest.xml`.
+- Always pass lightweight IDs—never heavy Parcelables—and use `saveState` / `restoreState` + `launchSingleTop` for bottom navigation.
+
+<QuickCheck
+  question="Why should you pass only a productId (Long) between Navigation destinations instead of an entire Product object?"
+  options={[
+    "Navigation arguments are persisted in a size-limited Bundle and single source of truth should come from Repository/Room",
+    "Kotlin data classes cannot be serialized",
+    "NavHost rejects Long arguments",
+    "ViewModel cannot read SavedStateHandle"
+  ]}
+  correctIndex={0}
+  explanation="Passing IDs keeps the saved back-stack Bundle tiny and ensures the destination observes live, up-to-date data (price, stock, wishlist) from your Repository/Room single source of truth."
+/>
+
+## References
+- [Type-safe Navigation Compose](https://developer.android.com/guide/navigation/design/type-safety)
+- [Navigate with Compose](https://developer.android.com/develop/ui/compose/navigation)
+- [Deep links in Navigation](https://developer.android.com/guide/navigation/design/deep-link)

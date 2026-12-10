@@ -1,0 +1,107 @@
+export const meta = {
+  slug: 'sequences-vs-collections',
+  title: 'Sequences vs Collections: Eager vs Lazy Evaluation',
+  module: '1-4-advanced-kotlin',
+  difficulty: 'intermediate',
+  estimatedMinutes: 8,
+  tags: ['sequence', 'collections', 'lazy', 'eager', 'performance', 'gc'],
+  prerequisites: ['collections-functional-api'],
+  related: ['inline-noinline-crossinline', 'jvm-art-memory-allocation'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.4',
+  order: 10,
+}
+
+# Sequences vs Collections: Eager vs Lazy Evaluation
+
+## Concept
+Standard Kotlin collections (`Iterable`) evaluate pipelines **eagerly and vertically**—completing step 1 across every item into a new list before beginning step 2. **`Sequence` evaluates lazily and horizontally**—sending one item at a time through all operators only when a terminal operator requests output.
+
+<Callout type="memory" title="Memory Hook: Vertical Batch vs Horizontal Assembly Line">
+- **`List` (Eager / Vertical)**: Process all 10,000 items → allocate list #1 → filter all 10,000 → allocate list #2 → pick first.
+- **`Sequence` (Lazy / Horizontal)**: Take item #1 → transform → filter → match? **Stop!** Zero intermediate lists, instant short-circuit.
+</Callout>
+
+## Why
+Chaining four `.map` and `.filter` steps over thousands of catalog or log entries in Android allocates intermediate `ArrayList`s on the heap—causing Young-Generation GC pauses and dropped UI frames. Sequences avoid intermediate list allocations and short-circuit immediately on `first()`, `any()`, or `take(N)`.
+
+## How it works
+
+### 1. Intermediate vs Terminal Operations
+- **Intermediate** (`map`, `filter`, `take`): Return a new `Sequence` pipeline node and execute **nothing yet**.
+- **Terminal** (`toList()`, `first()`, `count()`, `forEach`): Pull elements one by one through the chain until satisfied.
+
+### 2. Stateful Intermediate Operations
+Operators like `sorted()`, `distinct()`, and `reversed()` are **stateful**—they must buffer all upstream items into an internal collection before emitting the first sorted element.
+
+### 3. Inline `Iterable` vs Wrapped `Sequence` Trade-Off
+`Iterable.map` and `Iterable.filter` are `inline` (zero lambda wrapper allocation), whereas `Sequence.map` stores its lambda inside a `TransformingSequence` object. On small lists (< ~100 items) with 1–2 steps, eager `List` is often faster and simpler.
+
+<KotlinDiagram
+  type="collections-vs-sequence"
+  caption="Compare how List allocates intermediate lists across all elements vs Sequence short-circuiting per item."
+/>
+
+## Code example
+```kotlin
+data class Frame(val id: Long, val name: String, val price: Int, val inStock: Boolean)
+
+// Eager: processes ALL items and allocates intermediate lists before finding 1 match
+fun findFirstDiscountedEager(frames: List<Frame>): String? = frames
+    .filter { it.inStock }
+    .map { "${it.name} - ₹${it.price}" }
+    .firstOrNull { it.contains("Aviator") }
+
+// Lazy Sequence: stops the instant the first matching Aviator is found
+fun findFirstDiscountedLazy(frames: List<Frame>): String? = frames.asSequence()
+    .filter { it.inStock }
+    .map { "${it.name} - ₹${it.price}" }
+    .firstOrNull { it.contains("Aviator") }
+
+// Infinite lazy generator (impossible with eager List!)
+val retryDelaysMs: Sequence<Long> = generateSequence(1000L) { prev ->
+    (prev * 2).coerceAtMost(30_000L)
+}
+val firstFourBackoffs = retryDelaysMs.take(4).toList() // [1000, 2000, 4000, 8000]
+```
+
+## Real-world search filtering
+When filtering an in-memory catalog of 8,000 items as a user types and taking only the top 10 matches (`take(10)`), `.asSequence().filter { ... }.map { ... }.take(10).toList()` halts right after the 10th match—avoiding transforming thousands of unused records.
+
+<Callout type="takeaway" title="Key Summary: Iterable vs Sequence">
+`Iterable` operations run eagerly and allocate a new intermediate `ArrayList` per step. `Sequence` operations run lazily per element once a terminal operator (`toList()`, `first()`) pulls results, skipping intermediate allocations and short-circuiting early. Choose `Sequence` for large datasets, multi-step chains, infinite sequences, or `take`/`first` queries; stick to plain `List` for small collections.
+</Callout>
+
+## Common mistakes & Best practices
+- **Forgetting a terminal operator on a `Sequence`**: Writing `items.asSequence().map { save(it) }` without `.toList()` or `.forEach { }` executes zero times.
+- **Putting `map` before `filter`**: Transforming 10,000 elements only to discard 9,900 wastes CPU in both `List` and `Sequence`. Always order **`filter` → `take` → `map`**.
+- **Converting tiny 10-item UI lists to `Sequence`**: Adds `TransformingSequence` wrapper overhead without saving noticeable allocations.
+
+## Internals & performance
+- Over 50,000 items in a 4-stage pipeline, eager `List` allocates multiple temporary arrays totaling hundreds of KB, while `Sequence` allocates only a few small pipeline wrappers plus the final output.
+- Stateful operations like `.sorted()` buffer all upstream items into a `MutableList` (`O(N log N)`), so keep `.take()` or `.filter()` ahead of `.sorted()` whenever possible.
+
+## Quick revision
+- `List` = eager, vertical, temp lists, `inline` ops (fast for small lists).
+- `Sequence` = lazy, horizontal, zero temp lists, short-circuits on `first`/`take`.
+- Always end a `Sequence` with a terminal op (`toList()`, `first()`, `count()`).
+- Order chains cleanly: `filter` → `take` → `map`.
+
+<QuickCheck
+  question={'What does `(1..5).asSequence().map { print(it); it * 10 }.first { it >= 30 }` print to stdout before returning 30?'}
+  options={[
+    "12345",
+    "123",
+    "3",
+    "Nothing prints because sequences are lazy"
+  ]}
+  correctIndex={1}
+  explanation="Because `Sequence` evaluates horizontally element-by-element and `first` short-circuits, it processes 1 (10), 2 (20), and 3 (30 -> match!), stopping before 4 or 5."
+/>
+
+## References
+- [Sequences official guide](https://kotlinlang.org/docs/sequences.html)
+- [Sequence processing order](https://kotlinlang.org/docs/sequences.html#sequence-processing-example)

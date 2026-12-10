@@ -1,0 +1,367 @@
+export const meta = {
+  slug: 'unit-testing-junit-mockk-test-doubles',
+  title: 'Unit Testing: JUnit 4/5, Assertions, MockK vs Mockito, Test Doubles & Testable Design',
+  module: '12-2-unit-testing',
+  difficulty: 'intermediate',
+  estimatedMinutes: 15,
+  tags: [
+    'junit',
+    'assertions',
+    'mockk',
+    'mockito',
+    'test-doubles',
+    'fakes',
+    'test-fixtures',
+    'parameterized-tests',
+    'testability',
+    'Q59',
+  ],
+  prerequisites: ['testing-fundamentals-pyramid-tdd'],
+  related: [
+    'coroutine-flow-viewmodel-testing-turbine',
+    'arch-solid-design-principles',
+    'clean-architecture-layers-usecases',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q59'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 12',
+  guideTopic: '12.2',
+  order: 1,
+}
+
+# Unit Testing: JUnit 4/5, Assertions, MockK vs Mockito, Test Doubles & Testable Design
+
+## Concept
+Great unit tests verify **what** your code produces rather than **how** its private lines are wired internally. Choosing the right runner (**JUnit 4 or JUnit 5**), expressive **assertions**, the right **test double** (preferring stateful **Fakes** over brittle **Mocks**), and designing clean boundaries that separate business rules from Android framework globals makes tests fast, readable, and resilient to refactoring.
+
+Think of testing a coffee machine: a **Mock** puts cameras inside the gears to assert the pump spun twice (`verify(exactly = 2)`), breaking the test whenever you upgrade the pump. A **Fake** attaches a simple water reservoir and checks that hot espresso actually landed in the cup.
+
+<Callout type="memory" title="Memory Hook: Fakes Verify Behavior; Clean Boundaries Enable Fakes">
+- **JUnit 4 vs 5**: JUnit 5 offers `@BeforeEach`, `@Nested`, and `@ParameterizedTest`; JUnit 4 remains standard for Android `androidTest` rules unless using `android-junit5`.
+- **MockK vs Mockito**: **MockK** handles Kotlin `final` classes, `suspend` (`coEvery` / `coVerify`), and `slot<T>()` natively without `mockito-inline` workarounds.
+- **Test Doubles**: Prefer **Fakes** (real in-memory state) for repositories/DAOs; reserve **Mocks/Spies** for pure side-effect boundaries like analytics.
+- **Testable Design**: Inject dependencies, `Clock`, and `CoroutineDispatcher`s; keep domain pure Kotlin; skip useless single-impl interfaces.
+</Callout>
+
+## Why
+Over-mocked Android codebases suffer from "refactor paralysis": changing one helper method inside a Repository breaks 40 `verify { dao.getById(any()) }` calls even though the user-facing behavior did not change. Worse, tightly coupled singletons (`FirebaseAuth.getInstance()`, `System.currentTimeMillis()`, `Context.getString()` inside domain classes) force teams into heavy mocking hacks (`mockkStatic`, `mockkObject`) that slow builds and hide architectural coupling. Mastering test doubles and clean boundary design removes both problems together.
+
+## How it works
+
+### 1. JUnit Lifecycle & JUnit 4 vs JUnit 5 (Jupiter)
+By default, both JUnit 4 and JUnit 5 instantiate a **brand-new test class instance per test method** (`Lifecycle.PER_METHOD`), isolating instance fields between tests so test order never matters.
+
+| Capability | JUnit 4 (`org.junit.*`) | JUnit 5 Jupiter (`org.junit.jupiter.api.*`) |
+| :--- | :--- | :--- |
+| **Setup / Teardown** | `@Before` / `@After` | `@BeforeEach` / `@AfterEach` (`@BeforeAll` / `@AfterAll`) |
+| **Extension Model** | `@Rule` (`MainDispatcherRule`, `ComposeTestRule`) | `@ExtendWith` / `@RegisterExtension` (no `@Rule`) |
+| **Grouping Scenarios** | Flat methods or separate classes | `@Nested` inner classes sharing per-scenario setup |
+| **Parameterized Tests** | Verbose custom `@RunWith(Parameterized::class)` | Built-in `@ParameterizedTest` + `@CsvSource` / `@MethodSource` |
+| **Android `androidTest` Note** | Native support in AndroidX Test rules | Requires `de.mannodermaus.android-junit5` Gradle plugin |
+
+### 2. Assertions: JUnit, Google Truth, Kotest & `kotlin.test`
+- **JUnit `assertEquals(expected, actual)`**: Classic, zero extra dependency—watch out for swapping `expected` and `actual` parameters, which produces confusing failure diffs.
+- **Google Truth (`assertThat(actual).isEqualTo(expected)`)**: Enforces natural `actual`-first reading and prints readable diffs (`containsExactly(...)`, `isInstanceOf(...)`).
+- **Kotest (`actual shouldBe expected`)**: Idiomatic Kotlin infix syntax (`shouldContainExactly`, `shouldThrow<T>`) with multiplatform support.
+- **`kotlin.test`**: Standard multiplatform assertions (`assertEquals`, `assertFailsWith<T>`) ideal for `:core:domain` or KMP shared modules.
+
+### 3. MockK (Kotlin-Native Mocking)
+**MockK** (`io.mockk:mockk`) instruments Kotlin bytecode directly via ByteBuddy/ObjC proxies and supports Kotlin language features out of the box:
+- **Stubbing & Coroutines**: `every { repo.getCached(any()) } returns item` for synchronous functions and **`coEvery { api.fetchUser("42") } returns dto`** for `suspend` functions.
+- **Verification & Argument Capture**: `coVerify(exactly = 1) { tracker.track(capture(eventSlot)) }` using `val eventSlot = slot<AnalyticsEvent>()` to inspect the exact object passed across a boundary.
+- **Relaxed vs Strict Mocks**: `mockk<Analytics>(relaxed = true)` silently returns default values for unstubbed methods (handy for fire-and-forget loggers). Keep **`relaxed = false` (strict)** on critical dependencies so unexpected calls fail immediately.
+- **Static & Object Mocks (Use Sparingly)**: `mockkObject(LegacySingleton)` and `mockkStatic("com.app.ExtensionsKt")` can rescue legacy code—always clean up with `unmockkAll()` in `@After`/`@AfterEach`, and treat them as temporary scaffolding while refactoring toward constructor injection.
+
+### 4. Mockito (`mockito-kotlin`) Caveats
+Legacy Java projects often carry **Mockito** paired with `org.mockito.kotlin:mockito-kotlin`:
+- **Final-by-default Kotlin classes**: Mockito historically crashed on `final` Kotlin classes and methods without `mockito-inline` (enabled by default in Mockito 5).
+- **Nullability trap**: Raw Java Mockito `any()` returns `null`, throwing `NullPointerException` when passed to non-null Kotlin parameters (`fun save(user: User)`). Always use `mockito-kotlin`'s `any()` / `whenever()` helpers—or prefer MockK on Kotlin-first Android projects.
+
+### 5. Test Doubles: Dummy, Stub, Spy, Mock vs Fake
+Every substitute object falls into one of five standard **test double** categories:
+
+| Test Double | Behavior | Primary Assertion Style | Best Android Use Case |
+| :--- | :--- | :--- | :--- |
+| **Dummy** | Passed to satisfy a constructor parameter; never invoked | None | Unused `Logger` or empty callback lambda |
+| **Stub** | Returns canned answers to specific inputs | State on SUT | `StubClock(fixedInstant)` or canned feature flag provider |
+| **Fake** | Working lightweight in-memory implementation with real rules | State on SUT + Fake state | `FakeOrderRepository(MutableStateFlow)` or in-memory `UserDao` |
+| **Spy** | Wraps real/fake implementation or records calls for later inspection | Recorded event list / State | `RecordingAnalyticsTracker` storing tracked event names |
+| **Mock** | Dynamic proxy pre-programmed with expectations | Interaction (`verify` calls) | Ensuring a third-party SDK trigger runs on payment callback |
+
+**Why Fakes beat Mocks for Repositories**: A Fake shares one contract (`OrderRepository`), honors state changes (`save()` affects subsequent `observe()`), and never breaks when you switch `viewModel` from calling `getOrders()` to `observeOrders()` internally.
+
+### 6. Test Fixtures & Test Data Builders
+Constructing complex domain objects (`Product(id, title, sku, price, tax, brand, tags, stock, ...)`) inline in every test creates massive maintenance noise whenever a new constructor parameter is added. Create small Kotlin **fixture functions** with sensible defaults in a shared `:core:testing` source set (`java-test-fixtures` plugin):
+```kotlin
+fun testProduct(
+    id: String = "prod-1",
+    pricePaise: Long = 149_900L,
+    inStock: Boolean = true,
+) = Product(id = id, title = "Classic Aviator", pricePaise = pricePaise, inStock = inStock)
+```
+
+### 7. Parameterized Tests
+Instead of writing six nearly identical `@Test` functions for email validation or discount tiers, use **JUnit 5 `@ParameterizedTest`** (`@CsvSource`, `@ValueSource`, `@MethodSource`) to verify every boundary input in one declarative table.
+
+### 8. Testing Exceptions & `CancellationException` Safety
+Use **`assertFailsWith<T> { ... }`** (`kotlin.test`) or **`assertThrows<T> { ... }`** (JUnit 5) rather than `try/catch` + `fail()` boilerplate, and assert on the resulting exception message or typed domain error code.
+- **Coroutine safety check**: Always add a unit test verifying that when a collaborator throws `CancellationException`, your repository or `runCatching` wrapper **rethrows** cancellation instead of converting it into `Result.failure` or `UiState.Error`.
+
+### 9. Designing Testable Code (Foundations for Q59)
+Testable code is a direct side effect of clean modularity:
+1. **Separate domain logic from Android SDK**: Keep validation, formatting, state mapping, and calculations in pure Kotlin classes free of `Context`, `Resources`, `Bundle`, or `Log`.
+2. **Inject non-deterministic edges**: Pass `Clock` (`() -> Instant`), `IdGenerator` (`() -> String`), `Locale`, and `CoroutineDispatcher` through constructors instead of calling `System.currentTimeMillis()`, `UUID.randomUUID()`, or `Dispatchers.IO` statically.
+3. **Avoid over-abstracting with pointless interfaces**: Do **not** create `PriceFormatter : PriceFormatterImpl` when there is only one deterministic pure-Kotlin implementation! Create interfaces at **real I/O or volatile boundaries** (Network, Database, Payment SDK, Analytics, Clock).
+
+## Code example
+The snippet below demonstrates JUnit 5 `@Nested` + `@ParameterizedTest`, a stateful Fake vs Recording Spy, MockK `slot` verification at an external boundary, and `assertFailsWith` exception testing.
+
+```kotlin
+import io.mockk.coVerify
+import io.mockk.mockk
+import io.mockk.slot
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runTest
+import kotlin.test.assertFailsWith
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Nested
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
+
+// Domain boundary interfaces (only for volatile / external edges)
+interface CartRepository {
+    fun observeItems(): Flow<List<CartItem>>
+    suspend fun addItem(item: CartItem)
+}
+
+interface CheckoutAnalytics {
+    suspend fun trackCouponApplied(code: String, discountPaise: Long)
+}
+
+// Pure Kotlin UseCase: zero Android imports, easy to unit test
+class ApplyCouponUseCase(
+    private val cartRepo: CartRepository,
+    private val analytics: CheckoutAnalytics,
+    private val calculator: PromoDiscountCalculator = PromoDiscountCalculator(), // Concrete helper, no needless interface!
+) {
+    suspend operator fun invoke(items: List<CartItem>, rawCode: String): Long {
+        require(rawCode.isNotBlank()) { "Coupon code cannot be blank" }
+        val discount = calculator.calculateDiscountPaise(items, rawCode)
+        if (discount > 0L) analytics.trackCouponApplied(rawCode.trim().uppercase(), discount)
+        return discount
+    }
+}
+
+// Reusable Fake in-memory repository (stateful, refactor-safe)
+class FakeCartRepository(initial: List<CartItem> = emptyList()) : CartRepository {
+    private val state = MutableStateFlow(initial)
+    override fun observeItems(): Flow<List<CartItem>> = state
+    override suspend fun addItem(item: CartItem) {
+        state.value = state.value + item
+    }
+}
+
+// Test fixture helper avoiding 10-field constructor noise across tests
+fun testCartItem(sku: String = "SKU-1", pricePaise: Long = 100_000L, qty: Int = 1) =
+    CartItem(sku = sku, unitPricePaise = pricePaise, quantity = qty)
+
+class ApplyCouponUseCaseTest {
+    private lateinit var fakeRepo: FakeCartRepository
+    private val mockAnalytics: CheckoutAnalytics = mockk(relaxed = true)
+    private lateinit var useCase: ApplyCouponUseCase
+
+    @BeforeEach
+    fun setUp() {
+        fakeRepo = FakeCartRepository()
+        useCase = ApplyCouponUseCase(fakeRepo, mockAnalytics)
+    }
+
+    @Nested
+    inner class ValidCoupons {
+        @ParameterizedTest(name = "code={0} on subtotal={1} yields discount={2}")
+        @CsvSource(
+            "SAVE10, 100000, 10000",
+            "save10, 250000, 25000",
+            "FLAT500, 200000, 50000",
+            "INVALID, 200000, 0"
+        )
+        fun `computes expected discount across coupon tiers`(
+            code: String,
+            pricePaise: Long,
+            expectedDiscount: Long,
+        ) = runTest {
+            val discount = useCase(listOf(testCartItem(pricePaise = pricePaise)), code)
+            assertEquals(expectedDiscount, discount)
+        }
+
+        @Test
+        fun `captures normalized coupon event when discount is positive`() = runTest {
+            val codeSlot = slot<String>()
+            val discount = useCase(listOf(testCartItem(pricePaise = 200_000L)), " save10 ")
+
+            assertEquals(20_000L, discount)
+            coVerify(exactly = 1) { mockAnalytics.trackCouponApplied(capture(codeSlot), 20_000L) }
+            assertEquals("SAVE10", codeSlot.captured)
+        }
+    }
+
+    @Nested
+    inner class InvalidInputs {
+        @Test
+        fun `blank coupon throws IllegalArgumentException`() = runTest {
+            val error = assertFailsWith<IllegalArgumentException> {
+                useCase(listOf(testCartItem()), "   ")
+            }
+            assertTrue(error.message?.contains("blank") == true)
+        }
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Mistake — Asserting Private Call Counts on Repositories (`verify(exactly = 1)`)**: If you test a ViewModel by asserting it called `repo.fetchProducts(force = false)` exactly once with MockK, switching to a `Flow` cache breaks the test even when UI behavior works identically. Assert output states on a **Fake** instead.
+- **Mistake — Using `mockk(relaxed = true)` on Data Providers**: Relaxed mocks return empty strings, `0`, or nested relaxed proxies silently, hiding missing test setup until production crashes. Keep data/repo doubles strict or use Fakes.
+- **Mistake — Calling `mockkStatic` / `mockkObject` Everywhere**: Heavy static/object mocking slows ByteBuddy class redefinition and indicates hidden global state. Refactor singletons into injected dependencies over time.
+- **Best Practice — Keep Test Names Behavior-Focused**: Name tests after observable contracts (`blank coupon throws IllegalArgumentException`), never implementation details (`calls calculator method`).
+
+## Internals & performance
+- **ByteBuddy Proxy & Agent Initialization Overhead**: Both MockK and Mockito rely on **ByteBuddy** (`java.lang.instrument` agent) to generate dynamic subclasses or redefine `final` classes on the JVM. The first mocked test class in a Gradle worker pays a ~1–3 second JIT/ByteBuddy warm-up penalty; pure Kotlin Fakes and value-based fixtures initialize in **microseconds** with zero reflection or bytecode rewriting.
+- **JUnit `PER_METHOD` Memory Footprint**: Creating a new test instance per method prevents accidental static-like field leaks across tests, provided expensive objects (like MockWebServer or Robolectric rules) are cleaned up in `@After`/`@AfterEach` so sockets and threads do not accumulate across 2,000 tests.
+
+## Interview Q&A
+
+### Q59. How do you make code testable?
+
+I make Android code testable by separating **pure decision logic** from **Android framework and I/O edges**, injecting every non-deterministic dependency explicitly, and choosing **Fakes over Mocks** at architectural boundaries:
+1. **Isolate Business Logic from Android SDK**: Domain validators, price calculators, mappers, and UseCases live in pure Kotlin without `Context`, `Uri`, `Bundle`, or `Log`, so they run on the JVM in milliseconds.
+2. **Inject Volatile Edges & Hidden Globals**: Pass Repositories, `CoroutineDispatcher`s, `Clock` (`() -> Instant`), and `IdGenerator` via constructor injection instead of reading `System.currentTimeMillis()`, `Dispatchers.IO`, or static singletons (`FirebaseAuth.getInstance()`).
+3. **Avoid Unnecessary Interfaces (YAGNI)**: Introducing `FooImpl : Foo` for every stateless helper adds indirection without substitution value. I create interfaces only at **real volatility boundaries** (network, database, third-party payment/analytics SDKs, hardware sensors, clock) or where multiple implementations exist.
+4. **Use Stateful Fakes & Fixture Builders**: Fakes implement the real interface contract with in-memory state (`MutableStateFlow`, `CompletableDeferred`), keeping tests decoupled from internal call choreography so refactoring internals never breaks tests.
+
+#### Simple Example
+```kotlin
+// ❌ Hard to test: hidden static system clock inside business logic
+class LegacySessionChecker {
+    fun isExpired(expiresAtMs: Long): Boolean = System.currentTimeMillis() > expiresAtMs
+}
+
+// ✅ Testable: inject deterministic time source (no mocking framework needed)
+class SessionChecker(private val nowEpochMs: () -> Long = System::currentTimeMillis) {
+    fun isExpired(expiresAtMs: Long): Boolean = nowEpochMs() > expiresAtMs
+}
+
+@Test
+fun `session expires one millisecond past expiry`() {
+    var fakeClock = 1_000L
+    val checker = SessionChecker(nowEpochMs = { fakeClock })
+
+    assertFalse(checker.isExpired(1_000L))
+    fakeClock = 1_001L
+    assertTrue(checker.isExpired(1_000L))
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Extracting Android framework dependency (ContentResolver/Context) behind a narrow FileMetadataReader port
+data class UploadMetadata(val fileName: String, val sizeBytes: Long)
+
+interface FileMetadataReader {
+    suspend fun read(uriString: String): UploadMetadata
+}
+
+// Concrete stateless helper: NO pointless interface needed!
+class AttachmentSizeValidator {
+    fun validate(metadata: UploadMetadata, maxBytes: Long = 5_000_000L): Boolean =
+        metadata.sizeBytes in 1..maxBytes
+}
+
+class ValidateAttachmentUseCase(
+    private val metadataReader: FileMetadataReader,
+    private val validator: AttachmentSizeValidator = AttachmentSizeValidator(),
+) {
+    suspend operator fun invoke(uriString: String): Boolean {
+        val metadata = metadataReader.read(uriString)
+        return validator.validate(metadata)
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Refactoring a coupled production boundary: TokenRefresh + Analytics + Clock + Contract Verification
+interface AuthTokenStore {
+    suspend fun currentToken(): AuthToken?
+    suspend fun saveToken(token: AuthToken)
+}
+
+interface AuthApi {
+    suspend fun refresh(refreshToken: String): AuthToken
+}
+
+// Production class accepts injectable clock, dispatchers, and narrow boundaries
+class TokenRefresher(
+    private val store: AuthTokenStore,
+    private val api: AuthApi,
+    private val tracker: CheckoutAnalytics,
+    private val nowMs: () -> Long,
+) {
+    suspend fun validAccessToken(): String {
+        val current = store.currentToken() ?: error("User logged out")
+        if (current.expiresAtMs - nowMs() > 30_000L) return current.accessToken
+
+        val refreshed = api.refresh(current.refreshToken)
+        store.saveToken(refreshed)
+        tracker.trackCouponApplied("TOKEN_REFRESH", 0L)
+        return refreshed.accessToken
+    }
+}
+
+// Contract test runnable against BOTH FakeAuthTokenStore and EncryptedPrefsAuthTokenStore
+abstract class AuthTokenStoreContractTest {
+    abstract fun createStore(): AuthTokenStore
+
+    @Test
+    fun `saved token is immediately returned on subsequent read`() = runTest {
+        val store = createStore()
+        val expected = AuthToken("access-1", "refresh-1", expiresAtMs = 99_000L)
+        store.saveToken(expected)
+        assertEquals(expected, store.currentToken())
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"I make code testable by separating pure business logic from Android framework classes, injecting external dependencies like repositories, dispatchers, and clocks through constructors, and replacing hidden global singletons with explicit contracts. I avoid creating pointless interfaces for simple stateless helpers—I only introduce abstractions at volatile I/O or SDK boundaries so I can plug in fast, stateful Fakes instead of brittle over-mocked tests."
+</Callout>
+
+## Quick revision
+- **JUnit 5** adds `@BeforeEach`, `@Nested`, and `@ParameterizedTest` over JUnit 4; check `android-junit5` for instrumented tests.
+- **MockK** handles Kotlin `final` classes, `suspend` (`coEvery`/`coVerify`), and `slot<T>()` natively without Mockito nullability traps.
+- **Fakes** verify real state transitions and outlive refactors; reserve **Mocks/Spies** for side-effect boundaries like analytics.
+- **Test Fixtures** eliminate brittle multi-field constructor duplication across test files.
+- **Testability (`Q59`)** comes from pure Kotlin domain rules, injected clocks/dispatchers, and interfaces only at meaningful boundaries.
+
+<QuickCheck
+  question={'When unit-testing a ViewModel that loads products from a repository, why do Senior Android engineers generally prefer a stateful FakeRepository over a strict MockK verification (`verify(exactly = 1) { repo.getProducts() }`)?'}
+  options={[
+    'MockK cannot mock suspend functions in Kotlin',
+    'Fakes verify real observable state transitions (Loading -> Success -> updated cache) without coupling tests to internal method call counts, surviving safe refactors',
+    'Fakes automatically run on the Android emulator via Instrumentation',
+    'MockK throws OutOfMemoryError whenever more than two methods are mocked'
+  ]}
+  correctIndex={1}
+  explanation={'Strict mock call-count verifications couple tests to private implementation details, breaking tests on harmless refactors. Stateful Fakes validate real contract behavior and state transitions deterministically.'}
+/>
+
+## References
+- [Build local unit tests (Android Developers)](https://developer.android.com/training/testing/local-tests)
+- [Use test doubles in Android](https://developer.android.com/training/testing/fundamentals/test-doubles)
+- [MockK Documentation](https://mockk.io/)
+- [JUnit 5 User Guide](https://junit.org/junit5/docs/current/user-guide/)
+- [Google Truth Fluent Assertions](https://truth.dev/)

@@ -1,0 +1,135 @@
+export const meta = {
+  slug: 'perf-battery-wakelocks-doze',
+  title: 'Battery Optimization: Doze Mode, Standby Buckets, WakeLocks & WorkManager',
+  module: '16-6-battery-optimization',
+  difficulty: 'intermediate',
+  estimatedMinutes: 13,
+  tags: ['battery', 'doze-mode', 'app-standby', 'wakelock', 'workmanager', 'location', 'power-profiler'],
+  prerequisites: ['coroutines-android-anr-leak-prevention', 'perf-network-caching-compression'],
+  related: ['perf-profiler-perfetto-benchmarks', 'perf-interview-scenarios'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 16',
+  guideTopic: '16.6',
+  order: 1,
+}
+
+# Battery Optimization: Doze Mode, Standby Buckets, WakeLocks & WorkManager
+
+## Concept
+Battery optimization on Android means letting the device enter and stay in deep low-power states (**Doze Mode** and **App Standby Buckets**) for as long as possible. Instead of waking the CPU, cellular modem, or GPS hardware on arbitrary timers with raw **`PowerManager.WakeLock`** calls, modern apps schedule deferrable work through **`WorkManager`** and receive urgent push triggers via **FCM** so Android can batch power-hungry hardware activity efficiently.
+
+<Callout type="memory">
+- **Doze Mode vs App Standby:** **Doze** triggers from physical device state (unplugged, screen off, stationary) and pauses jobs/network until brief **maintenance windows**; **Standby Buckets** throttle individual apps based on user engagement (`Active` → `Working Set` → `Frequent` → `Rare` → `Restricted`).
+- **Avoid raw `WakeLock`s:** Stuck or frequent `PARTIAL_WAKE_LOCK`s burn battery, fail during Doze anyway, and trigger Android Vitals penalties—`WorkManager` manages WakeLocks safely for you.
+- **Location power rule:** Prefer `PRIORITY_BALANCED_POWER_ACCURACY` (Wi-Fi/cell ~100 m) and batched updates/geofences over continuous GPS `HIGH_ACCURACY`.
+- **Measure accurately:** Diagnose wakeups and power rails via **Android Studio Power Profiler**, `dumpsys batterystats`, and **Perfetto**.
+</Callout>
+
+## Why
+Users quickly uninstall apps that appear at the top of the Android Battery Usage screen—and Google Play Vitals actively flags **excessive wakeups** and **stuck partial wake locks (>1 hour in background)**. When an app polls servers, wakes GPS unnecessarily, or leaks a WakeLock, it prevents the SoC from entering deep sleep (`suspend-to-RAM`), draining battery even while the phone sits idle in a user's pocket.
+
+## How it works
+
+### 1. Sources of Battery Consumption
+The biggest power drains on a mobile device are:
+1. **Display & Refresh Rate:** Bright pixels on OLED screens (use true dark/OLED-friendly surfaces where appropriate) and unnecessary 120Hz frame invalidations from idle animations.
+2. **Cellular / Wi-Fi Radio:** Frequent small requests trigger repeated high-power radio tail intervals.
+3. **CPU Wakeups & Spin Locks:** Preventing CPU sleep via alarms, WakeLocks, or busy-wait loops.
+4. **GPS / GNSS & Sensors:** Leaving continuous high-accuracy `LocationRequest` or accelerometer/gyroscope listeners registered in `onPause()`/`onStop()`.
+
+### 2. Doze Mode & App Standby Buckets
+- **Light Doze & Deep Doze:** Shortly after a device is unplugged with the screen off, Light Doze restricts network/jobs lightly. Once stationary for longer, **Deep Doze** suspends app network access, ignores standard `WakeLock`s, defers `JobScheduler`/`WorkManager` tasks, and delays standard `AlarmManager` alarms. Periodically, Android opens a short **maintenance window** so all apps execute deferred syncs together in one radio burst.
+- **App Standby Buckets:** Android's on-device usage predictor assigns each app to one of five buckets (**Active → Working Set → Frequent → Rare → Restricted**). Apps in `Rare` or `Restricted` receive reduced job execution quotas, fewer FCM high-priority allowances, and deferred alarms. Check your current bucket via `UsageStatsManager.getAppStandbyBucket()`.
+
+### 3. Background Tasks & Job Scheduling (`WorkManager` vs Alarms vs FCM)
+- **Deferrable persistent work (`WorkManager`):** Built atop `JobScheduler`, `WorkManager` respects Doze maintenance windows and Standby Buckets automatically. Attach **`Constraints`** (`NetworkType.UNMETERED`, `setRequiresBatteryNotLow(true)`, `setRequiresCharging(true)`) so uploads wait for cheap power/network conditions.
+- **Urgent server-initiated triggers:** Use **Firebase Cloud Messaging (FCM)** high-priority data messages instead of background polling loops.
+- **Exact Alarms (`AlarmManager`):** Reserve `setExactAndAllowWhileIdle()` strictly for user-facing alarms or calendar reminders (Android 12+ enforces `SCHEDULE_EXACT_ALARM` / `USE_EXACT_ALARM` Play policy restrictions); use inexact alarms or `WorkManager` everywhere else.
+- **Foreground Services (Android 14+):** Require explicit `foregroundServiceType` (`location`, `dataSync`, `mediaPlayback`) and are valid only for user-noticeable ongoing operations.
+
+### 4. Wake Locks (`PowerManager.WakeLock`)
+A `PARTIAL_WAKE_LOCK` forces the CPU to stay awake even with the screen off.
+- **Why raw WakeLocks are dangerous:** Calling `wakeLock.acquire()` without a timeout leaves the CPU running until battery dies if an exception skips `release()`. Moreover, Deep Doze ignores background WakeLocks completely.
+- **Modern rule:** Never hold manual `WakeLock`s for network syncs or background processing—`WorkManager` acquires and releases bounded WakeLocks automatically around `doWork()`. If a hardware/audio edge case genuinely requires a `WakeLock`, **always** pass a hard upper-bound timeout (`wakeLock.acquire(10 * 60 * 1000L)`) and release inside a `finally` block.
+
+### 5. Battery-Friendly Location Tracking
+- **Choose the lowest accuracy that fits the feature:** Use `Priority.PRIORITY_BALANCED_POWER_ACCURACY` (Wi-Fi/cell towers, ~40–100 m accuracy) instead of `PRIORITY_HIGH_ACCURACY` (GPS chip) whenever street-level turn-by-turn navigation isn't needed.
+- **Batch updates & Geofencing:** Set `setMaxUpdateDelayMillis(...)` on `LocationRequest.Builder` to batch hardware readings without waking the application processor per fix, or delegate store/delivery arrival alerts to **`GeofencingClient`** rather than polling coordinates.
+- **Unregister in `onStop()`:** Only keep background location (`ACCESS_BACKGROUND_LOCATION`) for explicit, policy-compliant features—and never request continuous 1-second updates in the background.
+
+### 6. Battery Profiling (`Power Profiler`, `batterystats`, Perfetto)
+- **Android Studio Power Profiler:** On Pixel/supported devices (Android 10+), visualizes real-time **On-Device Power Rails (ODPM)**—CPU, Display, Cellular, Wi-Fi, GPS—directly inside System Traces.
+- **`dumpsys batterystats` & Perfetto:** Run `adb shell dumpsys batterystats --reset` before reproducing a user flow, then dump stats (`adb shell dumpsys batterystats com.example.app`) to inspect partial wake lock durations, alarm wakeups, and radio bytes—or analyze system power tracks in Perfetto.
+
+## Code example
+```kotlin
+// ✅ Battery-friendly periodic log/analytics sync using WorkManager constraints
+// (Automatically batches into Doze maintenance windows & respects App Standby buckets)
+fun scheduleNightlySync(context: Context) {
+    val constraints = Constraints.Builder()
+        .setRequiredNetworkType(NetworkType.UNMETERED) // Wait for Wi-Fi
+        .setRequiresBatteryNotLow(true)                // Avoid draining low batteries
+        .setRequiresDeviceIdle(true)                   // Wait until user isn't actively using phone
+        .build()
+
+    val syncRequest = PeriodicWorkRequestBuilder<CatalogSyncWorker>(
+        repeatInterval = 12,
+        repeatIntervalTimeUnit = TimeUnit.HOURS,
+        flexTimeInterval = 2,
+        flexTimeIntervalUnit = TimeUnit.HOURS
+    )
+        .setConstraints(constraints)
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+        .build()
+
+    WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+        "nightly_catalog_sync",
+        ExistingPeriodicWorkPolicy.KEEP,
+        syncRequest
+    )
+}
+
+// ✅ Battery-conscious FusedLocationProviderClient configuration (Balanced + Batched)
+fun buildPowerBalancedLocationRequest(): LocationRequest {
+    return LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 60_000L)
+        .setMinUpdateIntervalMillis(30_000L)
+        .setMaxUpdateDelayMillis(180_000L) // Batches fixes in hardware chip before waking CPU
+        .setMinUpdateDistanceMeters(100f)
+        .build()
+}
+```
+
+## Common mistakes & Best practices
+- **Requesting `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` as a shortcut:** Google Play rejects apps that request battery-exemption allowlisting unless they belong to narrow categories (dialers, messaging, critical safety). Build against Doze and `WorkManager` instead.
+- **Polling APIs on a timer or `while(true) { delay(15_000) }` loop:** Keeps CPU and cellular radio active endlessly. Replace polling with **FCM push triggers** or **WebSockets** strictly while the screen is in the foreground.
+- **Running background location at `PRIORITY_HIGH_ACCURACY` indefinitely:** Drains 10%+ battery per hour; stop updates in `onStop()` or switch to `GeofencingClient` / `PRIORITY_PASSIVE`.
+
+## Internals & performance
+- **Why `setMaxUpdateDelayMillis` saves massive energy:** Modern Android devices include a low-power Sensor/GNSS **hardware hub**. Setting `maxUpdateDelayMillis` larger than `intervalMillis` lets the low-power chip buffer location samples while the main Application Processor (AP) stays asleep, waking the CPU only once every few minutes to deliver a batch.
+- **Simulating Doze & Standby locally via ADB:** Test your app's survival without waiting hours using `adb shell dumpsys deviceidle force-idle` (forces Deep Doze), `adb shell dumpsys deviceidle step` (cycles maintenance windows), and `adb shell am set-standby-bucket <pkg> rare`.
+
+## Quick revision
+- **Doze Mode** restricts network/jobs/WakeLocks when stationary & unplugged until brief **maintenance windows**; **App Standby Buckets** throttle background quotas by usage recency.
+- Replace manual `WakeLock`s and polling alarms with **constrained `WorkManager`** jobs and **FCM** pushes.
+- Use **`PRIORITY_BALANCED_POWER_ACCURACY`**, batching (`setMaxUpdateDelayMillis`), and **`GeofencingClient`** for battery-safe location tracking.
+- Measure energy draw using **Android Studio Power Profiler (ODPM)**, `dumpsys batterystats`, and ADB Doze simulation commands.
+
+<QuickCheck
+  question={'What happens if a background thread acquires a PowerManager PARTIAL_WAKE_LOCK while the device enters Deep Doze mode?'}
+  options={[
+    "The WakeLock overrides Deep Doze and keeps the CPU running continuously",
+    "Deep Doze ignores standard WakeLocks and suspends network/jobs until brief maintenance windows",
+    "Android immediately uninstalls the app",
+    "The WakeLock converts the app into an Active Standby bucket"
+  ]}
+  correctIndex={1}
+  explanation="During Deep Doze mode, the system explicitly ignores standard app WakeLocks, suspends network access, and defers background jobs until periodic maintenance windows so the device can actually sleep."
+/>
+
+## References
+- [Optimize for Doze and App Standby](https://developer.android.com/training/monitoring-device-state/doze-standby)
+- [App Standby Buckets](https://developer.android.com/topic/performance/appstandby)
+- [Optimize battery use for location & sensors](https://developer.android.com/develop/sensors-and-location/location/battery)
+- [Inspect power usage with Power Profiler](https://developer.android.com/studio/profile/power-profiler)

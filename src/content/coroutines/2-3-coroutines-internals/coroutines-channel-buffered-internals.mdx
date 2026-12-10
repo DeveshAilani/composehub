@@ -1,0 +1,120 @@
+export const meta = {
+  slug: 'coroutines-channel-buffered-internals',
+  title: 'Channel Internals: BufferedChannel, RENDEZVOUS, CONFLATED & produce',
+  module: '2-3-coroutines-internals',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['channel', 'bufferedchannel', 'rendezvous', 'conflated', 'produce', 'backpressure'],
+  prerequisites: ['coroutines-mutex-semaphore-confinement'],
+  related: ['coroutines-select-fanout-patterns', 'coroutines-stateflow-sharedflow-channels'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.3',
+  order: 3,
+}
+
+# `Channel` Internals: `BufferedChannel`, `RENDEZVOUS`, `CONFLATED` & `produce`
+
+## Concept
+A **`Channel<T>`** is Kotlin's suspending counterpart to Java's `BlockingQueue`—allowing coroutines to pass values safely across concurrency boundaries using `send()` and `receive()` without blocking OS threads. Modern `kotlinx.coroutines` backs almost every channel mode with a lock-free segment-array implementation called **`BufferedChannel`**.
+
+<Callout type="memory" title="Memory Hook: 1-to-1 Hot Delivery Pipe">
+- **Cold `Flow`**: Built lazily per collector.
+- **Hot `SharedFlow`**: Multicast radio broadcast (every active collector gets each event).
+- **Hot `Channel`**: **1-to-1 delivery pipe**—each sent item goes to **one** receiver; buffered items wait until a receiver collects them.
+</Callout>
+
+## Why
+When delivering one-off UI effects (like `"Open Payment"` or `"Show Snackbar"`), a plain `SharedFlow(replay = 0)` drops events fired during a ~200 ms `STOPPED` rotation gap! A `Channel(Channel.BUFFERED)` exposed via `receiveAsFlow()` buffers events safely until a single active collector resumes, delivering each event once.
+
+## How it works
+1. **The 4 Channel Capacities**:
+   - **`RENDEZVOUS` (`Channel()`, capacity `0`)**: Sender and receiver must meet; `send()` suspends until a receiver calls `receive()` (and vice versa).
+   - **`BUFFERED` (`Channel(Channel.BUFFERED)` = `64` default, or custom `capacity`)**: Sender writes into pre-allocated lock-free segment slots without suspending until full.
+   - **`CONFLATED` (`Channel(Channel.CONFLATED)`)**: Capacity `1` with `BufferOverflow.DROP_OLDEST`; `send()` never suspends and overwrites unread older elements (`ConflatedBufferedChannel`).
+   - **`UNLIMITED` (`Channel(Channel.UNLIMITED)`)**: Unlimited linked segments—beware `OutOfMemoryError` if producers outpace consumers.
+2. **`BufferedChannel` Lock-Free Segment Architecture**:
+   - Stores elements inside lazily linked fixed-size array **segments**, eliminating per-message `SendElement` heap node allocation.
+   - Concurrent senders and receivers increment atomic 64-bit counters (`sendersAndCloseStatus` and `receivers`) via Fetch-And-Add to claim distinct cells lock-free!
+3. **`produce { }` & `onUndeliveredElement`**:
+   - `produce { ... }` launches a coroutine returning a `ReceiveChannel` that **automatically closes** when the block returns or throws, preventing hung `for (item in channel)` consumers.
+   - Passing `onUndeliveredElement = { it.close() }` cleans up any `Socket`, `Bitmap`, or `Cursor` dropped by `CONFLATED` or left unread on `close()` / cancellation!
+
+<CoroutinesDiagram
+  type="channel-buffer-modes"
+  caption="Switch between RENDEZVOUS, BUFFERED, CONFLATED, and UNLIMITED to compare send/drop behavior."
+/>
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.channels.produce
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+
+// 1. One-shot ViewModel UI effects via BUFFERED Channel (single collector only!)
+class CheckoutViewModel {
+    private val viewModelScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    sealed interface UiEvent {
+        data class OpenPayment(val orderId: String) : UiEvent
+        data class ShowSnackbar(val message: String) : UiEvent
+    }
+
+    private val _events = Channel<UiEvent>(Channel.BUFFERED)
+    val events = _events.receiveAsFlow()
+
+    fun onPayClicked(orderId: String) {
+        viewModelScope.launch {
+            _events.send(UiEvent.OpenPayment(orderId))
+        }
+    }
+}
+
+// 2. produce auto-closes the channel when done
+fun CoroutineScope.produceFrames(): ReceiveChannel<String> = produce(capacity = 8) {
+    for (frame in listOf("Aviator", "Wayfarer", "Cat-Eye")) {
+        send(frame)
+    }
+}
+```
+
+## Real-world Android scenario
+When a user taps `"Pay Now"` right as an incoming call moves the Activity into `STOPPED`, a `SharedFlow(replay = 0)` drops `UiEvent.OpenPayment` into the void. With `Channel(Channel.BUFFERED)` + `receiveAsFlow()` collected inside `repeatOnLifecycle(STARTED)`, the event remains buffered safely until the user returns and triggers navigation once.
+
+## Common mistakes & best practices
+- **Forgetting `channel.close()` when consumers loop with `for (x in channel)`**: Consumers hang indefinitely waiting for the next item unless the channel closes (use `produce { }` when possible).
+- **Attaching multiple collectors to `channel.receiveAsFlow()`**: `Channel` distributes items round-robin across receivers, so Collector A steals Event 1 while Collector B steals Event 2! Use `SharedFlow` for multi-subscriber broadcasts.
+- **Using `Channel(Channel.UNLIMITED)` without bounding fast producers**: Can exhaust memory; prefer bounded capacity + `BufferOverflow.DROP_OLDEST` or `CONFLATED`.
+- **Sending `Closeable` resources without `onUndeliveredElement`**: Dropped or cancelled items leak handles unless cleaned up via `onUndeliveredElement`.
+
+## Internals & performance
+Replacing linked-list per-waiter `AbstractChannel` with segment-based `BufferedChannel` in `kotlinx.coroutines` 1.7+ cut per-element allocations dramatically in buffered pipelines and reduced GC pressure under heavy throughput.
+
+## Quick revision
+- `Channel` = hot 1-to-1 pipe (`send` / `receive` suspend; `trySend` returns `ChannelResult` synchronously).
+- Capacities: `RENDEZVOUS (0)`, `BUFFERED (64)`, `CONFLATED (1 overwrite)`, `UNLIMITED`.
+- `BufferedChannel` = lock-free array segments + atomic Fetch-And-Add counters.
+- `produce { }` auto-closes on exit; `onUndeliveredElement` prevents resource leaks.
+
+<QuickCheck
+  question={'You expose `private val events = Channel<UiEvent>(Channel.BUFFERED)` via `val flow = events.receiveAsFlow()` and accidentally collect `flow` in TWO separate composables at the same time. What happens when `events.send(EventA)` and `events.send(EventB)` run?'}
+  options={[
+    'Both composables receive both EventA and EventB',
+    'Each event is consumed by only ONE collector (e.g. Composable 1 gets EventA, Composable 2 gets EventB)',
+    'receiveAsFlow() throws IllegalStateException on the second collector',
+    'EventB overwrites EventA automatically'
+  ]}
+  correctIndex={1}
+  explanation="Channel is 1-to-1 delivery, not broadcast! Attaching two collectors to receiveAsFlow() splits items across them—use SharedFlow if multiple collectors must each receive every event."
+/>
+
+## References
+- [Channels Guide (Kotlin Docs)](https://kotlinlang.org/docs/channels.html)
+- [BufferedChannel Design & Implementation](https://github.com/Kotlin/kotlinx.coroutines/blob/master/kotlinx-coroutines-core/common/src/channels/BufferedChannel.kt)

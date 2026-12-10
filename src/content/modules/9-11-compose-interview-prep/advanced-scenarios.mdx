@@ -1,0 +1,238 @@
+export const meta = {
+  slug: 'advanced-scenarios',
+  title: 'Compose Interview Prep: Debugging Scenarios & Coding Problems',
+  module: '9-11-compose-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 14,
+  tags: ['interview', 'debugging', 'scenarios', 'coding-problems', 'insets', 'recomposition', 'concurrency'],
+  prerequisites: ['performance-optimization', 'coroutines-flow-integration'],
+  related: ['lenskart-capstone-project', 'process-death-restoration', 'compose-basics'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.11',
+  order: 1,
+}
+
+# Compose Interview Prep: Debugging Scenarios & Coding Problems
+
+## Concept
+Senior Android interviews evaluate how well you connect Compose fundamentals—recomposition, snapshot isolation, state ownership, effects, layout phases, and performance tooling—under real production failure modes and live coding prompts.
+
+## Group 09 Interview Questions Map (`Q38–Q45`)
+Review the canonical starred (`★`) lessons where each guide question is answered in full with **Simple**, **Mid-Level**, and **Complex / Production** examples:
+
+| Guide ID | Topic Area | Canonical Lesson |
+|---|---|---|
+| **Q38** | Declarative UI vs XML Views | [Compose Basics: Declarative UI Paradigm](/topics/compose-basics) |
+| **Q39** | Recomposition & Skipping Cost | [Recomposition: Skipability, Stability & Strong Skipping](/topics/recomposition-skipping) |
+| **Q40** | `remember` vs `rememberSaveable` vs `ViewModel` | [rememberSaveable: State Restoration & Custom Savers](/topics/remember-saveable) |
+| **Q41** | State Hoisting & UDF | [Remember, MutableState & State Hoisting](/topics/remember-mutablestate) |
+| **Q42** | `LaunchedEffect` vs `DisposableEffect` vs `rememberCoroutineScope` | [Side Effects: LaunchedEffect, DisposableEffect & SideEffect](/topics/launched-disposable-sideeffect) |
+| **Q43** | Composition, Layout & Drawing Phases | [Compose Runtime: Phases, Snapshot System, Applier & Composer](/topics/snapshot-applier-composer) |
+| **Q44** | `derivedStateOf` When & Why | [derivedStateOf, rememberCoroutineScope & rememberUpdatedState](/topics/remember-coroutine-updated) |
+| **Q45** | Optimizing a Slow Compose Screen | [Compose Performance Optimization](/topics/performance-optimization) |
+
+---
+
+## Real-World Debugging Scenarios
+
+### Scenario 1: Flickering Price in Product List
+- **Symptom:** Prices flash `old -> new -> old` every few seconds during background sync.
+- **Root cause:** Dual source of truth—a child composable copied `product.price` into `remember { mutableStateOf(product.price) }` instead of reading a single immutable `StateFlow` from `ViewModel`.
+- **Fix:** Remove the duplicate `remember` state and derive display prices directly from one `StateFlow` source of truth (`combine(cacheFlow, networkFlow)` in `ViewModel`).
+
+### Scenario 2: Software Keyboard Obscures Bottom `TextField`
+- **Symptom:** Tapping a chat input or coupon box at the bottom opens the IME keyboard on top of the field.
+- **Root cause:** Edge-to-edge is enabled (`enableEdgeToEdge()`) without consuming `imePadding()` insets.
+- **Fix:** Apply `Modifier.imePadding()` (and `navigationBarsPadding()` / `statusBarsPadding()` or `Scaffold`'s `contentWindowInsets`) on the layout container:
+
+```kotlin
+@Composable
+fun ChatScreen(messages: List<Message>) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding() // Automatically pads bottom by IME height cleanly
+    ) {
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            items(messages, key = { it.id }) { MessageItem(it) }
+        }
+        MessageInputBar()
+    }
+}
+```
+
+### Scenario 3: Recomposition Storm on Search Typing
+- **Symptom:** Typing one character into a search bar recomposes the entire `TopAppBar`, filter bar, and 100 list cards.
+- **Root cause:** `query` `State` is read at the top screen parent instead of scoped inside the search bar and list filter consumer.
+- **Fix:** Pass `queryState` or `{ query }` lambdas down to leaves, debounce network searches in `ViewModel` (`snapshotFlow` / `MutableStateFlow.debounce(300).flatMapLatest { ... }`), and keep list items keyed by `key = { it.id }`.
+
+### Scenario 4: Masonry / Staggered Product Grid
+- **Symptom:** Frame photos have varying aspect ratios; `LazyVerticalGrid` leaves awkward blank whitespace in uniform rows.
+- **Fix:** Use Foundation's built-in `LazyVerticalStaggeredGrid` instead of writing a custom `SubcomposeLayout` from scratch:
+
+```kotlin
+@Composable
+fun StaggeredProductGallery(products: List<Product>, onClick: (Long) -> Unit) {
+    LazyVerticalStaggeredGrid(
+        columns = StaggeredGridCells.Adaptive(minSize = 160.dp),
+        contentPadding = PaddingValues(16.dp),
+        verticalItemSpacing = 12.dp,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        items(products, key = { it.id }) { product ->
+            StaggeredFrameCard(product = product, onClick = { onClick(product.id) })
+        }
+    }
+}
+```
+
+### Scenario 5: Flaky UI Test Due to In-Flight Animation
+- **Symptom:** Test clicks `"Add to Cart"` and asserts badge text `"1"`, failing intermittently during tween/spring transitions.
+- **Fix:** Pause the Compose virtual test clock via `mainClock.autoAdvance = false` and step time deterministically:
+
+```kotlin
+@Test
+fun addToCart_updatesAnimatedBadgeDeterministically() {
+    composeRule.mainClock.autoAdvance = false
+    composeRule.setContent { CartBadgeDemo() }
+
+    composeRule.onNodeWithText("Add to Cart").performClick()
+    composeRule.mainClock.advanceTimeBy(350) // Complete 300ms tween deterministically
+    composeRule.onNodeWithText("1").assertIsDisplayed()
+}
+```
+
+---
+
+## Compose Coding Problems (Machine Coding Practice)
+
+### Problem 1: Debounced Search Bar + Empty / Loading / Result List
+Design a composable search screen that:
+1. Updates `OutlinedTextField` synchronously (zero IME cursor lag).
+2. Triggers a repository search only after `300ms` of idle typing and cancels stale requests.
+3. Displays Loading, Empty, Error (with Retry), and Keyed `LazyColumn` results.
+
+```kotlin
+@Composable
+fun SearchCatalogueScreen(
+    onSearchRequest: suspend (String) -> Result<List<Product>>
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<Product>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    // Cancels previous in-flight delay & network call automatically if query changes
+    LaunchedEffect(query) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            results = emptyList()
+            isLoading = false
+            errorMsg = null
+            return@LaunchedEffect
+        }
+        delay(300)
+        isLoading = true
+        errorMsg = null
+        onSearchRequest(trimmed)
+            .onSuccess { results = it }
+            .onFailure { errorMsg = it.message ?: "Search failed" }
+        isLoading = false
+    }
+
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("Search eyewear") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(12.dp))
+        when {
+            isLoading -> CircularProgressIndicator()
+            errorMsg != null -> Text(errorMsg.orEmpty(), color = MaterialTheme.colorScheme.error)
+            results.isEmpty() && query.isNotBlank() -> Text("No matching frames")
+            else -> LazyColumn {
+                items(results, key = { it.id }) { ProductRow(it) }
+            }
+        }
+    }
+}
+```
+
+### Problem 2: Reusable Expandable Filter Accordion with Animated Chevron
+Build a stateless expandable card where tapping toggles body visibility smoothly (`AnimatedVisibility`) and rotates the arrow icon `0f -> 180f` in the GPU Draw phase (`graphicsLayer { rotationZ = ... }`):
+
+```kotlin
+@Composable
+fun ExpandableFilterSection(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(200),
+        label = "chevron_rotation"
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Icon(
+                imageVector = Icons.Default.KeyboardArrowDown,
+                contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                modifier = Modifier.graphicsLayer { rotationZ = rotation }
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+                content()
+            }
+        }
+    }
+}
+```
+
+## Quick revision
+- Keep single source of truth in `ViewModel` (`StateFlow`)—never mirror it into mutable local `remember` state.
+- Handle software keyboards cleanly with `enableEdgeToEdge()` + `Modifier.imePadding()`.
+- Use `LazyVerticalStaggeredGrid` for masonry layouts rather than custom `SubcomposeLayout`.
+- Control Compose UI test animations deterministically via `composeRule.mainClock.autoAdvance = false` + `advanceTimeBy()`.
+- Practice live coding stateless, accessible components with scoped state reads and `graphicsLayer` animations.
+
+<QuickCheck
+  question="A product list screen has a cart badge in the TopAppBar and 100 items in LazyColumn. Updating cartCount causes all 100 items to recompose. What is the cleanest fix?"
+  options={[
+    "Move LazyColumn to XML RecyclerView",
+    "Read cartCount inside a dedicated TopAppBar/CartBadge composable instead of the shared parent screen, keeping ProductList stateless",
+    "Wrap every ProductCard in DisposableEffect",
+    "Replace StateFlow with GlobalScope"
+  ]}
+  correctIndex={1}
+  explanation="By scoping the State read to the smallest composable that actually displays cartCount (the badge/toolbar), the parent and LazyColumn are never invalidated when cartCount changes."
+/>
+
+## References
+- [Jetpack Compose troubleshooting & performance](https://developer.android.com/develop/ui/compose/performance)
+- [Window insets in Compose](https://developer.android.com/develop/ui/compose/layouts/insets)
+- [Testing animations with ComposeTestRule](https://developer.android.com/develop/ui/compose/testing/synchronization)

@@ -1,0 +1,183 @@
+export const meta = {
+  slug: 'mem-bitmap-collections-tuning',
+  title: 'Memory Optimization: Bitmaps, Image Loading, RecyclerView, Large Objects & Collections',
+  module: '11-4-memory-optimization',
+  difficulty: 'intermediate',
+  estimatedMinutes: 14,
+  tags: ['bitmap', 'insamplesize', 'rgb-565', 'hardware-bitmap', 'coil', 'recyclerview', 'sparsearray', 'arraymap'],
+  prerequisites: ['mem-heap-gc-references'],
+  related: ['mem-leakcanary-profiler-hprof', 'lazy-column-grid', 'networking-retrofit-coil', 'sequences-vs-collections'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 11',
+  guideTopic: '11.4',
+  order: 1,
+}
+
+# Memory Optimization: Bitmaps, Image Loading, RecyclerView, Large Objects & Collections
+
+## Concept
+Fixing leaks stops memory from growing forever, while **memory optimization** shrinks your app's steady-state footprint and GC churn. Most Android memory bloat comes from five predictable sources: oversized bitmaps in native/graphics memory, unbounded caches, RecyclerView/Compose item churn, loading huge blobs into RAM, and boxed collections like `HashMap<Int, T>`.
+
+<Callout type="memory" title="Memory Hook: Bitmap Math + Collections + Streaming">
+1. **Bitmap bytes = `width × height × bytesPerPixel`:** A single `4000×3000` `ARGB_8888` photo takes **`48 MB`** in native memory—even inside a tiny `100×100 dp` thumbnail!
+2. **Android 8.0+ Bitmap location:** Pixel data lives in **native memory** (`malloc` / `GraphicBuffer` for `HARDWARE` bitmaps), not the ART Java heap.
+3. **Avoid boxing & blobs:** Swap `HashMap<Int, T>` for `SparseArray<T>` / `ArrayMap`, stream huge payloads via Okio `BufferedSource`, and recycle/pool hot buffers.
+</Callout>
+
+## Why
+Every megabyte shaved off image decoding, collection overhead, and scroll allocations leaves more headroom under ART's heap limit, prevents Young-Gen GC pauses during 60–120fps scrolling, and lowers your process's **PSS** so Android keeps your app cached in RAM instead of killing it via `lmkd`.
+
+## How it works
+
+### 1. Bitmap Memory Management (`inSampleSize`, Configs & `HARDWARE`)
+- **Two-pass downsampling (`inJustDecodeBounds` + `inSampleSize`):** First decode image dimensions with `inJustDecodeBounds = true` (zero pixel allocation), compute the largest power-of-2 `inSampleSize` matching the target view pixels, then decode the scaled bitmap. Going from `4000×3000` to `inSampleSize = 4` (`1000×750`) cuts memory by **16×** (`48 MB` → `3 MB`).
+- **Choosing `Bitmap.Config`:**
+  - **`ARGB_8888` (4 bytes/pixel):** Full 32-bit color + alpha channel; default for translucent UI and general photos.
+  - **`RGB_565` (2 bytes/pixel):** Halves memory (`50%` reduction) for opaque photos/wallpapers without alpha transparency.
+  - **`RGBA_F16` (8 bytes/pixel):** Wide-gamut / HDR imagery; avoid unless specifically required.
+  - **`Bitmap.Config.HARDWARE` (API 26+):** Stores pixels directly in GPU-accessible **`GraphicBuffer`** memory without holding a duplicate CPU/Java copy—ideal for display-only images in Coil/Glide (`allowHardware(true)`), though you cannot call `Canvas(bitmap)` or `getPixels()` on it directly.
+- **Reuse (`inBitmap`):** Pre-allocated mutable bitmaps can be reused via `BitmapFactory.Options.inBitmap` to eliminate repeated large native allocations in custom viewers.
+
+### 2. Image Loading Optimization (Coil / Glide)
+Production apps should never write manual `HttpURLConnection` + `BitmapFactory` loaders. Modern libraries like **Coil** and **Glide** automatically handle the **3Rs (Reduce, Reuse, Recycle)**:
+- Measure the target `ImageView` / Compose `AsyncImage` bounds and downsample during decode.
+- Maintain a byte-bounded **memory `LruCache`** + disk `DiskLruCache`, plus `inBitmap` pooling.
+- Cancel in-flight decodes and requests immediately when a Composable leaves composition or a `ViewHolder` scrolls off-screen.
+- In Compose lists, prefer **`AsyncImage`** over `SubcomposeAsyncImage` to avoid per-cell subcomposition overhead.
+
+<AndroidGuideDiagram
+  type="image-loader-pipeline"
+  caption="Modern image loader pipeline: request deduplication, Memory LruCache, DiskLruCache, and downsampled Bitmap decoding."
+/>
+
+### 3. RecyclerView Memory Optimization
+- **Share `RecycledViewPool` across nested lists:** In carousels (vertical `RecyclerView` of horizontal `RecyclerView`s), share one `RecyclerView.RecycledViewPool` and tune `setMaxRecycledViews(viewType, count)` so identical product cards are reused instead of inflating new ones per row.
+- **Size & caching tuning:** Use `setHasFixedSize(true)` when item dimensions don't change on adapter updates, tune `setItemViewCacheSize(n)` carefully (larger caches hold more off-screen bound `ViewHolder`s in RAM), and compute **`DiffUtil`** on a background thread (`ListAdapter` / `AsyncListDiffer`).
+- **Release heavy targets in `onViewRecycled`:** Clear custom listeners, video surfaces, or heavyweight bitmaps when a `ViewHolder` enters the recycle pool.
+
+### 4. Object Allocation Reduction & Large Object Handling
+- **Zero-allocation hot paths (`onDraw`, `LazyColumn`, scroll):**
+  - Pre-allocate `Paint`, `Path`, `RectF`, and `DateTimeFormatter` objects outside draw/composition loops (in Compose, use **`Modifier.drawWithCache { }`**).
+  - Replace `Enum.values()` with **`Enum.entries`** (Kotlin 1.9+), and prefer `buildString { }` over repeated string `+` concatenation inside loops.
+  - Reuse scratch arrays or small objects with **`androidx.core.util.Pools.SynchronizedPool`** when rendering custom graphics or audio/camera frames.
+- **Large Object Handling (`LOS` & Streaming):**
+  - Objects `>= 32 KB` (large `ByteArray`, `IntArray`, giant base64 strings) enter ART's **Large Object Space (`LOS`)**.
+  - Never call `responseBody.bytes()` or `file.readBytes()` on multi-megabyte JSON/binary downloads—stream incrementally with Okio **`BufferedSource`**, Kotlinx Serialization `decodeFromSource`, or Moshi/Gson `JsonReader`.
+  - Load large datasets incrementally via **Jetpack `Paging 3`** instead of holding 5,000 entities in a `StateFlow<List<T>>`.
+
+### 5. Memory-Efficient Collections & Memory Profiling
+- **Avoid primitive autoboxing:** A `HashMap<Int, User>` boxes every `Int` key into a `java.lang.Integer` (`16+ bytes`) plus a `HashMap$Node` (`32+ bytes`) per entry.
+  - **`SparseArray<T>` / `SparseIntArray` / `LongSparseArray`:** Store primitive `int[]`/`long[]` keys and `Object[]` values in two compact arrays using binary search—zero boxed keys! Ideal up to a few thousand items (`O(log n)` lookup).
+  - **`ArrayMap<K, V>`:** Uses two compact arrays (hash codes + alternating key/value array) instead of `HashMap$Node` objects. Saves significant heap for small maps (`< ~1,000` entries), though slightly slower (`O(log n)` binary search) for huge maps.
+  - **Primitive arrays (`IntArray`, `FloatArray`, `LongArray`):** Always prefer over `Array<Int>` or `List<Int>` in numeric buffers.
+- **Memory Profiling Verification:** Always benchmark memory on **`profileable` release builds** (R8 enabled) using Android Studio Memory Profiler, `adb shell dumpsys meminfo <package>`, Macrobenchmark `MemoryUsageMetric`, and Perfetto `heapprofd`.
+
+## Code example
+```kotlin
+import android.content.res.Resources
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.ArrayMap
+import android.util.SparseArray
+import okio.BufferedSource
+
+// 1. Safe two-pass Bitmap downsampling without OOM
+fun decodeSampledBitmapFromResource(
+    res: Resources,
+    resId: Int,
+    reqWidth: Int,
+    reqHeight: Int,
+    preferOpaque565: Boolean = false
+): Bitmap {
+    val options = BitmapFactory.Options().apply {
+        inJustDecodeBounds = true // Measure only — allocates 0 pixel bytes
+    }
+    BitmapFactory.decodeResource(res, resId, options)
+
+    options.inSampleSize = calculateInSampleSize(options, reqWidth, reqHeight)
+    options.inJustDecodeBounds = false
+    if (preferOpaque565) {
+        options.inPreferredConfig = Bitmap.Config.RGB_565 // 2 bytes/px instead of 4
+    }
+    return BitmapFactory.decodeResource(res, resId, options)
+}
+
+private fun calculateInSampleSize(
+    options: BitmapFactory.Options,
+    reqWidth: Int,
+    reqHeight: Int
+): Int {
+    val (height: Int, width: Int) = options.outHeight to options.outWidth
+    var inSampleSize = 1
+    if (height > reqHeight || width > reqWidth) {
+        val halfHeight = height / 2
+        val halfWidth = width / 2
+        while (halfHeight / inSampleSize >= reqHeight && halfWidth / inSampleSize >= reqWidth) {
+            inSampleSize *= 2
+        }
+    }
+    return inSampleSize
+}
+
+// 2. Memory-efficient Android collections + streaming large payloads
+class CatalogMemoryIndex {
+    // Avoids Integer boxing & HashMap.Node allocations for numeric product IDs
+    private val productsById = SparseArray<String>(256)
+
+    // Compact key-value metadata map for small attribute sets (< 1,000 entries)
+    private val filterCounts = ArrayMap<String, Int>(16)
+
+    fun indexProduct(id: Int, title: String) {
+        productsById.put(id, title)
+    }
+
+    fun recordFilter(name: String, count: Int) {
+        filterCounts[name] = count
+    }
+
+    // Stream large files/responses line-by-line instead of calling readByteString()/readUtf8()
+    fun countLinesWithoutBufferingWholeBlob(source: BufferedSource): Int {
+        var count = 0
+        while (!source.exhausted()) {
+            source.readUtf8Line()
+            count++
+        }
+        return count
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Setting `largeHeap="true"` instead of downsampling bitmaps:** Large bitmaps live in native memory on Android 8.0+, and boosting heap ceiling merely increases `lmkd` eviction risk without fixing bloated asset sizes.
+- **Using `SparseArray` or `ArrayMap` for 50,000+ entries:** Binary search and array shifting on inserts (`System.arraycopy`) degrade past ~1,000–5,000 entries; keep `HashMap` for large, write-heavy lookup tables.
+- **Allocating `Paint`/`Path` inside Compose `Canvas` or View `onDraw`:** Move allocation into `remember` / `drawWithCache` (Compose) or class initialization (`View`) so 120Hz frames stay GC-free.
+- **Converting huge API responses to `String` before parsing:** Double-allocates multi-megabyte `char[]`/`byte[]` inside ART's Large Object Space; always pass streams directly into Retrofit converters / Okio `BufferedSource`.
+
+## Internals & performance
+Why does **`Bitmap.Config.HARDWARE`** dramatically reduce memory pressure? A traditional `ARGB_8888` bitmap often exists in CPU-accessible native heap memory **and** gets uploaded as a GPU texture copy in RenderThread—doubling effective memory usage. `HARDWARE` bitmaps allocate directly inside an immutable GPU-backed `GraphicBuffer`, keeping RAM usage singular and fast to composite—just remember to disable `allowHardware(false)` only on screens needing software `Canvas` pixel manipulation or `PixelCopy` fallbacks.
+
+## Quick revision
+- Always decode bitmaps with **`inJustDecodeBounds` + `inSampleSize`** (or let Coil/Glide downsample to view bounds), and prefer `RGB_565` (opaque) or `HARDWARE` bitmaps where supported.
+- Optimize `RecyclerView` via shared **`RecycledViewPool`**, background `DiffUtil`, and target clearing in `onViewRecycled`.
+- Reduce hot-path allocations (`drawWithCache`, `Enum.entries`, `IntArray`, `Pools`) and stream large payloads with Okio **`BufferedSource`**.
+- Use **`SparseArray` / `ArrayMap`** for small primitive-keyed or `< 1,000`-entry maps; stick to `HashMap` for massive dynamic maps.
+
+<QuickCheck
+  question={'A gallery screen displays 200 opaque JPEG thumbnails sized 200×200 px, yet memory profiler shows ~1.9 GB of Native/Graphics spikes while decoding 4000×3000 photos. What is the single highest-impact fix?'}
+  options={[
+    'Convert HashMap<String, String> tags to ArrayMap',
+    'Downsample decoded Bitmaps using inSampleSize (or Coil/Glide target sizing) and use RGB_565 / HARDWARE config',
+    'Enable android:largeHeap="true" in AndroidManifest.xml',
+    'Replace Kotlin data classes with regular classes'
+  ]}
+  correctIndex={1}
+  explanation="Each un-downsampled 4000×3000 ARGB_8888 photo consumes ~48 MB in native/graphics memory regardless of ImageView size. Downsampling to 200×200 drops memory per image by ~300× (to ~160 KB, or ~80 KB with RGB_565)."
+/>
+
+## References
+- [Handling Bitmaps & Loading Large Bitmaps Efficiently](https://developer.android.com/topic/performance/graphics/load-bitmap)
+- [Managing Bitmap Memory (Android Developers)](https://developer.android.com/topic/performance/graphics/manage-memory)
+- [Coil Image Pipeline & Hardware Bitmaps](https://coil-kt.github.io/coil/recipes/)
+- [Macrobenchmark `MemoryUsageMetric` & `heapprofd`](https://developer.android.com/topic/performance/benchmarking/macrobenchmark-metrics#memory-usage-metric)

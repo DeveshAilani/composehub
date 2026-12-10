@@ -1,0 +1,357 @@
+export const meta = {
+  slug: 'android-looper-handler-anr',
+  title: 'Main Thread Internals: Looper, Handler, MessageQueue, Choreographer & ANRs',
+  module: '4-3-os-internals',
+  difficulty: 'advanced',
+  estimatedMinutes: 14,
+  tags: ['looper', 'handler', 'messagequeue', 'choreographer', 'anr', 'debugging', 'epoll', 'Q27', 'Q28'],
+  prerequisites: ['android-os-art-zygote'],
+  related: ['android-system-services-binder-aidl', 'coroutines-android-anr-leak-prevention', 'android-custom-components-practical'],
+  isImportant: true,
+  interviewQuestions: ['Q27', 'Q28'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 04',
+  guideTopic: '4.3',
+  order: 2,
+}
+
+# Main Thread Internals: `Looper`, `Handler`, `MessageQueue`, `Choreographer` & ANRs
+
+## Concept
+Android's UI thread does not terminate after `ActivityThread.main()` finishes—instead, it enters an infinite event loop powered by **`Looper`**, **`MessageQueue`**, and **`Handler`**. Every lifecycle callback, touch event, `Choreographer` frame draw, and `Dispatchers.Main` coroutine continuation passes through this queue. When any operation blocks this loop past strict system thresholds, Android triggers an **ANR (Application Not Responding)**.
+
+<Callout type="memory" title="Memory Hook: Looper Trio + ANR Thresholds">
+- **`Looper`**: One per thread (`ThreadLocal<Looper>`). Runs `Looper.loop()` forever without burning CPU thanks to Linux **`epoll` (`nativePollOnce`)**.
+- **`MessageQueue`**: Priority queue ordered by **`when` (`uptimeMillis`)**, holding pooled `Message` objects (`Message.obtain()`).
+- **`Handler`**: Enqueues messages into a `Looper`'s queue and dispatches them back on that thread (`handleMessage`).
+- **ANR Windows**: **5s** Input dispatch · **10s / 60s** Broadcast (FG/BG) · **20s / 200s** Service (FG/BG).
+</Callout>
+
+## Why
+Every UI jank frame (>16.6ms at 60Hz or >8.3ms at 120Hz) and every ANR traces back to blocking or starving the Main `Looper`. Knowing how `MessageQueue`, `SyncBarrier`s, `Choreographer`, and `SharedPreferences` `QueuedWork` interact helps you diagnose production ANRs that simple "move code to `Dispatchers.IO`" fixes miss completely.
+
+## How it works
+
+### 1. `Looper`, `MessageQueue` & `Handler` Internals
+1. **`Looper.prepare()`**: Stores a `Looper` instance inside a **`ThreadLocal<Looper>`** (guaranteeing at most one `Looper` per thread) and creates its `MessageQueue`. The main thread calls `Looper.prepareMainLooper()` inside `ActivityThread.main()`.
+2. **`MessageQueue`**: Implemented as a **singly linked list sorted by `when` (`SystemClock.uptimeMillis()`)**—note that `uptimeMillis` stops advancing during deep sleep, unlike `elapsedRealtime`!
+3. **`epoll` Idle Blocking (`nativePollOnce`)**: When the queue is empty or the head `Message` is scheduled in the future, `MessageQueue.next()` calls native `epoll_wait` inside the kernel, putting the thread cleanly to sleep with **zero CPU burn** until the timeout expires or `enqueueMessage()` invokes `nativeWake()`.
+4. **`Handler`**: Holds a reference to a target `Looper` and `MessageQueue`. Calling `handler.post(runnable)` or `handler.sendMessageDelayed(msg, ms)` inserts a `Message` (ideally recycled from the global pool via **`Message.obtain()`**, max pool size 50) with `msg.target = handler`. When `Looper.loop()` pops it, it calls `msg.target.dispatchMessage(msg)` on the `Looper`'s thread.
+5. **`HandlerThread`**: A standard `Thread` subclass that calls `Looper.prepare()` and `Looper.loop()` safely (exposing `handlerThread.looper` after waiting via `synchronized` guard until ready).
+
+<AndroidGuideDiagram
+  type="looper-handler-anr"
+  caption="How background work posts through Handler into the time-ordered MessageQueue, runs on Main Looper, and triggers ANRs when blocked."
+/>
+
+### 2. `Choreographer`, VSYNC & Main Thread Internals
+How does Android render smooth 60/120 FPS frames inside the same `Looper` that processes clicks?
+- On every hardware **VSYNC** signal (every 16.6ms on 60Hz, 8.3ms on 120Hz), `Choreographer` posts a **Synchronization Barrier (`postSyncBarrier`)** and an **asynchronous frame `Message`** into the main `MessageQueue`.
+- A **Sync Barrier** (`msg.target == null`) blocks normal synchronous messages ahead of it and prioritizes **asynchronous (`setAsynchronous(true)`)** VSYNC frame callbacks (`INPUT` → `ANIMATION` → `TRAVERSAL`: measure, layout, draw) so rendering isn't starved behind hundreds of `handler.post()` runnables!
+- **`IdleHandler`**: Registered via `Looper.myQueue().addIdleHandler {}`, runs only when `MessageQueue` has no pending messages ready right now—useful for deferring low-priority post-startup tasks without hurting initial frames.
+- **`Dispatchers.Main` vs `Dispatchers.Main.immediate`**: Both run on the Main `Looper` via `Handler`; `.immediate` executes synchronously without re-posting if already on the main thread, whereas `Handler.post` always queues at the end of ready messages.
+
+### 3. ANRs & Production Debugging
+Android triggers an **ANR** when the main thread fails to service key system events in time:
+- **Input Dispatch Timeout**: **5 seconds** without processing a touch/key event (when the app has a focused window).
+- **BroadcastReceiver Timeout**: **10 seconds** (foreground) / **60 seconds** (background).
+- **Service Timeout**: **20 seconds** (foreground) / **200 seconds** (background) to finish `onCreate`/`onStartCommand`/`onBind`.
+- **ContentProvider Timeout**: **10 seconds** when initializing or answering queries synchronously.
+
+Hidden ANR culprits senior engineers catch:
+- **Lock contention**: Main thread waits on a `synchronized` lock held by a `Dispatchers.IO` thread doing slow disk/network I/O!
+- **Synchronous Binder IPC**: Calling `PackageManager`, `ConnectivityManager`, or `ClipboardManager` while `system_server` is busy.
+- **`SharedPreferences.apply()` `QueuedWork` trap**: `apply()` writes asynchronously, *except* `Activity.onPause()` / `onStop()` / `Service.onStartCommand()` call `QueuedWork.waitToFinish()`, blocking the main thread until pending disk writes finish! Migrate to Jetpack **DataStore**.
+
+## Code example
+Preventing `Handler` Activity leaks, using `Message.obtain()` cleanly, and registering an `IdleHandler` for deferred startup work:
+
+```kotlin
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.Message
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+
+// Lifecycle-safe Handler wrapper: clears pending messages in onDestroy to prevent Activity leaks!
+class LifecycleAwarePoller(
+    private val onTick: () -> Unit
+) : DefaultLifecycleObserver {
+
+    private val mainHandler = Handler(Looper.getMainLooper()) { msg ->
+        if (msg.what == MSG_POLL) {
+            onTick()
+            scheduleNext()
+            true
+        } else {
+            false
+        }
+    }
+
+    fun start() {
+        scheduleNext()
+    }
+
+    private fun scheduleNext() {
+        mainHandler.removeMessages(MSG_POLL)
+        // Message.obtain() reuses pooled instances instead of allocating new Message objects
+        val msg = Message.obtain(mainHandler, MSG_POLL)
+        mainHandler.sendMessageDelayed(msg, 2_000L)
+    }
+
+    override fun onDestroy(owner: LifecycleOwner) {
+        // Removes ALL queued Runnables & Messages targeting this Handler so owner can be GC'd
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+
+    companion object {
+        private const val MSG_POLL = 101
+    }
+}
+
+// Background thread with its own Looper (useful for sequential hardware/SQLite drivers)
+fun runOnDedicatedHandlerThread(task: () -> Unit): HandlerThread {
+    return HandlerThread("SensorWorker").apply {
+        start()
+        val workerHandler = Handler(looper)
+        workerHandler.post(task)
+    }
+}
+```
+
+## Common mistakes & best practices
+- **Leaking `Activity` via anonymous `Handler.postDelayed` or non-static inner `Handler`**: Every queued `Message` holds `msg.target` (`Handler`), which holds an implicit reference to the enclosing `Activity`/`Fragment` until its delay expires. Always call `handler.removeCallbacksAndMessages(null)` in `onDestroy()` / `onDestroyView()` or prefer `viewLifecycleOwner.lifecycleScope` + `delay()`.
+- **Creating a `Handler()` without passing `Looper`**: Deprecated on API 30+; always pass `Looper.getMainLooper()` or an explicit `Looper`.
+- **Using `SharedPreferences.apply()` heavily right before navigating**: Causes `QueuedWork.waitToFinish()` ANRs during `onStop()`/`onPause()`. Use **DataStore**.
+- **Ignoring `ApplicationExitInfo` (`REASON_ANR`)**: On Android 11+ (API 30+), pull `ActivityManager.getHistoricalProcessExitInfo()` and attach the ANR trace input stream to crash telemetry for complete visibility beyond Play Console sampling.
+
+## Internals & performance
+Why does `Looper.loop()` never throw a `StackOverflowError` or burn 100% CPU?
+- It runs a flat `for (;;)` loop (no recursion), pulling one `Message` per iteration.
+- When `MessageQueue` has no due messages, `nativePollOnce(ptr, nextPollTimeoutMillis)` enters Linux **`epoll_wait()`** on an `eventfd`, putting the main thread to sleep with zero CPU usage until either a new message calls `nativeWake()` or a VSYNC/input file descriptor triggers.
+- In production profiling, use **Perfetto** (`sched` + `am` + `binder_driver` tracks) to see whether an ANR was caused by **Runnable CPU starvation**, **Uninterruptible Sleep (`D` state)**, **Monitor Contention**, or **Slow Binder reply**.
+
+## Interview Q&A
+
+### Q27. What are ANRs, and how do you debug them?
+An **ANR (Application Not Responding)** occurs when Android's system watchdog detects that the app's main thread failed to respond within strict timeouts: **5 seconds** for input dispatch, **10s / 60s** for foreground/background `BroadcastReceiver`s, and **20s / 200s** for foreground/background `Service` callbacks.
+
+Common causes go far beyond obvious network calls on the main thread:
+1. **Blocking disk/network I/O** (`SharedPreferences.commit()`, `apply()` hitting `QueuedWork.waitToFinish()` on `onStop()`, synchronous Room `.allowMainThreadQueries()`).
+2. **Thread lock contention**: `Dispatchers.IO` acquires a `synchronized` mutex while performing slow I/O, and the main thread blocks waiting on that same lock.
+3. **Synchronous Binder IPC stalls**: Repeated calls to `PackageManager`, `AssetManager`, or `ConnectivityManager` while `system_server` is throttled.
+4. **Excessive UI measure/layout/draw or cold-start DI/ClassLoading** consuming >5s across consecutive frames.
+
+**My systematic debugging approach:**
+1. Pull the exact **main thread stack trace** and **thread states** from Google Play Vitals, Crashlytics, `adb bugreport`, or on-device **`ActivityManager.getHistoricalProcessExitInfo()`** (`ApplicationExitInfo.REASON_ANR` + `traceInputStream` on API 30+).
+2. Inspect what the `"main"` thread is doing: `RUNNABLE` (infinite loop / heavy parsing / inflation), `BLOCKED` (find the lock owner thread ID in the trace!), or `NATIVE` (`BinderProxy.transactNative` waiting on system IPC).
+3. Reproduce under **Perfetto** system tracing + **StrictMode** (`detectAll()`, `penaltyLog()`) in debug builds.
+4. Fix the root cause—not blindly wrapping code in `Dispatchers.IO` if a shared lock or main-thread layout pass caused the stall—and verify frame/ANR regressions via Macrobenchmark or Play Vitals monitoring.
+
+#### Simple Example
+```kotlin
+import android.os.StrictMode
+
+// Debug-only guardrail catching accidental disk reads/writes & slow calls on Main Thread
+fun enableStrictModeInDebug(isDebug: Boolean) {
+    if (!isDebug) return
+    StrictMode.setThreadPolicy(
+        StrictMode.ThreadPolicy.Builder()
+            .detectDiskReads()
+            .detectDiskWrites()
+            .detectNetwork()
+            .penaltyLog() // Or penaltyDeath() in CI smoke tests
+            .build()
+    )
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+// Classic lock-contention ANR trap vs non-blocking fix:
+// BAD: Thread A holds 'synchronized(lock)' during slow file write while Main Thread tries to read!
+class BadConfigStore {
+    private val lock = Any()
+    fun readCachedFlag(): Boolean = synchronized(lock) { true } // Blocks Main if IO holds lock!
+    fun writeFlagSlowly() = synchronized(lock) { Thread.sleep(6_000) }
+}
+
+// GOOD: Suspend Mutex + immutable snapshot never blocks the Main Thread
+class SafeConfigStore {
+    private val mutex = Mutex()
+    @Volatile private var cachedFlag: Boolean = false
+
+    // Main-thread lock-free read
+    fun readCachedFlag(): Boolean = cachedFlag
+
+    suspend fun writeFlagSafely(value: Boolean) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            // Disk write happens on IO without ever blocking Main UI reads
+            cachedFlag = value
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
+import android.content.Context
+import android.os.Build
+import androidx.annotation.RequiresApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+// Production telemetry (Android 11+ / API 30+):
+// Captures real-device ANR traces on next launch via ApplicationExitInfo
+// so you diagnose field ANRs even before Play Console samples arrive!
+@RequiresApi(Build.VERSION_CODES.R)
+suspend fun collectLatestAnrTrace(context: Context): String? = withContext(Dispatchers.IO) {
+    val am = context.getSystemService(ActivityManager::class.java) ?: return@withContext null
+    val exits = am.getHistoricalProcessExitInfo(context.packageName, 0, 5)
+
+    val lastAnr = exits.firstOrNull { it.reason == ApplicationExitInfo.REASON_ANR }
+        ?: return@withContext null
+
+    val summary = buildString {
+        appendLine("ANR timestamp=${lastAnr.timestamp}, importance=${lastAnr.importance}")
+        appendLine("Description=${lastAnr.description}")
+        lastAnr.traceInputStream?.bufferedReader()?.use { reader ->
+            // Upload top 120 lines (main thread + lock owner stacks) to crash backend
+            reader.lineSequence().take(120).forEach { appendLine(it) }
+        }
+    }
+    summary
+}
+```
+
+---
+
+### Q28. Explain `Handler`, `Looper` and `MessageQueue`.
+`Looper`, `MessageQueue`, and `Handler` form Android's **thread-safe message-passing event loop**:
+- **`MessageQueue`**: Holds `Message`s (and wrapped `Runnable`s) in a singly linked list sorted by execution timestamp (`when` in `uptimeMillis`). When no message is due, `next()` blocks efficiently in the Linux kernel via **`epoll_wait()` (`nativePollOnce`)** without wasting CPU.
+- **`Looper`**: Binds one loop per thread via `ThreadLocal<Looper>`. `Looper.loop()` continuously pulls the next ready `Message` from `MessageQueue` and dispatches it to `msg.target.dispatchMessage(msg)`. Android creates the Main `Looper` automatically in `ActivityThread.main()`, while worker threads can use `HandlerThread`.
+- **`Handler`**: The public API attached to a specific `Looper`. Any background thread can post `Runnable`s or send pooled `Message`s (`Message.obtain()`) through a `Handler`, and the work runs serially on that `Handler`'s `Looper` thread.
+
+While **Kotlin Coroutines (`Dispatchers.Main`)** replace manual `Handler` boilerplate for app async logic (adding structured cancellation and zero callback nesting), understanding `Looper` + `MessageQueue` remains essential because **`Dispatchers.Main` literally wraps a `Handler(Looper.getMainLooper())`**, `Choreographer` relies on `MessageQueue` sync barriers for every VSYNC frame, and `Handler.postDelayed` leaks Activities unless cleared in `onDestroy()`.
+
+#### Simple Example
+```kotlin
+import android.os.Handler
+import android.os.Looper
+
+// Posting work from a background thread onto the Main Thread Looper
+fun runOnUiThreadLater(onDone: () -> Unit) {
+    val mainHandler = Handler(Looper.getMainLooper())
+    Thread {
+        val result = 21 * 2 // Background work
+        mainHandler.post {
+            println("Result $result delivered on ${Thread.currentThread().name}")
+            onDone()
+        }
+    }.start()
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.Message
+
+// Serial background worker queue using HandlerThread (own Looper + MessageQueue)
+class SerialDiskLogger {
+    private val workerThread = HandlerThread("DiskLogger").apply { start() }
+    private val workerHandler = object : Handler(workerThread.looper) {
+        override fun handleMessage(msg: Message) {
+            if (msg.what == MSG_WRITE) {
+                val entry = msg.obj as String
+                println("Writing sequentially off-main: $entry")
+            }
+        }
+    }
+
+    fun logAsync(line: String) {
+        val msg = Message.obtain(workerHandler, MSG_WRITE, line)
+        workerHandler.sendMessage(msg)
+    }
+
+    fun shutdown() {
+        workerThread.quitSafely() // Drains pending ready messages, then exits Looper
+    }
+
+    companion object {
+        private const val MSG_WRITE = 1
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import android.os.Handler
+import android.os.Looper
+import android.os.MessageQueue
+
+// Production scheduling pattern:
+// 1. Deferring non-critical telemetry until the Main MessageQueue goes idle (IdleHandler)
+// 2. Avoiding delayed Handler memory leaks with explicit token cancellation
+class FrameSafeTelemetryScheduler {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val token = Any()
+
+    fun scheduleAfterFirstIdle(action: () -> Unit) {
+        Looper.myQueue().addIdleHandler(
+            MessageQueue.IdleHandler {
+                action()
+                false // Return false to run once and auto-remove from IdleHandlers
+            }
+        )
+    }
+
+    fun scheduleDebouncedFlush(delayMs: Long, flush: () -> Unit) {
+        // Cancel previous pending task tagged with 'token' before scheduling a new one
+        mainHandler.removeCallbacksAndMessages(token)
+        mainHandler.postDelayed({ flush() }, token, delayMs)
+    }
+
+    fun release() {
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Answer (Q27 & Q28)">
+"**Q28**: `Looper` runs a `ThreadLocal` infinite loop over a time-ordered `MessageQueue` (sleeping idle via Linux `epoll`), and `Handler` lets any thread post pooled `Message`s onto that `Looper`'s thread—in fact, `Dispatchers.Main` and `Choreographer` both run on top of the Main `Looper`. **Q27**: An ANR fires when that main loop stalls >5s on input (or 10s/20s on foreground Broadcast/Service) due to blocking I/O, lock contention, `SharedPreferences.apply()`'s `QueuedWork` flush, or slow Binder calls. I debug them using `ApplicationExitInfo` / Play Vitals traces, checking whether the main thread is blocked on a lock or Binder, profiling in Perfetto, and enforcing StrictMode in debug."
+</Callout>
+
+## Quick revision
+- `Looper` (`ThreadLocal`) + `MessageQueue` (sorted by `uptimeMillis`, sleeps via `epoll`) + `Handler` (posts and executes messages).
+- `Choreographer` inserts a **Sync Barrier** so VSYNC frame callbacks bypass normal queued runnables.
+- ANR timeouts: **5s** Input, **10s/60s** Broadcast, **20s/200s** Service.
+- Watch out for hidden ANRs: cross-thread **lock contention**, synchronous **Binder IPC**, and `SharedPreferences.apply()` `QueuedWork.waitToFinish()`.
+- Always clear `Handler` callbacks (`removeCallbacksAndMessages(null)`) and collect field ANRs via `ApplicationExitInfo` (API 30+).
+
+<QuickCheck
+  question={'Why does an idle Android Main Thread consume virtually 0% CPU even though Looper.loop() runs an infinite loop?'}
+  options={[
+    'Android pauses the Thread using Thread.sleep(16) on every iteration',
+    'MessageQueue.next() blocks in the Linux kernel via epoll_wait (nativePollOnce) until an event or due message wakes it',
+    'Garbage Collector suspends the Main Looper between frames',
+    'Handler spawns a new thread only when a Runnable arrives'
+  ]}
+  correctIndex={1}
+  explanation="When no Message is due immediately, MessageQueue.next() invokes nativePollOnce(), which uses Linux epoll_wait to put the thread to sleep cleanly in the kernel with zero busy-waiting until nativeWake() or a timeout fires."
+/>
+
+## References
+- [ANRs overview & debugging (Android Developers)](https://developer.android.com/topic/performance/vitals/anr)
+- [Processes and threads overview](https://developer.android.com/guide/components/processes-and-threads)
+- [ApplicationExitInfo API Reference](https://developer.android.com/reference/android/app/ApplicationExitInfo)

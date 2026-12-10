@@ -1,0 +1,168 @@
+export const meta = {
+  slug: 'android-recyclerview-bindings',
+  title: 'RecyclerView Internals, ViewHolder, DiffUtil, ViewBinding & DataBinding',
+  module: '4-4-ui-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 11,
+  tags: ['recyclerview', 'viewholder', 'adapter', 'diffutil', 'listadapter', 'viewbinding', 'databinding'],
+  prerequisites: ['android-views-measure-layout-touch'],
+  related: ['lazy-column-grid', 'android-fragment-lifecycle', 'android-jetpack-lifecycle-viewmodel-paging'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 04',
+  guideTopic: '4.4',
+  order: 2,
+}
+
+# `RecyclerView` Internals, `ViewHolder`, `DiffUtil`, `ViewBinding` & `DataBinding`
+
+## Concept
+`RecyclerView` displays massive datasets smoothly by **recycling a tiny pool of inflated `ViewHolder` objects** instead of creating a new `View` per item. Pairing `RecyclerView` with **`ListAdapter` + `DiffUtil`** computes minimal list diffs off the main thread, while **`ViewBinding`** replaces error-prone `findViewById()` calls without the build overhead of legacy **`DataBinding`**.
+
+<Callout type="memory" title="Memory Hook: 4-Level Cache, Myers Diff & Binding">
+- **4-Level Recycler Cache**: `mAttachedScrap` (in-layout) → `mCachedViews` (offscreen, default 2, no rebind) → `ViewCacheExtension` → `RecycledViewPool` (default 5/type, triggers `onBindViewHolder`).
+- **`DiffUtil` Contract**: `areItemsTheSame()` checks stable **ID**; `areContentsTheSame()` checks **field equality**; `getChangePayload()` skips full rebind flicker.
+- **`ViewBinding` vs `DataBinding`**: `ViewBinding` = fast, compile-time null/type-safe views; `DataBinding` = adds XML expressions & kapt/KSP codegen overhead.
+</Callout>
+
+## Why
+Before `RecyclerView`, `ListView` encouraged slow view lookups and forced `notifyDataSetChanged()`, which destroyed animations and re-bound every visible row on every edit. Understanding `RecyclerView`'s 4-tier cache, `DiffUtil` immutability pitfalls, and `ViewBinding` leak traps prevents frame drops and stale-row bugs in legacy XML screens.
+
+## How it works
+
+### 1. `RecyclerView`, `Adapter` & `ViewHolder` Internals
+`RecyclerView` delegates layout geometry to a **`LayoutManager`** (`LinearLayoutManager`, `GridLayoutManager`, `StaggeredGridLayoutManager`), item mutations to **`ItemAnimator`**, and view reuse to **`Recycler`** across **four cache tiers**:
+1. **`mAttachedScrap` / `mChangedScrap`**: Holds `ViewHolder`s temporarily detached during a layout pass or animation. Returned immediately without `onBindViewHolder()`.
+2. **`mCachedViews`** (default size `2`, configurable via `setItemViewCacheSize()`): Holds recently scrolled-off `ViewHolder`s with their **bound data intact**. Scrolling slightly back up re-attaches them **without calling `onBindViewHolder()`**.
+3. **`ViewCacheExtension`**: Rare custom hook for pre-populated offscreen views.
+4. **`RecycledViewPool`** (default `5` items per `viewType`): Holds dirty `ViewHolder`s stripped of data (`onViewRecycled`). When reused, `RecyclerView` skips `onCreateViewHolder()` (no XML inflation!) and invokes `onBindViewHolder()`. Sharing one `RecycledViewPool` across nested horizontal `RecyclerView`s inside a vertical feed cuts inflation dramatically.
+
+Key `Adapter` rules:
+- Use **`holder.bindingAdapterPosition`** (not deprecated `adapterPosition` or stale `position` parameter!) inside click listeners, or attach click listeners once inside `onCreateViewHolder()` / `init` instead of allocating closures on every `onBindViewHolder()`.
+
+### 2. `DiffUtil` & `ListAdapter`
+`DiffUtil` implements **Eugene Myers' difference algorithm** (`O(N + D^2)`) to emit exact `notifyItemInserted`, `notifyItemRemoved`, `notifyItemMoved`, and `notifyItemChanged` operations:
+- **`areItemsTheSame(oldItem, newItem)`**: Returns `true` only when two items represent the same entity (compare stable primary keys like `old.id == new.id`).
+- **`areContentsTheSame(oldItem, newItem)`**: Called only when `areItemsTheSame` is `true`; compare rendered fields (`old == new` on immutable `data class`).
+- **`getChangePayload(oldItem, newItem)`**: Optional partial-update descriptor (for example, `"LIKED_CHANGED"`) so `onBindViewHolder(holder, pos, payloads)` updates only the heart icon instead of flickering images or resetting `ItemAnimator` cross-fades.
+- **`ListAdapter` / `AsyncListDiffer`**: Runs `DiffUtil.calculateDiff()` automatically on a background thread and dispatches results to the main thread!
+
+### 3. `ViewBinding` vs `DataBinding`
+- **`ViewBinding`**: Generates one lightweight binding class per XML layout with direct typed view fields—**no annotation processing**, faster Gradle builds, compile-time type safety, and zero XML expressions.
+- **`DataBinding`**: Extends `ViewBinding` with `<layout>` XML tags, `@={}` two-way bindings, and `BindingAdapter`s, at the cost of slower builds (`kapt`/annotation codegen), untraceable runtime XML expressions, and harder debugging. Modern Android teams prefer **Jetpack Compose** for new screens and **`ViewBinding`** for remaining XML screens.
+
+## Code example
+A `ListAdapter` with `DiffUtil` payloads, `ViewBinding`, and click-listener allocation moved cleanly out of `onBindViewHolder()`:
+
+```kotlin
+import android.view.LayoutInflater
+import android.view.ViewGroup
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
+
+data class ProductRow(val id: Long, val title: String, val isFavorite: Boolean)
+
+class ProductDiffCallback : DiffUtil.ItemCallback<ProductRow>() {
+    override fun areItemsTheSame(oldItem: ProductRow, newItem: ProductRow): Boolean =
+        oldItem.id == newItem.id
+
+    override fun areContentsTheSame(oldItem: ProductRow, newItem: ProductRow): Boolean =
+        oldItem == newItem
+
+    override fun getChangePayload(oldItem: ProductRow, newItem: ProductRow): Any? {
+        return if (oldItem.title == newItem.title && oldItem.isFavorite != newItem.isFavorite) {
+            PAYLOAD_FAVORITE
+        } else null
+    }
+
+    companion object {
+        const val PAYLOAD_FAVORITE = "favorite_changed"
+    }
+}
+
+class ProductAdapter(
+    private val onToggleFavorite: (ProductRow) -> Unit
+) : ListAdapter<ProductRow, ProductAdapter.ProductVH>(ProductDiffCallback()) {
+
+    inner class ProductVH(
+        val binding: FakeItemBinding
+    ) : RecyclerView.ViewHolder(binding.root) {
+        init {
+            // Register listener ONCE in ViewHolder creation—never per onBindViewHolder()!
+            binding.favButton.setOnClickListener {
+                val pos = bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) {
+                    onToggleFavorite(getItem(pos))
+                }
+            }
+        }
+
+        fun bindFull(item: ProductRow) {
+            binding.title = item.title
+            binding.isFav = item.isFavorite
+        }
+
+        fun bindFavoriteOnly(isFav: Boolean) {
+            binding.isFav = isFav
+        }
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ProductVH {
+        val binding = FakeItemBinding(LayoutInflater.from(parent.context))
+        return ProductVH(binding)
+    }
+
+    override fun onBindViewHolder(holder: ProductVH, position: Int) {
+        holder.bindFull(getItem(position))
+    }
+
+    override fun onBindViewHolder(holder: ProductVH, position: Int, payloads: MutableList<Any>) {
+        if (payloads.contains(ProductDiffCallback.PAYLOAD_FAVORITE)) {
+            holder.bindFavoriteOnly(getItem(position).isFavorite)
+        } else {
+            super.onBindViewHolder(holder, position, payloads)
+        }
+    }
+}
+
+class FakeItemBinding(inflater: LayoutInflater) {
+    val root = android.view.View(inflater.context)
+    val favButton = android.view.View(inflater.context)
+    var title: String = ""
+    var isFav: Boolean = false
+}
+```
+
+## Common mistakes & best practices
+- **Mutating the same `MutableList` and calling `submitList(list)`**: `AsyncListDiffer` checks `if (newList === oldList) return` by reference! Always pass a **new list copy** (`submitList(items.toList())`) so `DiffUtil` runs.
+- **Calling `notifyDataSetChanged()` on small updates**: Disables animations, forces full re-layout, and breaks accessibility focus. Use `ListAdapter.submitList()`.
+- **Using `position` passed to `onBindViewHolder` inside a click listener**: If an item animates or deletes, that captured `position` becomes stale (`IndexOutOfBoundsException` or wrong row clicked). Always check **`bindingAdapterPosition != RecyclerView.NO_POSITION`**.
+- **Not sharing `RecycledViewPool` across nested horizontal carousels**: Forces each outer row to inflate duplicate inner `ViewHolder`s while scrolling vertically. Share one `RecycledViewPool` and call `setInitialPrefetchItemCount()`.
+
+## Internals & performance
+`RecyclerView`'s **`GapWorker` (Prefetch)** predicts upcoming scroll items between frames and creates/binds the next `ViewHolder` during idle time between VSYNC draws—drastically reducing scroll hitches. Meanwhile, in Jetpack Compose, `LazyColumn` replaces `ViewHolder` pools with **Subcomposition + Composable node reuse (`ReusableContent`)** and explicit `key = { it.id }` lambdas (see [LazyColumn & Grids](/topics/lazy-column-grid)).
+
+## Quick revision
+- `RecyclerView` uses a 4-tier cache: `Scrap` → `CachedViews` (no rebind) → `ViewCacheExtension` → `RecycledViewPool` (rebind, no inflation).
+- `ListAdapter` executes Myers `DiffUtil` off the main thread; always pass a **new immutable list**.
+- Implement `getChangePayload()` to update single widgets without re-binding entire rows.
+- Prefer **`ViewBinding`** (or Compose) over `DataBinding`; always null Fragment bindings in `onDestroyView()`.
+
+<QuickCheck
+  question={'You update a MutableList in place and pass the same list instance to ListAdapter.submitList(myList), but the RecyclerView UI never updates. Why?'}
+  options={[
+    'DiffUtil requires overriding hashCode() manually on MutableList',
+    'AsyncListDiffer checks reference equality (newList === oldList) first and short-circuits when the same list reference is passed',
+    'ListAdapter ignores updates unless notifyDataSetChanged() is also called',
+    'RecycledViewPool freezes items after 5 binds'
+  ]}
+  correctIndex={1}
+  explanation="AsyncListDiffer compares list references first; passing the exact same mutated MutableList causes submitList() to assume nothing changed. Always pass an immutable copy such as items.toList()."
+/>
+
+## References
+- [Create dynamic lists with RecyclerView](https://developer.android.com/develop/ui/views/layout/recyclerview)
+- [ViewBinding guide](https://developer.android.com/topic/libraries/view-binding)
+- [DiffUtil API Reference](https://developer.android.com/reference/androidx/recyclerview/widget/DiffUtil)

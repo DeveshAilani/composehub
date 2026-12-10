@@ -1,0 +1,159 @@
+export const meta = {
+  slug: 'coroutines-internals-cheatsheet',
+  title: 'Coroutines & Internals Cheat Sheet: 30-Second Scripts & Decision Matrix',
+  module: '2-6-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 12,
+  tags: ['interview', 'cheatsheet', 'internals', 'tricky-questions', 'coroutines-summary', 'flow'],
+  prerequisites: [
+    'coroutines-suspend-cps-internals',
+    'coroutines-job-support-states',
+    'coroutines-stateflow-sharedflow-channels',
+    'coroutines-testing-backgroundscope',
+  ],
+  related: ['coroutines-flow-coding-problems', 'coroutines-flow-output-tricky-questions', 'coroutines-runcatching-cancellation-trap'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.6',
+  order: 5,
+}
+
+# Coroutines & Internals Cheat Sheet: 30-Second Scripts & Decision Matrix
+
+## Concept
+This capstone reference consolidates **Group 02 (Multithreading, Coroutines & Flow)** into a rapid pre-interview toolkit:
+1. **Master Internals Matrix** (60-second memory scan including `kotlinx.coroutines` 1.9–1.10 updates)
+2. **Top 6 Production & Output Traps**
+3. **30-Second Verbal Scripts**
+4. **Tiered Topic Revision Checklist (`Q9–Q20` Study Map)**
+
+## Why
+Before entering a Senior or Lead Android interview, scanning exact internal mechanisms, bug patterns, and concise spoken summaries keeps answers crisp and avoids mixing up edge cases under pressure.
+
+## 1. Master Internals Matrix
+
+| Mechanism | How It Works Under the Hood | Key Rule / 1.9–1.10 Update |
+|---|---|---|
+| **`suspend` & CPS** | Appends hidden `Continuation<T>`, changes JVM return to `Any?`, generates `ContinuationImpl` `label` state machine + `BaseContinuationImpl` trampoline. | Tail-call `suspend` wrappers allocate zero state machines; fast path skips `COROUTINE_SUSPENDED`. |
+| **`CoroutineContext` (`+`)** | Immutable composite (`CombinedContext(left, element)`) keyed by `Key<*>`. | Right side overrides matching key (`Main + IO` -> `IO`); use `asContextElement()` for `ThreadLocal`. |
+| **`CoroutineStart`** | `DEFAULT` (immediate queue), `LAZY` (`New` until `start`/`await`), `ATOMIC` (can't cancel before line 1), `UNDISPATCHED` (sync until 1st suspend). | `async(LAZY)` requires `.start()` before `.await()` to run concurrently. |
+| **`Default` vs `IO` & `limitedParallelism`** | Both share `DefaultScheduler` work-stealing pool (`Default`: `max(2, cores)`, `IO`: `max(64, cores)`). | `limitedParallelism(n, name)` is **stable in 1.9+** with debug `name` param and 1.10.2 failure hardening. |
+| **`Main` vs `Main.immediate`** | `Main` posts via `Handler`; `Main.immediate` executes inline if already on `MainLooper`. | `viewModelScope` and `lifecycleScope` default to `SupervisorJob() + Main.immediate`. |
+| **`JobSupport` States** | Lock-free CAS state machine: `New` -> `Active` -> `Completing` -> `Completed`, or `Cancelling` -> `Cancelled`. | `Completing` means body finished while children are still running (`isCompleted == false`). |
+| **`Job` vs `SupervisorJob`** | `SupervisorJobImpl.childCancelled()` returns `false`, isolating child failures. | Never pass `SupervisorJob()` directly into `launch(...)` or `withContext(...)`. |
+| **Cancellation** | Cooperative (`isActive`, `ensureActive()`, `yield()`); `runInterruptible` calls `thread.interrupt()`. | Wrap `finally` suspend cleanup in `withContext(NonCancellable)`—never `launch(NonCancellable)`. |
+| **`ExceptionHandler`** | Catches uncaught errors at root `launch` / direct `SupervisorJob` child only. | Ignored inside `coroutineScope` children and on `async`; never swallow `CancellationException` in `runCatching`. |
+| **`Mutex` vs `synchronized`** | `Mutex` suspends waiters lock-free and permits `suspend` calls inside. | `Mutex` is **not re-entrant**—nested locks on the same `Mutex` deadlock forever. |
+| **`Channel`** | Lock-free segment-array `BufferedChannel` (`senders` & `receivers` atomic counters). | 1-to-1 delivery (not broadcast); use `for (x in ch)` in Fan-Out, never `consumeEach`. |
+| **`Flow` & `SafeCollector`** | `AbstractFlow.collect` wraps collector in `SafeCollector` checking context on every `emit()`. | Never use `withContext` inside `flow {}`—use `flowOn` (shifts upstream only, fuses via `FusibleFlow`). |
+| **`StateFlow` / `SharedFlow`** | `StateFlow`: `replay=1` + `equals()` conflation + CAS `.update {}`. `SharedFlow`: ring buffer + slot array + loitering `null` guard. | `1.10+`: **`SharedFlow.asFlow()`** hides hot semantics; **`StateFlow.onSubscription`** returns `StateFlow<T>`; **`StateFlow.collectLatest`** returns `Nothing`. |
+| **Threads & Pools** | `Thread` = ~1 MB stack; `@Volatile` = visibility only; `Atomic*` = CAS atomicity; `ReentrantLock` adds `tryLock(timeout)`. | `ThreadPoolExecutor` fills `workQueue` before scaling `core` -> `maxPoolSize`. |
+| **`runTest`** | `TestScope` + `TestCoroutineScheduler` virtual clock (`StandardTestDispatcher` default). | Configure `-Dkotlinx.coroutines.test.default_timeout=10s`; call `runCurrent()` after `advanceTimeBy()`; use `backgroundScope` for endless flows. |
+
+## 2. Top 6 Tricky Interview Output & Bug Traps
+
+### Trap 1: `launch(SupervisorJob())` Still Cancels Sibling
+```kotlin
+viewModelScope.launch(SupervisorJob()) {
+    launch { throw RuntimeException("A") }
+    launch { delay(200); println("B") }
+}
+```
+`"B"` does **not** print, and the coroutine leaks off `viewModelScope`! Use `supervisorScope { }` instead.
+
+### Trap 2: `CoroutineStart.UNDISPATCHED` Execution Order
+```kotlin
+fun main() = runBlocking {
+    launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+        print("1 ")
+        delay(50)
+        print("3 ")
+    }
+    print("2 ")
+}
+```
+Prints **`1 2 3 `** because `UNDISPATCHED` runs synchronously until `delay(50)`, returns to caller (`2 `), then resumes on `Dispatchers.Default` (`3 `).
+
+### Trap 3: Self-Deadlock with `Mutex`
+```kotlin
+val mutex = Mutex()
+suspend fun a() = mutex.withLock { b() }
+suspend fun b() = mutex.withLock { println("Never reached") }
+```
+Deadlocks forever because Kotlin `Mutex` is not re-entrant. Extract an unlocked `private suspend fun bLocked()` helper.
+
+### Trap 4: `runCatching` Breaking Structured Concurrency
+```kotlin
+suspend fun fetch() = runCatching {
+    delay(5_000)
+    "OK"
+}
+```
+Swallows `CancellationException` into `Result.failure(CancellationException)`. Always rethrow `CancellationException`.
+
+### Trap 5: Sequential `collect()` Inside `repeatOnLifecycle`
+```kotlin
+lifecycleScope.launch {
+    repeatOnLifecycle(Lifecycle.State.STARTED) {
+        flow1.collect { ... }
+        flow2.collect { ... } // Unreachable!
+    }
+}
+```
+Infinite `flow1.collect` returns `Nothing`, starving `flow2.collect`. Launch each `.collect` inside its own `launch { }`.
+
+### Trap 6: Missing `runCurrent()` After `advanceTimeBy`
+```kotlin
+@Test fun check() = runTest {
+    var flag = false
+    launch { delay(300); flag = true }
+    advanceTimeBy(300)
+    // Needs runCurrent() or advanceUntilIdle() before assertTrue(flag)
+}
+```
+`advanceTimeBy(300)` runs tasks strictly before `300 ms`; call `runCurrent()` to execute tasks scheduled at exact `300 ms`.
+
+## 3. 30-Second Senior Spoken Scripts
+
+<Callout type="interview" title="Script 1: Explain How suspend Works Under the Hood">
+"When a function is marked `suspend`, the Kotlin compiler rewrites it with Continuation-Passing Style: appending a hidden `Continuation<T>` parameter and changing its JVM return type to `Object` so it can return either a synchronous result or `COROUTINE_SUSPENDED`. The body becomes a `ContinuationImpl` state machine with an integer `label` per suspension point and spill fields for live locals, driven iteratively by `BaseContinuationImpl`'s trampoline loop so deep chains never overflow the stack."
+</Callout>
+
+<Callout type="interview" title="Script 2: Explain Default vs IO vs limitedParallelism">
+"Both `Dispatchers.Default` and `Dispatchers.IO` run inside the shared `DefaultScheduler` work-stealing pool. `Default` caps concurrency at CPU core count (min 2) for compute work, while `IO` expands up to 64 (or cores) for blocking I/O—letting switches between `Default` and `IO` reuse warm threads cheaply. For bounded concurrency or confinement, stable `limitedParallelism(n, name)` creates a lightweight view over that shared scheduler with zero new OS thread pools."
+</Callout>
+
+<Callout type="interview" title="Script 3: Explain Job Lifecycle & Cooperative Cancellation">
+"`JobSupport` manages coroutine lifecycles lock-free via atomic CAS transitions through `New`, `Active`, `Completing`, `Completed`, `Cancelling`, and `Cancelled`. A parent enters `Completing` until all child jobs finish. Cancellation is cooperative: calling `cancel()` moves to `Cancelling` and flips `isActive` to `false`, requiring `delay`, `ensureActive()`, `yield()`, or `runInterruptible` to exit—and any `suspend` cleanup inside `finally` must use `withContext(NonCancellable)`."
+</Callout>
+
+<Callout type="interview" title="Script 4: Explain Flow, StateFlow vs SharedFlow & Backpressure">
+"Cold `Flow` streams execute lazily per collector via `AbstractFlow`, with `SafeCollector` enforcing Context Preservation and Exception Transparency—so `flowOn` shifts upstream dispatchers without blocking threads. When producers outpace collectors, `buffer()` separates them with a `Channel`, `conflate()` keeps only the latest unread item, and `collectLatest` cancels stale slow blocks. For hot ViewModel state, `StateFlow` conflates via `equals()` and updates atomically with `.update {}`, whereas `SharedFlow` broadcasts events over a ring buffer."
+</Callout>
+
+## 4. Revision Checklist Mapped to Guide Topics (`2.1–2.6` & `Q9–Q20`)
+- **2.1 Threading Fundamentals**: Process vs Thread, 6 `Thread.State`s, `ThreadPoolExecutor` queue-before-scale rule, `@Volatile` vs `AtomicInteger` vs `ReentrantLock`, Coffman deadlocks, `Mutex` vs `synchronized`.
+- **2.2 Coroutines Fundamentals (`Q9–Q14`)**: Threads vs Coroutines (`Q9`), `launch` vs `async` (`Q10`), Structured Concurrency (`Q11`), `suspend`/`withContext`/`launch`/`runBlocking` (`Q12`), `coroutineScope` vs `supervisorScope` (`Q13`), Cooperative Cancellation (`Q14`), `CombinedContext`, `CoroutineStart`, `Dispatchers`, `limitedParallelism`, `CoroutineExceptionHandler`, `runCatching` trap, `withTimeout` + `suspendCancellableCoroutine`.
+- **2.3 Coroutines Internals**: CPS state machine, `JobSupport` states (`Completing` vs `Completed`), `BufferedChannel`, `select` & Fan-Out.
+- **2.4 Flow API (`Q15–Q19`)**: `SafeCollector` & `callbackFlow`, `StateFlow` vs `SharedFlow` vs `Flow` (`Q15`), `flatMapConcat`/`Merge`/`Latest` (`Q16`), `collect` vs `collectLatest` (`Q17`), `.catch` & `.retryWhen` (`Q18`), `flowOn`/`buffer`/`conflate` (`Q19`), `SharedFlow.asFlow()` & `StateFlow.onSubscription` (1.10+).
+- **2.5 Practical Implementation (`Q20`)**: Combining multiple network calls (`Q20`), Search debounce + `Mutex` pagination + MVI, `viewModelScope` + `repeatOnLifecycle`, Main-Safety + avoiding `GlobalScope`, Typed `AppError` + `error-handling`.
+- **2.6 Interview Prep**: `runTest` + `-Dkotlinx.coroutines.test.default_timeout`, `backgroundScope` + Turbine, 5 coding patterns, 12 output puzzles.
+
+<QuickCheck
+  question={'What happens if coroutine A acquires `mutex.withLock`, calls `delay(100)`, and resumes on a DIFFERENT worker thread before releasing the lock?'}
+  options={[
+    'Throws IllegalMonitorStateException because the thread changed',
+    'Works completely fine—unlike Java synchronized, Kotlin Mutex tracks ownership at the lock object level, not thread identity',
+    'Deadlocks automatically when switching threads',
+    'Re-acquires the lock twice on the new thread'
+  ]}
+  correctIndex={1}
+  explanation="Kotlin Mutex is suspension-based and not bound to an OS thread—which is why suspend functions (delay, network calls) work safely inside mutex.withLock even across dispatcher thread switches."
+/>
+
+## References
+- [Official Kotlin Coroutines Guide](https://kotlinlang.org/docs/coroutines-guide.html)
+- [kotlinx.coroutines Source Repository](https://github.com/Kotlin/kotlinx.coroutines)
+- [Android Developers: Kotlin Coroutines](https://developer.android.com/kotlin/coroutines)

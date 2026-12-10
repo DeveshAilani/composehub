@@ -1,0 +1,183 @@
+export const meta = {
+  slug: 'coroutines-threads-vs-coroutines',
+  title: 'Threads vs Coroutines: Why Coroutines Are Lightweight',
+  module: '2-2-coroutines-fundamentals',
+  difficulty: 'beginner',
+  estimatedMinutes: 10,
+  tags: ['coroutines', 'threads', 'lightweight', 'suspension', 'blocking', 'memory', 'Q9'],
+  prerequisites: ['coroutines-process-threads-lifecycle', 'coroutines-synchronization-locks-memory'],
+  related: ['coroutines-suspend-cps-internals', 'coroutines-dispatchers-scheduler'],
+  isImportant: true,
+  interviewQuestions: ['Q9'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.2',
+  order: 1,
+}
+
+# Threads vs Coroutines: Why Coroutines Are Lightweight
+
+## Concept
+An **OS Thread** is a kernel-scheduled execution unit that reserves roughly **1 MB of native stack memory** and sits idle whenever it waits (`Thread.sleep`, blocking socket read). A **Kotlin Coroutine** is a small user-space state-machine object (`Continuation`) on the JVM heap—usually a few hundred bytes—that **suspends without blocking** its underlying thread, allowing a small thread pool to multiplex tens of thousands of concurrent operations.
+
+<Callout type="memory" title="Memory Hook: Waiter vs Order Ticket">
+- **OS Thread = Dedicated Waiter**: If the kitchen takes 5 seconds, the waiter stands frozen at one table. Handling 1,000 concurrent orders requires 1,000 waiters (~1 GB stack memory).
+- **Coroutine = Order Ticket**: When dish #1 starts cooking (`COROUTINE_SUSPENDED`), the waiter drops the ticket and serves tables #2–#500 right away. When dish #1 finishes, any free worker picks up the ticket and resumes.
+</Callout>
+
+## Why
+Before coroutines, Android teams chose between two flawed patterns:
+1. **Raw Threads and `AsyncTask`**: High memory (~1 MB stack per thread), kernel context switches, and `OutOfMemoryError` when spawning concurrent work.
+2. **Nested Callbacks and RxJava**: Hard-to-read control flow, fragmented error handling, and subscription leaks when screens closed.
+
+Coroutines give you sequential `try/catch` readability with non-blocking thread sharing.
+
+## How it works
+1. **Introduction to Coroutines**: A coroutine is not magic hardware parallelism—it is a suspendable computation managed by the Kotlin compiler (`Continuation`) and scheduled onto threads by `kotlinx.coroutines` (`CoroutineDispatcher`).
+2. **Creation and Memory Cost**: Creating a `Thread` allocates native OS stack pages and kernel scheduling structures (~1 MB). Launching a coroutine allocates a compact `Continuation` object on the JVM heap (bytes, nanoseconds).
+3. **Blocking vs Suspending**:
+   - `Thread.sleep(1000)` stalls the OS thread in `TIMED_WAITING`; no other coroutine or task can use that thread during the wait.
+   - `delay(1000)` schedules a timer callback on `Delay` (`DefaultExecutor` or `Main` `Handler`) and returns **`COROUTINE_SUSPENDED`** immediately, freeing the thread for other work.
+4. **Resumption Across Threads**: When the wait ends, `Continuation.resumeWith(...)` dispatches the next state-machine step back onto its `CoroutineDispatcher`—possibly onto a different worker thread in the same pool.
+
+<CoroutinesDiagram
+  type="threads-vs-coroutines"
+  caption="Compare OS Thread stack/blocking overhead vs Coroutine heap Continuation scaling."
+/>
+
+## Code example
+```kotlin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+// Bad: 10,000 raw threads exhaust native memory (~10 GB virtual stack reservation)
+fun spawnThreadsBad() {
+    repeat(10_000) {
+        Thread {
+            Thread.sleep(5_000) // Thread sits blocked idle
+        }.start()
+    }
+}
+
+// Good: 100,000 coroutines multiplex cleanly onto a few shared worker threads
+suspend fun spawnCoroutinesGood() = coroutineScope {
+    repeat(100_000) { index ->
+        launch {
+            delay(5_000) // Non-blocking suspension frees the thread immediately
+            if (index == 99_999) {
+                println("Finished 100,000 coroutines cleanly")
+            }
+        }
+    }
+}
+```
+
+## Real-world Android scenario
+When opening an app's Home screen, the UI concurrently loads user profile, personalized recommendations, cart badge count, offers, and feature flags. Running those as coroutines lets `Dispatchers.IO` and `Main.immediate` suspend during network waits without allocating 12 OS threads or dropping frames on a 60/120 Hz screen.
+
+## Common mistakes & best practices
+- **Calling `Thread.sleep()` inside a coroutine**: `Thread.sleep` still blocks the underlying worker thread! Always use non-blocking `delay()`, or switch to `Dispatchers.IO` for unavoidable blocking Java I/O.
+- **Assuming coroutines automatically run off the Main thread**: A coroutine executes on whatever `CoroutineDispatcher` its scope provides—`viewModelScope.launch` starts on `Dispatchers.Main.immediate`.
+- **Launching unbounded parallel network calls**: Memory can hold 100,000 coroutines, yet firing 100,000 simultaneous HTTP calls overwhelms sockets and servers; bound concurrency with `Semaphore` or `limitedParallelism(n)`.
+
+## Internals & performance
+- **Context switch cost**: OS thread preemption traps into kernel mode, saves CPU registers, and flushes page/cache state (microseconds). Resuming a coroutine invokes `BaseContinuationImpl.invokeSuspend` on an already hot thread (nanoseconds).
+- **Heap spilling vs OS call stack**: Instead of keeping a dedicated native stack pinned while waiting, the compiler spills live local variables onto fields of the generated `ContinuationImpl` heap object.
+
+## Interview Q&A
+
+### Q9. What is the difference between a thread and a coroutine?
+A thread is an **operating-system execution unit** scheduled preemptively by the kernel, carrying roughly ~1 MB of native stack memory and blocking that entire thread whenever it waits (`Thread.sleep`, `InputStream.read`). A coroutine is a **lightweight user-space computation** managed by the Kotlin compiler and `kotlinx.coroutines` runtime; it stores suspended locals in a tiny heap `Continuation` object and **suspends cooperatively** (`COROUTINE_SUSPENDED`), freeing the underlying OS thread to run other coroutines.
+
+Crucially, coroutines still **execute on OS threads** provided by a `CoroutineDispatcher`—and using a coroutine does **not** magically turn blocking code non-blocking. Calling `Thread.sleep()` or synchronous disk reads on `Dispatchers.Default` or `Dispatchers.Main` still stalls those threads and causes starvation or ANRs.
+
+#### Simple Example
+```kotlin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+suspend fun compareDelay() = coroutineScope {
+    repeat(10_000) {
+        launch {
+            delay(1_000) // Suspends without blocking any OS thread
+        }
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class ProfileViewModel(private val repo: UserRepo) : ViewModel() {
+    private val _state = MutableStateFlow("Loading")
+    val state: StateFlow<String> = _state
+
+    fun load() {
+        // Starts on Main.immediate, suspends during IO without blocking Main
+        viewModelScope.launch {
+            val user = withContext(Dispatchers.IO) { repo.readBlockingUser() }
+            _state.value = user
+        }
+    }
+}
+
+interface UserRepo { fun readBlockingUser(): String }
+```
+
+#### Complex / Production Example
+```kotlin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+import java.io.InputStream
+
+// Pitfall: calling blocking Java I/O on Dispatchers.Default starves CPU cores across the app.
+// Fix: isolate blocking streams on Dispatchers.IO inside runInterruptible so cancel() interrupts the OS read.
+suspend fun copySafely(input: InputStream): ByteArray = coroutineScope {
+    launch(Dispatchers.Default) {
+        // CPU work stays unblocked even while another coroutine does blocking I/O
+        val checksum = (1..1_000).sum()
+        println("CPU work done: $checksum")
+    }
+    withContext(Dispatchers.IO) {
+        runInterruptible { input.readBytes() }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Answer (Q9)">
+"An OS thread is a kernel-managed execution resource with roughly 1 MB of stack that stalls whenever it blocks. A coroutine is a lightweight heap-allocated state machine (`Continuation`) that suspends at `suspend` points without blocking the thread, letting a few shared threads multiplex thousands of concurrent tasks. Remember: coroutines still run on OS threads via a dispatcher, so blocking Java I/O inside a coroutine still blocks unless moved to `Dispatchers.IO` or rewritten to suspend."
+</Callout>
+
+## Quick revision
+- OS Thread = ~1 MB native stack, kernel-scheduled, `Thread.sleep` freezes the thread.
+- Coroutine = heap `Continuation`, user-space state machine, `delay` frees the thread.
+- Coroutines still run on OS threads via `Dispatcher`s (`Main`, `IO`, `Default`).
+- Never run blocking I/O or heavy CPU loops on `Dispatchers.Main` or `Dispatchers.Default`.
+
+<QuickCheck
+  question="Why can you safely launch 50,000 concurrent coroutines calling `delay(1000)` on a 4-core phone without running out of memory?"
+  options={[
+    'Because coroutines execute inside the GPU instead of CPU threads',
+    'Because `delay(1000)` suspends each coroutine as a lightweight heap Continuation and immediately releases the worker thread',
+    'Because Kotlin increases the JVM thread limit to 50,000 automatically',
+    'Because coroutines run sequentially one after another when count exceeds 64'
+  ]}
+  correctIndex={1}
+  explanation="Coroutines use small heap-allocated Continuation objects instead of ~1 MB native thread stacks, and delay() suspends non-blockingly so worker threads stay free for other coroutines."
+/>
+
+## References
+- [Coroutines Basics (Official Kotlin Docs)](https://kotlinlang.org/docs/coroutines-basics.html)
+- [Your First Coroutine: Lightweight Explanation](https://kotlinlang.org/docs/coroutines-basics.html#coroutines-are-light-weight)

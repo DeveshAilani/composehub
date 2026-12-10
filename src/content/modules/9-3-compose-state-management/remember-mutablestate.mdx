@@ -1,0 +1,236 @@
+export const meta = {
+  slug: 'remember-mutablestate',
+  title: 'Remember, MutableState, Snapshot Collections & State Hoisting',
+  module: '9-3-compose-state-management',
+  difficulty: 'beginner',
+  estimatedMinutes: 12,
+  tags: ['state', 'remember', 'mutablestateof', 'state-hoisting', 'snapshotstatelist', 'rememberobserver', 'q41'],
+  prerequisites: ['core-ui-components'],
+  related: ['remember-saveable', 'recomposition-skipping', 'remember-coroutine-updated'],
+  isImportant: true,
+  interviewQuestions: ['Q41'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.3',
+  order: 1,
+}
+
+# Remember, `MutableState`, Snapshot Collections & State Hoisting
+
+## Concept
+`remember` stores a value inside Compose's slot table across recompositions. `mutableStateOf` wraps that value in a Snapshot-tracked `MutableState<T>` so reads subscribe the enclosing scope and writes trigger recomposition. **State hoisting** moves state up to a caller (`value` + `onValueChange` callback), keeping child composables stateless, previewable, and driven by **Unidirectional Data Flow (UDF)**.
+
+<Callout type="memory">
+- **`remember { }`:** Retains objects across recompositions in the slot table.
+- **`mutableStateOf` / `mutableIntStateOf`:** Triggers recomposition when `.value` changes.
+- **State Hoisting (UDF):** State flows down (`value`), events flow up (`onValueChange`).
+</Callout>
+
+## Why
+If every UI widget owns private internal state, siblings cannot coordinate (e.g., an item counter cannot update the cart total), previews cannot render edge cases, and unit tests cannot verify state transitions easily. Hoisting creates a single source of truth while `SnapshotStateList`, `SnapshotStateMap`, and `RememberObserver` handle complex collections and resource lifecycles cleanly.
+
+## How it works
+
+### 1. `remember`, Primitive State & Keys
+- `remember { mutableIntStateOf(0) }`: Avoids autoboxing `Int`, `Long`, `Float`, and `Double` into `MutableState<Int>` wrappers on every read/write.
+- `remember(key1, key2) { ... }`: Recomputes the lambda only when any positional key changes (`equals()`).
+
+### 2. `SnapshotStateList` & `SnapshotStateMap`
+Passing a regular `mutableListOf()` inside `mutableStateOf` fails silently when mutated via `.add()`, because the list reference stays identical. Compose provides observable snapshot collections:
+- **`mutableStateListOf<T>()` (`SnapshotStateList<T>`):** Calling `.add()`, `.removeAt()`, or updating an index notifies any scope reading elements of the list.
+- **`mutableStateMapOf<K, V>()` (`SnapshotStateMap<K, V>`):** Updating `selected[id] = true` invalidates scopes reading the map.
+- **Best practice:** Use `SnapshotStateList` / `SnapshotStateMap` for local Compose UI state holders; in `ViewModel` `StateFlow`, prefer immutable `List` / `Map` copies for thread-safe snapshots across coroutines.
+
+### 3. `RememberObserver` for Lifecycle-Tied Custom Objects
+If a custom object stored inside `remember { ... }` holds system resources, streams, or callbacks, implement **`RememberObserver`**:
+- **`onRemembered()`:** Called once the composition commits and stores the object in the slot table.
+- **`onForgotten()`:** Called when the composable leaves composition or `remember(key)` replaces it—use this to close streams or cancel work.
+- **`onAbandoned()`:** Called if the object was instantiated during a failed or discarded composition before committing.
+
+```kotlin
+class AnalyticsSessionTracker(private val screenName: String) : RememberObserver {
+    override fun onRemembered() = Analytics.startSession(screenName)
+    override fun onForgotten() = Analytics.endSession(screenName)
+    override fun onAbandoned() = Analytics.cancelPending(screenName)
+}
+```
+
+### 4. State Hoisting & Unidirectional Data Flow
+```kotlin
+// Stateful parent owns or forwards state
+@Composable
+fun SearchScreen(onQuerySubmit: (String) -> Unit) {
+    var query by rememberSaveable { mutableStateOf("") }
+
+    Column(modifier = Modifier.padding(16.dp)) {
+        SearchBar(
+            query = query,
+            onQueryChange = { query = it }
+        )
+        Text("Searching for: $query")
+    }
+}
+
+// Stateless child receives state down and sends events up
+@Composable
+fun SearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        placeholder = { Text("Search frames, lenses...") },
+        modifier = modifier.fillMaxWidth()
+    )
+}
+```
+
+<ComposeDiagram
+  type="udf"
+  caption="State Hoisting follows Unidirectional Data Flow: state flows down to stateless composables; events flow up."
+/>
+
+## Common mistakes
+- **Forgetting `remember` around `mutableStateOf`:** Creates a fresh state instance on every recomposition, resetting user input.
+- **Mutating a regular `MutableList` inside `StateFlow` or `mutableStateOf`:** In-place mutation hides changes from both Compose and `StateFlow` equality checks.
+- **Over-hoisting purely local UI state:** You do not need to put every animation flag or tooltip boolean inside a `ViewModel`. Hoist only to the **lowest common ancestor** that reads or controls the state (or into a plain `@Stable` Compose state holder).
+- **Performing side effects inside `remember { }` calculation blocks:** If composition fails and retries, `onAbandoned()` fires—start side effects in `RememberObserver.onRemembered()` or `LaunchedEffect`/`DisposableEffect`.
+
+## Internals & performance
+- **Snapshot isolation (MVCC):** Every frame reads from an immutable snapshot and stages writes into a `MutableSnapshot`. Commits happen atomically at frame boundaries (`Snapshot.withMutableSnapshot { }`), preventing torn half-updated UI frames.
+- **Primitive state holders:** `mutableIntStateOf`, `mutableLongStateOf`, `mutableFloatStateOf`, and `mutableDoubleStateOf` use unboxed primitive backing fields on ART, cutting GC allocations in animated or scroll-heavy UIs.
+
+## Interview Q&A
+
+### Q41. Explain state hoisting and unidirectional data flow.
+
+**State hoisting** is the pattern of moving state out of a composable to its caller, replacing internal `remember { mutableStateOf(...) }` with two parameters:
+1. **`value: T`** — the current immutable state passed down into the composable.
+2. **`onValueChange: (T) -> Unit`** (or domain events like `onIncrement` / `onFilterSelect`) — a callback lambda used to request state changes upward.
+
+This creates **Unidirectional Data Flow (UDF)**: state flows **down** from state owners (`ViewModel`, plain state holder, or parent composable) to the UI, while user events flow **up** to the state owner.
+
+**Why Senior/Lead engineers enforce it:**
+- **Single source of truth:** Prevents duplicated local state that gets out of sync with `ViewModel` updates ("price flicker" bugs).
+- **Stateless reusability & previews:** Stateless composables accept raw data and lambdas, making `@Preview` and Compose UI tests trivial without Hilt or ViewModels.
+- **Decoupled ownership:** Hoist state to the **lowest common ancestor** that needs it—keep screen/business state in `ViewModel`, reusable UI logic (like drawer/snackbar coordination) in a plain `@Stable` state holder (`rememberScaffoldState()`), and ephemeral toggle state local if nothing else reads it.
+
+#### Simple Example
+```kotlin
+@Composable
+fun QuantitySelector(
+    quantity: Int,
+    onQuantityChange: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        Button(onClick = { if (quantity > 1) onQuantityChange(quantity - 1) }) {
+            Text("-")
+        }
+        Text(text = "$quantity", modifier = Modifier.padding(horizontal = 12.dp))
+        Button(onClick = { onQuantityChange(quantity + 1) }) {
+            Text("+")
+        }
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+@Composable
+fun CartScreenRoute(viewModel: CartViewModel = hiltViewModel()) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    CartScreenContent(
+        items = uiState.items,
+        subtotalInr = uiState.subtotalInr,
+        onQuantityChange = viewModel::updateQuantity,
+        onRemoveItem = viewModel::removeItem
+    )
+}
+
+@Composable
+fun CartScreenContent(
+    items: List<CartLineItem>,
+    subtotalInr: Int,
+    onQuantityChange: (Long, Int) -> Unit,
+    onRemoveItem: (Long) -> Unit
+) {
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            items(items, key = { it.id }) { line ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(line.name, modifier = Modifier.weight(1f))
+                    QuantitySelector(
+                        quantity = line.quantity,
+                        onQuantityChange = { newQty -> onQuantityChange(line.id, newQty) }
+                    )
+                }
+            }
+        }
+        Text("Subtotal: ₹$subtotalInr", modifier = Modifier.padding(16.dp))
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Avoiding the "Dual Source of Truth" bug with a plain @Stable State Holder + SnapshotStateMap
+@Stable
+class MultiSelectFilterState(initialSelected: Map<String, Boolean> = emptyMap()) {
+    private val _selected = mutableStateMapOf<String, Boolean>().apply { putAll(initialSelected) }
+    val selected: Map<String, Boolean> get() = _selected
+
+    val activeCount: Int
+        get() = _selected.count { it.value }
+
+    fun toggle(filterId: String) {
+        // Snapshot.withMutableSnapshot guarantees atomic updates across multiple snapshot states
+        Snapshot.withMutableSnapshot {
+            _selected[filterId] = !(_selected[filterId] ?: false)
+        }
+    }
+
+    fun clearAll() = _selected.clear()
+}
+
+@Composable
+fun rememberMultiSelectFilterState(): MultiSelectFilterState = remember {
+    MultiSelectFilterState()
+}
+
+// Pitfall avoided: Never copy ViewModel state into `remember(vmValue) { mutableStateOf(vmValue) }`
+// and mutate it locally—mutations get wiped or race when ViewModel emits a new StateFlow snapshot.
+```
+
+<Callout type="interview">
+**30-second spoken script:** "State hoisting removes internal state from a composable and replaces it with a `value` parameter flowing down and an event callback flowing up—creating Unidirectional Data Flow. This establishes a single source of truth, makes leaf composables stateless and easy to preview or test, and avoids dual-source-of-truth bugs. At scale, we hoist state only as high as the lowest common consumer: business state lives in the `ViewModel`, complex reusable UI state lives in plain `@Stable` state holders, and ephemeral visual state stays local."
+</Callout>
+
+## Quick revision
+- `remember` retains values across recompositions; `mutableStateOf` / `mutableIntStateOf` makes reads observable.
+- `SnapshotStateList` and `SnapshotStateMap` enable reactive in-place collection mutations for Compose UI holders.
+- `RememberObserver` (`onRemembered`, `onForgotten`, `onAbandoned`) gives custom objects lifecycle hooks tied to `remember`.
+- Hoist state to the lowest common ancestor following Unidirectional Data Flow (`state` down, `events` up).
+
+<QuickCheck
+  question="What happens if you mutate a regular ArrayList stored inside remember { mutableStateOf(mutableListOf<String>()) } using list.add('Frame')?"
+  options={[
+    "Compose automatically detects the .add() call and recomposes every reader",
+    "Compose does NOT recompose because the List object reference inside MutableState did not change—use SnapshotStateList (mutableStateListOf) or assign a new immutable List",
+    "Kotlin throws a ConcurrentModificationException immediately",
+    "rememberSaveable persists the list to Disk"
+  ]}
+  correctIndex={1}
+  explanation="mutableStateOf only tracks assignments to .value. In-place mutations on a plain MutableList keep the same reference. Use mutableStateListOf() (SnapshotStateList) or replace the state with a new immutable list copy."
+/>
+
+## References
+- [State and Jetpack Compose](https://developer.android.com/develop/ui/compose/state)
+- [State holders and UI state](https://developer.android.com/develop/ui/compose/state-hoisting)
+- [RememberObserver reference](https://developer.android.com/reference/kotlin/androidx/compose/runtime/RememberObserver)

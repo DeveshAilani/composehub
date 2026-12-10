@@ -1,0 +1,247 @@
+export const meta = {
+  slug: 'repository-di',
+  title: 'DI in Practice: Manual DI, Dagger, Hilt MVVM, Retrofit, Room & Multi-Module',
+  module: '3-4-di-practical',
+  difficulty: 'intermediate',
+  estimatedMinutes: 14,
+  tags: ['repository', 'hilt', 'dagger', 'manual-di', 'retrofit', 'room', 'mvvm', 'multi-module', 'offline-first'],
+  prerequisites: ['hilt-architecture-scopes-testing', 'mvvm-viewmodel'],
+  related: ['room-datastore-persistence', 'networking-retrofit-coil', 'large-scale-architecture', 'di-interview-graph-scenarios'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 03',
+  guideTopic: '3.4',
+  order: 1,
+}
+
+# DI in Practice: Manual DI, Dagger, Hilt MVVM, Retrofit, Room & Multi-Module
+
+## Concept
+A **Repository** abstracts data sources (network, local database, in-memory cache) behind a clean domain interface, while **Dependency Injection (DI)** wires those layers together across the app. In real Android codebases, you should know how to implement **Manual DI**, **plain Dagger**, and **Hilt in MVVM**—and how to inject **Retrofit**, **Room**, **Repositories**, **ViewModels**, and **multi-module Gradle graphs** cleanly.
+
+<Callout type="memory" title="Memory Hook: One Graph, Clean Boundaries">
+- **Manual DI**: `AppContainer` + custom `ViewModelProvider.Factory` (zero codegen, great for small apps or KMP).
+- **Plain Dagger**: `@Singleton @Component` + `@BindsInstance Context` + manual `inject(activity)`.
+- **Hilt MVVM**: `@HiltAndroidApp` -> `@Singleton` (`Retrofit`, `Room`, `Repository`) -> `@HiltViewModel` -> `hiltViewModel()`.
+- **Multi-Module**: `:feature` modules depend only on `:core:domain` interfaces; `:app` aggregates Hilt `@InstallIn` implementations.
+</Callout>
+
+## Why
+Knowing only `@HiltViewModel` magic breaks down when debugging multi-module Gradle cycles, writing pure Kotlin JVM tests, migrating legacy Dagger screens, or building a KMP shared module without Android libraries. Understanding every practical wiring pattern lets you choose the right tool and keep Retrofit, Room, and UI cleanly decoupled.
+
+## How it works
+
+### 1. Implement Manual DI (Zero-Library Container + Tests)
+Create an `AppContainer` owned by your `Application` class that constructs singletons lazily (`OkHttp`, `Room`, `ProductRepository`) and factory helpers for ViewModels. Unit tests skip `AppContainer` completely and pass lightweight in-memory fakes directly to constructors.
+
+### 2. Implement Dagger in Android (Without Hilt)
+When maintaining a legacy Dagger app or avoiding the Hilt Gradle plugin:
+1. Define `@Singleton @Component(modules = [...]) interface AppComponent` with `@Component.Factory` accepting `@BindsInstance @ApplicationContext context: Context`.
+2. Store one `val appComponent: AppComponent` property on `Application`.
+3. Call `(application as MyApp).appComponent.inject(this)` inside `Activity.onCreate()` before `super.onCreate()` (or pass a custom `ViewModelProvider.Factory`).
+
+### 3. Implement Hilt in MVVM + Inject Retrofit, Room, Repositories & ViewModels
+In modern Android MVVM + Compose:
+- **Network (`Retrofit` + `OkHttpClient`)**: Bound as `@Singleton` inside `NetworkModule` (`@InstallIn(SingletonComponent::class)`) so TCP/TLS connection pools and caches are shared.
+- **Database (`RoomDatabase` + `DAO`)**: Bound via `@Provides @Singleton` using `@ApplicationContext` so only one SQLite connection/WAL lock manager exists.
+- **Repository (`ProductRepository` -> `ProductRepositoryImpl`)**: Bound via `@Binds @Singleton` inside `RepositoryModule` (always rethrow `CancellationException` inside `suspend` error handling!).
+- **ViewModel (`@HiltViewModel`)**: Consumes interfaces + `SavedStateHandle` + `@IoDispatcher`, collected in Compose via `hiltViewModel()` (`androidx.hilt:hilt-lifecycle-viewmodel-compose` or `hilt-navigation-compose`).
+
+<ComposeDiagram
+  type="offline-first"
+  caption="Repository coordinates Retrofit network calls and Room local database caching behind one injected interface."
+/>
+
+### 4. Multi-Module Dependency Injection Architecture
+In a scalable modular app (`:app`, `:feature:catalog`, `:core:domain`, `:core:network`, `:core:database`, `:core:data`):
+- **`:core:domain` (Pure Kotlin/JVM)**: Declares `Product` models, `ProductRepository` interface, and UseCases with `@Inject` constructors (`jakarta.inject` / `javax.inject` only—zero Android or Hilt dependencies!).
+- **`:core:network` & `:core:database` (Android + Hilt KSP)**: Provide `ProductApi` (`Retrofit`) and `ProductDao` (`Room`) inside `@InstallIn(SingletonComponent::class)` modules.
+- **`:core:data`**: Implements `ProductRepositoryImpl` (`@Inject constructor(api, dao, @IoDispatcher)`) and binds it with `@Binds @InstallIn(SingletonComponent::class)`.
+- **`:feature:catalog`**: Depends **only** on `:core:domain` (never `:core:network` or `:core:database`!). Defines `@HiltViewModel` and Compose UI screens.
+- **`:app`**: Applies `@HiltAndroidApp`, depends on all `:feature:*` and `:core:*` modules, and Hilt's KSP aggregator automatically wires `:core:data`'s binding into `:feature:catalog`'s `ViewModel` at `:app` compile time!
+
+## Code example
+
+### 1. Manual DI Container + Pure Unit Test Fake
+```kotlin
+// --- Manual DI AppContainer (No Dagger/Hilt required) ---
+class ManualAppContainer(context: android.content.Context) {
+    private val database by lazy {
+        Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "lenskart.db").build()
+    }
+    private val api by lazy {
+        Retrofit.Builder().baseUrl("https://api.lenskart.com/").build().create(ProductApi::class.java)
+    }
+    val productRepository: ProductRepository by lazy {
+        ProductRepositoryImpl(api, database.productDao(), InMemoryProductCache())
+    }
+}
+
+// Fast JVM unit test with Manual DI fake (zero Hilt setup needed)
+class FakeProductRepository(private val products: List<Product>) : ProductRepository {
+    override suspend fun getProducts(category: String?, sort: SortOption) = Result.success(products)
+    override suspend fun getProduct(id: Long) =
+        products.find { it.id == id }?.let(Result.Companion::success)
+            ?: Result.failure(NoSuchElementException())
+    override suspend fun toggleWishlist(productId: Long) = Result.success(true)
+}
+```
+
+### 2. Offline-First Repository & Hilt Wiring (Retrofit + Room + ViewModel)
+```kotlin
+// :core:domain (Pure Kotlin interface)
+interface ProductRepository {
+    suspend fun getProducts(category: String?, sort: SortOption): Result<List<Product>>
+    suspend fun getProduct(id: Long): Result<Product>
+    suspend fun toggleWishlist(productId: Long): Result<Boolean>
+}
+
+// :core:data (Offline-first implementation with CancellationException safety)
+class ProductRepositoryImpl @Inject constructor(
+    private val api: ProductApi,
+    private val dao: ProductDao,
+    private val cache: ProductCache
+) : ProductRepository {
+
+    override suspend fun getProducts(category: String?, sort: SortOption): Result<List<Product>> {
+        val cached = cache.getProducts(category, sort)
+        if (cached.isNotEmpty()) return Result.success(cached)
+
+        return try {
+            val products = api.getProducts(category, sort).mapToDomain()
+            dao.insertAll(products)
+            cache.putProducts(category, sort, products)
+            Result.success(products)
+        } catch (e: CancellationException) {
+            throw e // Never swallow structured coroutine cancellation
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun getProduct(id: Long): Result<Product> = try {
+        Result.success(api.getProduct(id).mapToDomain())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    override suspend fun toggleWishlist(productId: Long): Result<Boolean> = try {
+        val success = api.toggleWishlist(productId)
+        if (success) dao.updateWishlist(productId, true)
+        Result.success(success)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+}
+
+// :core:network
+@Module
+@InstallIn(SingletonComponent::class)
+object NetworkModule {
+    @Provides
+    @Singleton
+    fun provideOkHttp(): OkHttpClient = OkHttpClient.Builder().build()
+
+    @Provides
+    @Singleton
+    fun provideRetrofit(client: OkHttpClient): Retrofit = Retrofit.Builder()
+        .baseUrl("https://api.lenskart.com/")
+        .client(client)
+        .addConverterFactory(MoshiConverterFactory.create())
+        .build()
+
+    @Provides
+    @Singleton
+    fun provideProductApi(retrofit: Retrofit): ProductApi =
+        retrofit.create(ProductApi::class.java)
+}
+
+// :core:database
+@Module
+@InstallIn(SingletonComponent::class)
+object DatabaseModule {
+    @Provides
+    @Singleton
+    fun provideDatabase(@ApplicationContext context: Context): AppDatabase =
+        Room.databaseBuilder(context, AppDatabase::class.java, "lenskart.db").build()
+
+    @Provides
+    fun provideProductDao(db: AppDatabase): ProductDao = db.productDao()
+}
+
+// :core:data
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class RepositoryModule {
+    @Binds
+    @Singleton
+    abstract fun bindProductRepository(impl: ProductRepositoryImpl): ProductRepository
+}
+
+// :feature:catalog (Depends ONLY on :core:domain!)
+@HiltViewModel
+class ProductViewModel @Inject constructor(
+    private val repository: ProductRepository,
+    savedStateHandle: SavedStateHandle
+) : ViewModel()
+```
+
+### 3. Plain Dagger AppComponent (Alternative Without Hilt)
+```kotlin
+@Singleton
+@Component(modules = [DaggerNetworkModule::class, DaggerDatabaseModule::class])
+interface LegacyAppComponent {
+    fun productRepository(): ProductRepository
+
+    @Component.Factory
+    interface Factory {
+        fun create(@BindsInstance appContext: Context): LegacyAppComponent
+    }
+}
+```
+*(Note: Some Kotlin teams also evaluate **Koin**, a runtime DSL service locator (`startKoin { modules(...) }`) popular in Kotlin Multiplatform where Dagger/Hilt isn't available—trading compile-time verification for runtime resolution.)*
+
+## Lenskart-inspired scenario
+- **Offline-first catalog**: `ProductRepositoryImpl` reads cached Room frames immediately and refreshes quietly from `Retrofit`.
+- **Single connection pool**: `OkHttpClient`, `Retrofit`, and `RoomDatabase` live in `SingletonComponent`, preventing socket exhaustion and SQLite lock contention.
+- **Modular feature teams**: `:feature:catalog` and `:feature:checkout` compile in parallel against `:core:domain` interfaces; `:app` links the concrete `:core:network` and `:core:database` Hilt modules via KSP.
+- **Build-variant swapping**: Debug builds inject a `MockProductApi` or `ChuckerInterceptor` module without touching ViewModels.
+
+## Common mistakes & best practices
+- **Leaking `:core:network` or `:core:database` into `:feature:*` Gradle dependencies**: Feature modules only need `:core:domain` interfaces—Hilt resolves implementations across modules at `:app` link time.
+- **Swallowing `CancellationException` inside repository `try/catch`**: Always rethrow `CancellationException` before wrapping failures in `Result.failure(e)`.
+- **Creating multiple `RoomDatabase` or `OkHttpClient` instances**: Keep both `@Singleton` in `SingletonComponent`. (Room DAOs returned by `db.productDao()` are already cached by Room internally, so `@Provides fun provideProductDao(db)` doesn't even require `@Singleton`.)
+- **Overusing Hilt in pure unit tests**: Pass `FakeProductRepository` directly to `ProductViewModel(...)` in JVM unit tests instead of spinning up Robolectric + Hilt.
+
+## Internals & performance
+- **Startup cost**: Injecting heavy dependencies (`Retrofit`, `Moshi`, `Room`) with `dagger.Lazy<T>` inside repositories delays reflection/disk initialization until the first network/DB call rather than blocking `Application.onCreate()`.
+- **KSP incremental builds**: Applying `ksp(libs.hilt.compiler)` in each Hilt module keeps multi-module incremental compilation fast by avoiding KAPT Java stubs.
+
+## Quick revision
+- Manual DI (`AppContainer`) needs zero libraries; Plain Dagger uses `@Component.Factory`; Hilt automates Android scoping via `@InstallIn`.
+- Keep `OkHttpClient`, `Retrofit`, and `RoomDatabase` in `SingletonComponent`.
+- Rethrow `CancellationException` in repository `suspend` `try/catch` blocks.
+- In multi-module Hilt apps, `:feature` modules depend only on `:core:domain`; `:app` aggregates all `@InstallIn` bindings.
+- Unit-test ViewModels directly with constructor-injected fakes rather than full DI graphs.
+
+<QuickCheck
+  question={'In a multi-module Hilt architecture, what should `:feature:catalog` depend on in its `build.gradle.kts` to inject `ProductRepository` into `@HiltViewModel`?'}
+  options={[
+    "`:core:network` and `:core:database` directly so Hilt can inspect Retrofit and Room",
+    "Only `:core:domain` (the `ProductRepository` interface); `:app` aggregates the `:core:data` Hilt binding at final build time",
+    "`:app` directly via reverse project dependency",
+    "A runtime Service Locator singleton inside `:core:common`"
+  ]}
+  correctIndex={1}
+  explanation="Decoupling `:feature` modules so they depend only on `:core:domain` interfaces maximizes parallel Gradle builds and clean boundaries; Hilt aggregates `@InstallIn` implementations in `:app`."
+/>
+
+## References
+- [Hilt in multi-module apps](https://developer.android.com/training/dependency-injection/hilt-multi-module)
+- [Guide to app architecture — Data layer](https://developer.android.com/topic/architecture/data-layer)
+- [Hilt for Android](https://dagger.dev/hilt/)

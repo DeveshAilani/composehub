@@ -1,0 +1,108 @@
+export const meta = {
+  slug: 'coroutines-runcatching-cancellation-trap',
+  title: 'The CancellationException & runCatching Trap in Structured Concurrency',
+  module: '2-2-coroutines-fundamentals',
+  difficulty: 'intermediate',
+  estimatedMinutes: 8,
+  tags: ['cancellationexception', 'runcatching', 'structured-concurrency', 'trap', 'error-handling'],
+  prerequisites: ['coroutines-exception-propagation'],
+  related: ['coroutines-cancellation-internals', 'coroutines-timeouts-cancellable-continuation'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.2',
+  order: 11,
+}
+
+# The `CancellationException` & `runCatching` Trap in Structured Concurrency
+
+## Concept
+Structured concurrency separates normal cancellation (`CancellationException`) from real failures (`IOException`, `HttpException`): when a child throws `CancellationException`, its parent stays alive and treats it as a clean abort. Whenever you catch broad **`Throwable`** or **`Exception`**—including Kotlin's stdlib **`runCatching { }`**—inside a `suspend` function without rethrowing `CancellationException`, you break structured concurrency.
+
+<Callout type="memory" title="Memory Hook: Catching Throwable Swallows Stop Signals">
+`CancellationException` extends `IllegalStateException` -> `RuntimeException` -> `Exception` -> `Throwable`.
+Both **`catch (e: Exception)`** and **`runCatching { }`** catch `CancellationException`!
+Always write: `if (e is CancellationException) throw e`.
+</Callout>
+
+## Why
+Suppose a user starts a background upload or search query and hits Back right away. `viewModelScope` cancels the coroutine with `CancellationException`, but a repository wrapped in `runCatching { ... }` turns that signal into `Result.failure(CancellationException)`, continues the loop, or flashes a `"StandaloneCoroutine was cancelled"` error snackbar on the previous screen.
+
+## How it works
+1. **Why `JobSupport` Treats `CancellationException` Specially**:
+   - Inside `JobSupport.childCancelled(cause: Throwable)`, `if (cause is CancellationException) return true`—meaning cancellation is acknowledged quietly without failing the parent.
+   - Catching `CancellationException` stops stack unwinding so code below the `catch` block keeps executing even though `isActive == false`.
+2. **Never Subclass `CancellationException` for Domain Errors**:
+   - Creating `class AuthCancelledException : CancellationException()` causes `JobSupport` and `CoroutineExceptionHandler` to ignore it as normal coroutine cancellation!
+3. **The Safe `suspendRunCatching` Helper**:
+   - Avoid `kotlin.runCatching` around `suspend` calls; catch specific exceptions (`IOException`, `HttpException`) or use a dedicated wrapper that rethrows `CancellationException`.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CancellationException
+
+// Trap 1: stdlib runCatching catches CancellationException inside suspend loops
+suspend fun pollBad(api: StatusApi) {
+    while (true) {
+        val res = runCatching { api.checkOrderStatus() } // Swallows CancellationException!
+        res.onFailure { e ->
+            println("Fake error emitted even after screen exit: ${e.message}")
+        }
+    }
+}
+
+// Trap 2: broad catch (e: Exception) without rethrowing CancellationException
+suspend fun fetchBad(api: StatusApi): String = try {
+    api.checkOrderStatus()
+} catch (_: Exception) {
+    "Fallback" // Eats CancellationException and TimeoutCancellationException
+}
+
+// Safe helper: always rethrow CancellationException
+suspend inline fun <T> suspendRunCatching(block: suspend () -> T): Result<T> = try {
+    Result.success(block())
+} catch (ce: CancellationException) {
+    throw ce
+} catch (t: Throwable) {
+    Result.failure(t)
+}
+
+interface StatusApi {
+    suspend fun checkOrderStatus(): String
+}
+```
+
+## Real-world Android scenario
+In a search bar powered by `flatMapLatest`, typing `"a"` -> `"ab"` -> `"abc"` cancels the older `"a"` network request with `JobCancellationException` (a subclass of `CancellationException`). Wrapping `api.search(q)` in `kotlin.runCatching` emits `Result.failure(JobCancellationException)` and flashes a brief red error banner while typing; switching to `suspendRunCatching` keeps rapid typing completely glitch-free.
+
+## Common mistakes & best practices
+- **Catching `CancellationException` when expecting only timeouts**: `TimeoutCancellationException` extends `CancellationException`. Handle `TimeoutCancellationException` specifically before `CancellationException`—or prefer `withTimeoutOrNull(...)`.
+- **Being afraid to catch specific exceptions**: Catching `IOException` or `HttpException` is always safe because `CancellationException` does not inherit from them.
+- **Logging `CancellationException` to Crashlytics**: Filter out `CancellationException` before telemetry or UI error mapping.
+
+## Internals & performance
+In release builds without coroutine debug mode, `JobCancellationException` avoids expensive JVM `fillInStackTrace()` work to keep structured cancellation fast; swallowing and logging it defeats that speed and creates noisy crash reports.
+
+## Quick revision
+- `CancellationException` extends `Exception` and `Throwable`.
+- Never swallow it in `catch (e: Exception)` or `runCatching { }`.
+- Always rethrow `CancellationException` (or use `suspendRunCatching`).
+- Catching specific exceptions (`IOException`, `HttpException`) is always safe.
+- Prefer `withTimeoutOrNull` over catching `TimeoutCancellationException` manually.
+
+<QuickCheck
+  question="Which catch pattern inside a `suspend` function preserves structured concurrency cancellation cleanly?"
+  options={[
+    'runCatching { api.fetch() }',
+    'try { api.fetch() } catch (e: Exception) { Result.failure(e) }',
+    'try { api.fetch() } catch (e: IOException) { Result.failure(e) }',
+    'try { api.fetch() } catch (t: Throwable) { Result.failure(t) }'
+  ]}
+  correctIndex={2}
+  explanation="Catching specific exceptions like IOException (or explicitly rethrowing CancellationException before handling Throwable) lets CancellationException unwind structured concurrency cleanly."
+/>
+
+## References
+- [Cancellation Is Cooperative](https://kotlinlang.org/docs/cancellation-and-timeouts.html#cancellation-is-cooperative)
+- [Issue #1814: CancellationException and runCatching](https://github.com/Kotlin/kotlinx.coroutines/issues/1814)

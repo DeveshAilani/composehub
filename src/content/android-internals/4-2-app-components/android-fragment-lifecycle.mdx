@@ -1,0 +1,375 @@
+export const meta = {
+  slug: 'android-fragment-lifecycle',
+  title: 'Fragment Internals: Dual Lifecycles, viewLifecycleOwner & FragmentFactory',
+  module: '4-2-app-components',
+  difficulty: 'intermediate',
+  estimatedMinutes: 13,
+  tags: ['fragment', 'lifecycle', 'viewlifecycleowner', 'fragmentfactory', 'backstack', 'Q23', 'Q24'],
+  prerequisites: ['android-activity-lifecycle'],
+  related: ['android-config-changes-process-death', 'android-jetpack-lifecycle-viewmodel-paging', 'coroutines-android-lifecycle-scopes'],
+  isImportant: true,
+  interviewQuestions: ['Q23', 'Q24'],
+  interviewCount: 2,
+  guideGroup: 'GROUP 04',
+  guideTopic: '4.2',
+  order: 2,
+}
+
+# Fragment Internals: Dual Lifecycles, `viewLifecycleOwner` & `FragmentFactory`
+
+## Concept
+A **Fragment** is a modular UI and controller component hosted inside an Activity (or parent Fragment) and orchestrated by `FragmentManager`. Unlike an Activity, a Fragment owns **two separate lifecycles**: the **Fragment instance lifecycle** (`onAttach` → `onDetach`) and its **View lifecycle** (`onCreateView` → `onDestroyView`), which can be destroyed and recreated multiple times while the Fragment instance stays on the back stack.
+
+<Callout type="memory" title="Memory Hook: Dual Lifecycle + No-Arg Rule">
+- **Back-stack Fragment**: View dies (`onDestroyView`), **instance survives** (`onDestroy`/`onDetach` do NOT run yet!).
+- **Observer rule**: Observe UI streams with **`viewLifecycleOwner`**—never `this`—to prevent duplicate collectors and leaks.
+- **ViewBinding rule**: Set `_binding = null` inside **`onDestroyView()`**.
+- **Constructor rule**: Keep a default no-arg constructor (or register a custom **`FragmentFactory`**) so `FragmentManager` can recreate Fragments after rotation or process death.
+</Callout>
+
+## Why
+Two classic Android production bugs come directly from Fragment internals:
+1. Subscribing to `LiveData` or `Flow` using `this` (`Fragment` lifecycle) instead of `viewLifecycleOwner` leaks the previous binding/View tree and fires duplicate observers every time the user navigates forward and pops back.
+2. Passing runtime dependencies through a custom Fragment constructor works during happy-path navigation, then crashes in production with `Fragment$InstantiationException` the moment the user rotates the device or returns after background process death.
+
+## How it works
+
+### 1. Fragment Lifecycle vs View Lifecycle
+When `FragmentA` is added to the back stack and replaced by `FragmentB` (`replace()` + `addToBackStack()`):
+1. `FragmentA` runs `onPause` → `onStop` → **`onDestroyView()`**. Its root `View` hierarchy is detached and eligible for GC, and `viewLifecycleOwner` moves to `DESTROYED` (automatically cancelling `viewLifecycleOwner.lifecycleScope` coroutines!).
+2. **`FragmentA` itself is NOT destroyed**—its fields stay alive in memory (`onDestroy()` and `onDetach()` do not run).
+3. When the user presses Back, `FragmentA` skips `onAttach` and `onCreate` and jumps straight to **`onCreateView` → `onViewCreated` → `onStart` → `onResume`**, creating a **brand-new `View` and a brand-new `viewLifecycleOwner`**.
+
+If you previously observed a `ViewModel` `LiveData`/`Flow` using `this` (`Fragment`), the old observer stayed active across back-stack navigation and re-subscribed a second time in `onViewCreated()`, leaking the old views and triggering duplicated callbacks.
+
+### 2. `FragmentFactory` & the Default Constructor Requirement
+During configuration changes or process restoration, `FragmentManager` saves only the Fragment's class name (`"com.app.DetailFragment"`), `arguments` `Bundle`, and view/instance saved state. On recreation, `FragmentFactory.instantiate(classLoader, className)` invokes **`clazz.getConstructor().newInstance()`** via reflection.
+- **Standard approach**: Use a zero-arg constructor plus `arguments = bundleOf(...)` (or Hilt's `@AndroidEntryPoint`, which handles DI field/constructor wiring safely when using Hilt's generated base/factory, or `by viewModels()`).
+- **Modern constructor injection without Hilt**: Register a custom **`FragmentFactory`** on `supportFragmentManager.fragmentFactory` **before** calling `super.onCreate(savedInstanceState)` inside the host Activity!
+
+### 3. `FragmentTransaction`: `add`, `replace`, `commit` vs `commitNow`
+- **`commit()`**: Schedules the transaction asynchronously on the main `Looper`. Fails with `IllegalStateException: Can not perform this action after onSaveInstanceState` if invoked after the Activity saves state.
+- **`commitNow()`**: Executes synchronously on the main thread (only allowed when NOT calling `addToBackStack()`).
+- **`commitAllowingStateLoss()`**: Avoid unless losing a transient UI transaction across process death is genuinely harmless (for example, dismissing a stale banner).
+- **State Saving (`Fragment` 1.3+ / Navigation)**: `saveBackStack` / `restoreBackStack` supports multiple back stacks (such as bottom navigation tabs) cleanly without losing per-tab state.
+
+## Code example
+Safe `ViewBinding` cleanup, `viewLifecycleOwner` coroutine collection, and custom `FragmentFactory` setup:
+
+```kotlin
+import android.os.Bundle
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import androidx.core.os.bundleOf
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentFactory
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+
+class ProductDetailFragment(
+    private val analytics: AnalyticsTracker // Valid ONLY when custom FragmentFactory is registered!
+) : Fragment() {
+
+    private var _binding: FakeDetailBinding? = null
+    private val binding get() = _binding!!
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?
+    ): View {
+        _binding = FakeDetailBinding(inflater)
+        return _binding!!.root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        val productId = requireArguments().getLong(ARG_ID)
+        analytics.logScreen(productId)
+
+        // Always use viewLifecycleOwner for UI collection!
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                uiStateFlow().collect { state ->
+                    binding.titleText = state
+                }
+            }
+        }
+    }
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+        // Prevent memory leak of detached View hierarchy while Fragment stays on back stack
+        _binding = null
+    }
+
+    private fun uiStateFlow(): StateFlow<String> = TODO()
+
+    companion object {
+        private const val ARG_ID = "product_id"
+        fun newInstanceArgs(id: Long) = bundleOf(ARG_ID to id)
+    }
+}
+
+class AppFragmentFactory(
+    private val analytics: AnalyticsTracker
+) : FragmentFactory() {
+    override fun instantiate(classLoader: ClassLoader, className: String): Fragment {
+        return when (loadFragmentClass(classLoader, className)) {
+            ProductDetailFragment::class.java -> ProductDetailFragment(analytics)
+            else -> super.instantiate(classLoader, className)
+        }
+    }
+}
+
+interface AnalyticsTracker { fun logScreen(id: Long) }
+class FakeDetailBinding(inflater: LayoutInflater) {
+    val root: View = View(inflater.context)
+    var titleText: String = ""
+}
+```
+
+## Common mistakes & best practices
+- **Registering `supportFragmentManager.fragmentFactory` AFTER `super.onCreate(savedInstanceState)`**: `super.onCreate` restores saved Fragments immediately; registering the factory afterwards crashes on rotation! Always assign `fragmentFactory` **before** `super.onCreate(savedInstanceState)`.
+- **Observing `LiveData` or launching `repeatOnLifecycle` on `this` instead of `viewLifecycleOwner`**: Causes duplicate collectors and leaks `View` references when a Fragment returns from the back stack.
+- **Keeping `ViewBinding` in a non-nullable `lateinit var binding`**: Holds the entire destroyed View tree in memory while the Fragment sits on the back stack. Null `_binding` in `onDestroyView()`.
+- **Passing non-`Parcelable` runtime objects via custom constructors without a `FragmentFactory`**: Works until rotation or process death, then throws `Fragment$InstantiationException`.
+
+## Internals & performance
+`FragmentManager` tracks every Fragment through `FragmentStateManager` (`INITIALIZING` → `ATTACHED` → `CREATED` → `VIEW_CREATED` → `AWAITING_EXIT_EFFECTS` → `STARTED` → `RESUMED`). Using `replace()` destroys the old Fragment's view (saving state while detaching the View), whereas `show()/hide()` keeps all View hierarchies inflated and consuming GPU/RAM—prefer `replace()` (or Compose Navigation) unless preserving heavy WebViews/Maps.
+
+## Interview Q&A
+
+### Q23. Why should you use the default Fragment constructor?
+During configuration changes (such as screen rotation) or OS process restoration, `FragmentManager` recreates every Fragment automatically from its saved class name and `Bundle` state. By default, `FragmentFactory.instantiate()` invokes the **zero-argument constructor via reflection** and re-attaches `arguments`.
+
+If you pass runtime parameters or callbacks in a custom constructor without registering a custom `FragmentFactory`, normal navigation succeeds—so the bug passes basic manual testing—but the app crashes with `Fragment$InstantiationException` (`Unable to instantiate fragment: could not find Fragment constructor`) as soon as Android recreates the Activity/Fragment.
+
+To pass data cleanly:
+- **Simple arguments (IDs, strings, flags)**: Store them in `arguments: Bundle` via `newInstance()` so Android serializes and restores them across both rotation and process death.
+- **Dependencies / repositories**: Inject via **Hilt (`@AndroidEntryPoint`)** or register a custom **`FragmentFactory`** on `supportFragmentManager` **before** `super.onCreate(savedInstanceState)`.
+- **Callbacks / listeners**: Never pass lambdas into Fragment constructors; share state via a scoped `ViewModel` or `setFragmentResultListener` (`FragmentResultRegistry`), which survives recreation safely.
+
+#### Simple Example
+```kotlin
+import androidx.core.os.bundleOf
+import androidx.fragment.app.Fragment
+
+// Bad: crashes with InstantiationException upon screen rotation!
+// class BadDetailFragment(private val itemId: Long) : Fragment()
+
+// Good: zero-arg constructor + Bundle arguments survived across rotation & process death
+class GoodDetailFragment : Fragment() {
+    private val itemId: Long by lazy {
+        requireArguments().getLong(KEY_ITEM_ID)
+    }
+
+    companion object {
+        private const val KEY_ITEM_ID = "item_id"
+        fun newInstance(itemId: Long) = GoodDetailFragment().apply {
+            arguments = bundleOf(KEY_ITEM_ID to itemId)
+        }
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import android.os.Bundle
+import androidx.appcompat.app.AppCompatActivity
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentFactory
+
+// Constructor injection works ONLY when a custom FragmentFactory is installed BEFORE super.onCreate()
+class ProfileFragment(private val repo: UserRepo) : Fragment()
+
+class ProfileFragmentFactory(private val repo: UserRepo) : FragmentFactory() {
+    override fun instantiate(classLoader: ClassLoader, className: String): Fragment {
+        return when (loadFragmentClass(classLoader, className)) {
+            ProfileFragment::class.java -> ProfileFragment(repo)
+            else -> super.instantiate(classLoader, className)
+        }
+    }
+}
+
+class HostActivity : AppCompatActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // MUST come before super.onCreate() so restored Fragments use this factory
+        supportFragmentManager.fragmentFactory = ProfileFragmentFactory(UserRepo())
+        super.onCreate(savedInstanceState)
+    }
+}
+
+class UserRepo
+```
+
+#### Complex / Production Example
+```kotlin
+import android.os.Bundle
+import androidx.core.os.bundleOf
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.setFragmentResult
+import androidx.fragment.app.setFragmentResultListener
+
+// Production replacement for passing non-serializable listener callbacks in constructors:
+// Fragment Result API survives configuration changes AND process death cleanly!
+class FilterSheetFragment : Fragment() {
+    fun onApplyFilter(selectedBrand: String) {
+        setFragmentResult(REQUEST_KEY_FILTER, bundleOf(EXTRA_BRAND to selectedBrand))
+        parentFragmentManager.popBackStack()
+    }
+
+    companion object {
+        const val REQUEST_KEY_FILTER = "req_catalog_filter"
+        const val EXTRA_BRAND = "extra_brand"
+    }
+}
+
+class CatalogFragment : Fragment() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Re-registered automatically on recreation; delivers pending result once STARTED
+        setFragmentResultListener(FilterSheetFragment.REQUEST_KEY_FILTER) { _, bundle ->
+            val brand = bundle.getString(FilterSheetFragment.EXTRA_BRAND).orEmpty()
+            applyBrandFilter(brand)
+        }
+    }
+
+    private fun applyBrandFilter(brand: String) { /* trigger ViewModel filter */ }
+}
+```
+
+---
+
+### Q24. What is the difference between an Activity and a Fragment?
+An **Activity** is a top-level, manifest-registered system component managed by `ActivityTaskManagerService`. It owns a `Window`, participates directly in task/back-stack management, receives system `Intent`s and deep links, and extends `Context` (`ContextThemeWrapper`).
+
+A **Fragment** is a modular UI/controller component hosted inside an Activity (or parent Fragment) and managed by `FragmentManager`. It is **not** declared in `AndroidManifest.xml`, does **not** extend `Context` (it borrows `requireContext()`/`requireActivity()` while attached), and is lighter to swap or compose inside multi-pane / tablet layouts.
+
+The crucial lifecycle distinction is that a Fragment has **two lifecycles**: its **instance lifecycle** (`onAttach` → `onDetach`) and its **view lifecycle** (`onCreateView` → `onDestroyView`). When a Fragment goes onto the back stack, its View dies in `onDestroyView()` while the Fragment instance stays alive—so UI observers must bind to **`viewLifecycleOwner`** and view references (`ViewBinding`) must be cleared in `onDestroyView()`. Today, Google recommends **Single-Activity Architecture** using Jetpack Compose (or Navigation with Fragments only in legacy XML codebases), keeping one Activity as the system window shell and managing screens declaratively.
+
+#### Simple Example
+```kotlin
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.fragment.app.Fragment
+
+// Activity = Context + Window + Manifest entry point
+class ShellActivity : ComponentActivity()
+
+// Fragment = modular UI controller (must ask requireContext() when attached)
+class TabFragment : Fragment() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val appContext = requireContext().applicationContext
+        println("Hosted inside $appContext")
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import android.os.Bundle
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import androidx.fragment.app.Fragment
+
+// Avoiding the #1 Fragment leak: clearing ViewBinding in onDestroyView()
+class CartFragment : Fragment() {
+    private var _binding: SimpleBinding? = null
+    private val binding get() = _binding!!
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?
+    ): View {
+        _binding = SimpleBinding(View(inflater.context))
+        return binding.root
+    }
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+        // Activity doesn't need this because its View lives until onDestroy();
+        // Fragment MUST clear it because Fragment survives on the back stack!
+        _binding = null
+    }
+}
+
+class SimpleBinding(val root: View)
+```
+
+#### Complex / Production Example
+```kotlin
+import android.os.Bundle
+import android.view.View
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.activityViewModels
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+class SharedCheckoutViewModel : ViewModel() {
+    private val _totalItems = MutableStateFlow(0)
+    val totalItems = _totalItems.asStateFlow()
+}
+
+// Production pitfall & fix:
+// Using 'lifecycleScope' directly registers a collector tied to the Fragment instance.
+// After back-stack push + pop, onViewCreated runs AGAIN and leaks/duplicates collectors!
+// Always bind UI flows to 'viewLifecycleOwner.lifecycleScope'.
+class SummaryFragment : Fragment() {
+    // Scoped to host Activity so multiple Fragments share the same ViewModelStore
+    private val sharedVm: SharedCheckoutViewModel by activityViewModels()
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                sharedVm.totalItems.collect { count ->
+                    renderCartBadge(count)
+                }
+            }
+        }
+    }
+
+    private fun renderCartBadge(count: Int) { /* update badge safely */ }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Answer (Q23 & Q24)">
+"**Q23**: Keep a default no-arg Fragment constructor (or install a custom `FragmentFactory` before `super.onCreate`) because `FragmentManager` recreates Fragments via reflection after rotation or process death—pass state in `arguments` and communicate via `ViewModel` or `FragmentResultListener`. **Q24**: An Activity is a manifest-registered `Context` and `Window` host managed by the OS, whereas a Fragment is a reusable UI controller hosted by an Activity with separate instance and view lifecycles—always observe UI streams on `viewLifecycleOwner` and null ViewBinding in `onDestroyView()`."
+</Callout>
+
+## Quick revision
+- Fragments have **two lifecycles**: instance (`onAttach`..`onDetach`) and view (`onCreateView`..`onDestroyView`).
+- Observe UI `LiveData`/`Flow` strictly with **`viewLifecycleOwner`**, never `this`.
+- Clear `ViewBinding` references (`_binding = null`) inside `onDestroyView()`.
+- Always preserve a zero-arg constructor or install a `FragmentFactory` **before** `super.onCreate(savedInstanceState)`.
+- Modern architecture favors **Single-Activity** + Jetpack Compose, keeping Activities as lightweight system shells.
+
+<QuickCheck
+  question={'A Fragment pushes another Fragment onto the back stack with replace(). When the user presses Back, which callback sequence runs on the original Fragment?'}
+  options={[
+    'onAttach -> onCreate -> onCreateView -> onStart -> onResume',
+    'onCreateView -> onViewCreated -> onStart -> onResume',
+    'onRestart -> onStart -> onResume',
+    'Only onResume runs because the View was kept alive'
+  ]}
+  correctIndex={1}
+  explanation="When pushed onto the back stack via replace(), only the Fragment's View was destroyed (onDestroyView), while the Fragment instance remained created. Returning pops the stack and rebuilds the View starting from onCreateView -> onViewCreated -> onStart -> onResume."
+/>
+
+## References
+- [Fragment lifecycle (Android Developers)](https://developer.android.com/guide/fragments/lifecycle)
+- [FragmentManager & FragmentFactory](https://developer.android.com/guide/fragments/fragmentmanager)
+- [Communicate with fragments (Fragment Result API)](https://developer.android.com/guide/fragments/communicate)

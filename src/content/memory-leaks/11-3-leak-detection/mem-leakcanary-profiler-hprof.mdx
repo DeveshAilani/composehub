@@ -1,0 +1,235 @@
+export const meta = {
+  slug: 'mem-leakcanary-profiler-hprof',
+  title: 'Memory Leak Detection: LeakCanary, Shark, Memory Profiler, Heap Dumps & MAT',
+  module: '11-3-leak-detection',
+  difficulty: 'advanced',
+  estimatedMinutes: 14,
+  tags: ['leakcanary', 'shark', 'hprof', 'memory-profiler', 'mat', 'allocation-tracking', 'Q54'],
+  prerequisites: ['mem-heap-gc-references', 'mem-leaks-oom-scenarios'],
+  related: ['mem-bitmap-collections-tuning', 'mem-production-scenarios', 'performance-optimization'],
+  isImportant: true,
+  interviewQuestions: ['Q54'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 11',
+  guideTopic: '11.3',
+  order: 1,
+}
+
+# Memory Leak Detection: LeakCanary, Shark, Memory Profiler, Heap Dumps & MAT
+
+## Concept
+Investigating excessive memory usage requires separating **temporary allocation peaks**, **legitimate oversized caches**, and **true retention leaks**. Android engineers combine **LeakCanary** (automated `WeakReference` watching + Shark HPROF analysis), Android Studio Memory Profiler (live Java/Native/Graphics charts + allocation tracking), and Heap Dump (`.hprof`) / Eclipse MAT inspection via Shallow Size, Retained Size, and Dominator Trees.
+
+<Callout type="memory" title="Memory Hook: How LeakCanary + Shark Catch Leaks Automatically">
+1. **Watch:** `AppWatcher` hooks destroyed Activities/Fragments/Views/ViewModels/Services and wraps them in a **`KeyedWeakReference`** linked to a **`ReferenceQueue`**.
+2. **Verify:** After 5 seconds (and a GC trigger), any reference absent from the `ReferenceQueue` is marked **retained**.
+3. **Analyze:** Once 5 retained objects accumulate (or 1 in background), LeakCanary dumps an **`.hprof`** file and **Shark** streams it with Okio to print the **shortest strong reference path from a GC Root**.
+</Callout>
+
+## Why
+Guessing at leaks by reading code or sprinkling `WeakReference`s everywhere wastes days and misses native/bitmap or library leaks. A structured profiling workflow tells you in minutes **which region grew** (Java vs Native vs Graphics), **whether memory stabilizes or climbs monotonically** across navigation cycles, and **which exact reference edge** pins an object in memory.
+
+## How it works
+
+### 1. LeakCanary & Shark Internals
+- **Setup & Zero-Boilerplate Watching:** Adding `debugImplementation("com.squareup.leakcanary:leakcanary-android:<version>")` registers an internal `AppWatcher` via `ContentProvider` initialization. It watches:
+  - Destroyed **`Activity`** instances (`onActivityDestroyed`)
+  - Destroyed **`Fragment`** instances and destroyed **Fragment `View`s** (`onFragmentViewDestroyed`)
+  - Cleared **`ViewModel`** instances (`ViewModelStore` cleanup)
+  - Destroyed **`Service`** instances and **`RootView`** windows
+- **Detection Pipeline:**
+  1. Wraps each destroyed component in `KeyedWeakReference(object, key, description, watchDuration, queue)`.
+  2. Waits 5 seconds (`watchDurationMillis`) for normal GC, then drains `ReferenceQueue`.
+  3. If objects remain uncollected, invokes `GcTrigger.Default.runGc()` and re-checks. Still present = **Retained Object**.
+  4. When retained count hits the threshold (default **5** while UI is visible, or **1** when backgrounded), LeakCanary captures a `.hprof` heap dump via `Debug.dumpHprofData(...)`.
+- **Shark (Smart Heap Analysis Reports for Kotlin):** Unlike older tools that loaded entire 200 MB+ heap files into gigabytes of JVM RAM, Shark streams `.hprof` binary records read-only over **Okio**, builds an indexed `HeapGraph`, computes the **shortest strong path from GC Roots** to every retained `KeyedWeakReference` (avoiding weak/soft edges), and applies **`AndroidReferenceMatchers`** to classify known AOSP/OEM leaks separately from app leaks.
+
+### 2. Android Studio Memory Profiler & Allocation Tracking
+- **Memory Breakdown Categories:**
+  - **Java:** Objects allocated from Kotlin/Java code on ART managed heap.
+  - **Native:** C/C++ allocations, JNI, and **Bitmap pixel buffers (Android 8.0+)**.
+  - **Graphics:** GPU/Surface/RenderThread buffers shared with the graphics system (`GraphicBuffer`).
+  - **Stack / Code / Others:** Thread stacks, compiled `.oat`/`.dex` code, and system shared mappings.
+- **Memory Allocation Tracking:** Record Kotlin/Java allocations (or native allocations via `heapprofd` on Android 10+) during a 5-second scroll or screen transition to spot **allocation churn** (thousands of temporary objects per second causing Young-Gen GC jank) versus **retained allocations** that stay live after leaving the screen.
+
+### 3. Heap Dump (`.hprof`), Heap Analysis & Eclipse MAT
+Whether you inspect a `.hprof` inside **Android Studio Heap Dump Inspector** or **Eclipse MAT (Memory Analyzer Tool)** (converting ART's format via `hprof-conv android.hprof standard.hprof` when needed):
+- **Shallow Size:** Memory consumed by the object itself (its primitive fields and reference pointers—e.g., an `ArrayList` wrapper is ~24–32 bytes shallow).
+- **Retained Size:** Memory that would be freed **if that object were garbage collected** (the object plus everything solely reachable through it).
+- **Dominator Tree:** Ranks objects by **Retained Size** so the top 5 rows immediately expose whether an `LruCache`, a leaked `Activity`, an oversized `Bitmap`, or a giant `HashMap` owns 70% of the heap.
+- **Path to GC Roots (Exclude Weak/Soft/Phantom):** Traces upward from a suspect instance to the exact `static` field, `Thread`, or `LoadedApk` keeping it alive.
+
+### 4. Leak Investigation Workflow (Step by Step)
+1. **Reproduce deterministically:** Write down the exact navigation sequence (e.g., Open Catalog → Open Frame Detail → Back × 5).
+2. **Profile on a realistic build:** Remember that LeakCanary runs in debug builds; for accurate allocation rates and native metrics, always verify on a **`profileable` release build** with R8 enabled.
+3. **Establish a baseline & Force GC:** Capture memory on the home screen after pressing **Force GC** (trash icon).
+4. **Repeat N cycles & compare before/after:** Enter and exit the suspect screen 5–10 times, return to Home, trigger **Force GC**, and compare retained object counts (`Instances` of `DetailActivity` should drop back to `0`—or at most `1` pending GC—and memory should **plateau**, not climb in a stair-step).
+5. **Inspect evidence & fix root cause:**
+   - Climbing `Activity`/`Fragment` instances → **Memory Leak** (trace shortest GC Root path in LeakCanary/Profiler).
+   - Flat Java heap + huge **Native / Graphics** spike → **Bitmaps / Render buffers** (check `Bitmap` dimensions and Coil/Glide caching).
+   - High stabilized Java heap with `0` leaked screens → **Oversized cache or loaded list** (bound `LruCache` or paginate with `Paging 3`).
+
+## Code example
+```kotlin
+import android.app.Application
+import leakcanary.AppWatcher
+import leakcanary.LeakCanary
+
+// Customizing LeakCanary & watching custom lifecycle objects (e.g., custom DI subcomponents or ExoPlayer)
+class MyApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        // Optional: tune retained threshold in debug builds for strict CI / local verification
+        LeakCanary.config = LeakCanary.config.copy(
+            retainedVisibleThreshold = 3
+        )
+    }
+
+    fun watchCustomScopedComponent(component: Any, label: String) {
+        // After this component should be dead (e.g., user logged out), tell AppWatcher to track it
+        AppWatcher.objectWatcher.expectWeaklyReachable(
+            watchedObject = component,
+            description = "$label should be garbage collected after logout"
+        )
+    }
+}
+```
+
+## Common mistakes & Best practices
+- **Treating every memory spike as a leak:** A smooth curve rising during image loading and dropping back down after leaving the screen is a **normal working set**, not a leak. Always test repeated open/close cycles + Force GC.
+- **Ignoring Native & Graphics rows in Android Studio Profiler:** Since Android 8.0, `Bitmap` pixels sit in **Native** memory (`malloc`/native allocations) or **Graphics** (`HARDWARE` bitmaps). A Java heap dump alone can miss a 150 MB native bitmap explosion unless you inspect Native Allocations or Bitmap previews.
+- **Trying to debug performance/allocation churn with LeakCanary active:** LeakCanary injects lifecycle watchers and intentionally runs extra work in debug builds; always separate leak verification (debug) from frame/allocation benchmarking (`profileable` release + R8).
+- **Manually calling `WeakReference` fixes without removing the registration:** Wrapping an `Activity` in `WeakReference` hides the LeakCanary warning while leaving a zombie listener registered forever—unregister the listener cleanly instead.
+
+## Internals & performance
+**Why `AppWatcher` waits before dumping:** Dumping an `.hprof` freezes the app process briefly (`fork` or stop-the-world suspension). LeakCanary batches checks (waiting 5 seconds and requiring 5 retained objects while the app is foregrounded, or 1 when backgrounded) so normal GC latency does not trigger false-positive heap dumps during smooth user interaction. In automated UI/CI tests, `leakcanary-android-instrumentation` (`FailTestOnLeakRunListener`) fails tests deterministically on any detected leak at the end of a test run.
+
+## Interview Q&A
+
+### Q54. How do you investigate excessive memory usage?
+
+I use an evidence-first **measure → isolate → classify → fix → verify** workflow rather than guessing:
+
+1. **Reproduce with a repeatable navigation sequence:** Run the exact journey (for example, opening and closing a heavy product-detail or checkout screen 5–10 times) while watching **Android Studio Memory Profiler** (checking **Java**, **Native**, and **Graphics** separately—critical because Android 8.0+ Bitmap pixels sit in native/graphics memory).
+2. **Compare before vs after + Force GC:** Take a baseline reading on the root screen, run multiple open/exit cycles, return to the root screen, trigger **Force GC**, and verify whether memory **plateaus** (healthy cache/working set) or **climbs in a stair-step** (retention leak).
+3. **Classify the root problem:**
+   - **True Memory Leak:** Use **LeakCanary** (backed by `KeyedWeakReference`, `ReferenceQueue`, and the Shark HPROF parser) or capture an `.hprof` Heap Dump in Android Studio or Eclipse MAT (`hprof-conv`). Sort the **Dominator Tree** by Retained Size and inspect Path to GC Roots (excluding weak/soft refs) to find which static field, singleton, `Handler`, coroutine scope, or listener pins dead `Activity`/`Fragment` instances.
+   - **Excessive Allocation Churn (GC Jank):** Record **Memory Allocation Tracking** (or Perfetto `heapprofd` on `profileable` release builds) to catch hot-loop allocations (`onDraw`, `LazyColumn` scroll, `Enum.values()`, unpooled buffers).
+   - **Oversized Cache or Assets (Non-Leak):** Inspect `Bitmap` dimensions/configs (`ARGB_8888` vs `RGB_565`/`HARDWARE`), `LruCache` byte caps, and unpaginated lists or raw JSON `ByteArray` buffers.
+4. **Fix and verify:** Apply the targeted fix (lifecycle cleanup, `inSampleSize`, bounded cache, or `Paging 3`) and re-run the multi-cycle memory test to confirm retained instances return to zero and PSS/RSS stabilizes.
+
+#### Simple Example
+```kotlin
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Debug
+import android.util.Log
+
+// Quick diagnostic snapshot comparing Java heap usage vs device memory class & Native heap
+fun logMemorySnapshot(context: Context, tag: String) {
+    val runtime = Runtime.getRuntime()
+    val usedJavaMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)
+    val maxJavaMb = runtime.maxMemory() / (1024 * 1024)
+    val nativeAllocatedMb = Debug.getNativeHeapAllocatedSize() / (1024 * 1024)
+
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    Log.d(
+        "MemAudit",
+        "[$tag] Java=${usedJavaMb}MB/${maxJavaMb}MB, Native=${nativeAllocatedMb}MB, MemClass=${am.memoryClass}MB"
+    )
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import leakcanary.AppWatcher
+
+// Tracking custom non-Activity scoped objects (e.g., an In-Memory Cart Session or Feature DI Scope)
+// so LeakCanary + Shark report exact GC Root paths if anything accidentally pins them after logout
+class SessionScopeManager {
+    private var currentSession: UserSessionComponent? = null
+
+    fun startSession(userId: String) {
+        currentSession = UserSessionComponent(userId)
+    }
+
+    fun endSession() {
+        val doomedSession = currentSession
+        currentSession = null
+        if (doomedSession != null) {
+            AppWatcher.objectWatcher.expectWeaklyReachable(
+                watchedObject = doomedSession,
+                description = "UserSessionComponent must be garbage collected after logout"
+            )
+        }
+    }
+}
+
+class UserSessionComponent(val userId: String)
+```
+
+#### Complex / Production Example
+```kotlin
+import leakcanary.LeakCanary
+import shark.HeapAnalysisSuccess
+import shark.LeakTrace
+
+// Production/CI Leak Investigation Pipeline:
+// Programmatically inspect Shark's HeapAnalysis results via EventListener (in debug/nightly builds)
+// to group leaks by signature, capture Retained Heap Size, and fail CI or alert feature teams!
+fun configureAutomatedSharkLeakReporting() {
+    LeakCanary.config = LeakCanary.config.copy(
+        onHeapAnalyzedListener = { heapAnalysis ->
+            when (heapAnalysis) {
+                is HeapAnalysisSuccess -> {
+                    val appLeaks = heapAnalysis.applicationLeaks
+                    appLeaks.forEach { leak ->
+                        val topTrace: LeakTrace = leak.leakTraces.first()
+                        val retainedKb = (topTrace.retainedHeapByteSize ?: 0) / 1024
+                        val suspectClass = topTrace.leakingObject.className
+                        // Send signature + retainedKb + shortest GC path to internal CI / Slack report
+                        reportInternalLeak(
+                            signature = leak.signature,
+                            suspect = suspectClass,
+                            retainedKb = retainedKb,
+                            traceSummary = topTrace.toString()
+                        )
+                    }
+                }
+                else -> Unit
+            }
+        }
+    )
+}
+
+private fun reportInternalLeak(signature: String, suspect: String, retainedKb: Int, traceSummary: String) {
+    // Upload structured leak diagnostics to team dashboard
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Answer (Q54)">
+"I investigate excessive memory usage systematically with a baseline-and-repeat test. First, I reproduce the navigation flow multiple times while watching Android Studio Memory Profiler across Java, Native, and Graphics—because modern Bitmaps live in Native/Graphics memory—then Force GC after exiting to check whether memory plateaus or climbs monotonically. If objects stay retained, I use LeakCanary (backed by `KeyedWeakReference` and the Shark HPROF parser) or capture an `.hprof` heap dump for Android Studio or MAT, sorting the Dominator Tree by Retained Size and tracing the shortest Path to GC Roots. If there is no leak, I use Allocation Tracking or `heapprofd` to distinguish temporary allocation churn from oversized `LruCache`s or un-downsampled bitmaps, fix the exact cause, and re-verify that memory stabilizes."
+</Callout>
+
+## Quick revision
+- **LeakCanary** = `AppWatcher` (`KeyedWeakReference` + `ReferenceQueue`) + **Shark** (Okio-streaming HPROF parser finding shortest strong GC Root path).
+- **Shallow Size** = object's own bytes; **Retained Size** = total bytes freed if that object is collected; **Dominator Tree** highlights the biggest retainers first.
+- Always separate **retention leaks** (climbing screen counts after Force GC) from **allocation churn** (Allocation Tracker / `heapprofd`) and **native/bitmap spikes**.
+- Inspect `.hprof` in Android Studio Profiler or Eclipse MAT (`hprof-conv` if needed).
+
+<QuickCheck
+  question={'In a Heap Dump Dominator Tree, why is Retained Size far more useful than Shallow Size when hunting excessive memory usage?'}
+  options={[
+    'Shallow Size only measures Native Heap C++ pointers',
+    'Retained Size shows the total memory across an object subgraph that would become eligible for GC if that single dominator object were freed',
+    'Retained Size ignores static GC Roots',
+    'Shallow Size includes all child Bitmap pixel arrays on Android 8+'
+  ]}
+  correctIndex={1}
+  explanation="An ArrayList or Activity object has a tiny Shallow Size (~32–200 bytes), yet its Retained Size can be tens of megabytes because it exclusively dominates thousands of child Views, adapters, and cached objects."
+/>
+
+## References
+- [LeakCanary — How It Works & Shark Architecture](https://square.github.io/leakcanary/fundamentals-how-leakcanary-works/)
+- [Inspect Your App's Memory Usage with Memory Profiler](https://developer.android.com/studio/profile/memory-profiler)
+- [Perfetto Native & Java Heap Profiling (`heapprofd`)](https://perfetto.dev/docs/data-sources/native-heap-profiler)

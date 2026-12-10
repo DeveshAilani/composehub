@@ -1,0 +1,149 @@
+export const meta = {
+  slug: 'destructuring-typealias-contracts',
+  title: 'Destructuring Declarations, Type Aliases & Kotlin Contracts',
+  module: '1-4-advanced-kotlin',
+  difficulty: 'intermediate',
+  estimatedMinutes: 9,
+  tags: ['destructuring', 'componentn', 'typealias', 'value-class', 'contracts', 'kotlin-2'],
+  prerequisites: ['data-enum-sealed', 'dsl-operators-infix'],
+  related: ['data-class-equals-hashcode-internals', 'jvm-bytecode-decompilation'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.4',
+  order: 7,
+}
+
+# Destructuring Declarations, Type Aliases & Kotlin Contracts
+
+## Concept
+Three language tools sharpen everyday Kotlin readability when used with precision: **Destructuring Declarations** (positional `component1()..componentN()` calls), **Type Aliases (`typealias`)** (zero-cost readability aliases, including **stable nested type aliases in Kotlin 2.3**), and **Kotlin Contracts** (compiler hints powering smart casts inside helpers like `isNullOrBlank()`).
+
+<Callout type="memory" title="Memory Hook: Positional Destructuring vs Zero-Safety Alias">
+- **`val (a, b) = obj`**: Compiles strictly by **position** (`obj.component1()`, `obj.component2()`), not by property name.
+- **`_` placeholder**: `val (_, b) = obj` skips calling `component1()` completely.
+- **`typealias UserId = Long`**: Adds **zero** compile-time separation from raw `Long` (`@JvmInline value class` adds real type safety).
+</Callout>
+
+## Why
+At scale across multi-module Android teams, bugs slip in when developers destructure `data class` models before a teammate inserts a new constructor field—silently swapping `firstName` and `lastName` without any compile error! Knowing how destructuring compiles, when to use `typealias` vs `@JvmInline value class`, and how `contract { }` informs smart casts keeps large codebases safe.
+
+## How it works
+
+### 1. Destructuring Declarations (`componentN()`)
+- Every `data class` auto-generates `operator fun component1()..componentN()` matching primary constructor property order.
+- Regular classes and interfaces can opt in via member or extension `operator fun component1()` (such as `Map.Entry` in `for ((key, value) in map)`).
+- Unused elements (`val (_, price) = item`) emit **zero call** to `component1()`.
+- **Positional refactor hazard**: Because `val (email, name) = user` maps purely by position, prepending `val id: String` to `data class User(val name: String, val email: String)` compiles quietly while binding `id` into `email`! Restrict positional destructuring to small fixed tuples (`Pair`, `Map.Entry`, `(key, value)`).
+
+### 2. Type Aliases (`typealias`) & Kotlin 2.3 Nested Type Aliases
+- **Zero bytecode trace**: `typealias ClickHandler = (String) -> Unit` erases completely at compile time into `Function1<String, Unit>`, creating no extra class and adding zero type isolation (`typealias UserId = Long` still accepts any raw `Long`).
+- **Nested type aliases (Stable in Kotlin 2.3)**: Historically, `typealias` was restricted to top-level declarations. Starting in **Kotlin 2.3.0**, nested type aliases declared directly inside classes, interfaces, and objects are **stable** (when they don't capture outer class type parameters), letting you scope aliases right where their domain lives!
+
+### 3. Kotlin Contracts (`kotlin.contracts`)
+Lets utility functions communicate post-conditions to the compiler's dataflow analyzer:
+- `returns(false) implies (this@isNullOrBlank != null)` powers smart casting after `if (!token.isNullOrBlank())`.
+- `callsInPlace(block, InvocationKind.EXACTLY_ONCE)` lets `run { ... }` or `synchronized(lock) { ... }` initialize a local `val` safely once.
+
+## Code example
+```kotlin
+import kotlin.contracts.ExperimentalContracts
+import kotlin.contracts.InvocationKind
+import kotlin.contracts.contract
+
+// 1. Custom `operator fun componentN()` for non-data classes
+class PrescriptionRange(val minPower: Double, val maxPower: Double, val step: Double) {
+    operator fun component1() = minPower
+    operator fun component2() = maxPower
+}
+
+// 2. Top-level & Kotlin 2.3 nested type aliases vs @JvmInline value class
+typealias CartAction = (sku: String, delta: Int) -> Unit
+
+class CatalogScreen {
+    // Stable in Kotlin 2.3: nested typealias scoped inside its owning class
+    typealias BrandFilter = Map<String, List<String>>
+}
+
+@JvmInline
+value class SkuId(val value: String) // Enforces real compile-time type safety
+
+fun demoDestructuringAndAlias(range: PrescriptionRange, onAction: CartAction) {
+    val (minP, maxP) = range              // Calls component1() and component2()
+    val (_, onlyMax) = range              // Skips component1() completely
+    println("Range: $minP..$maxP, max=$onlyMax")
+
+    val pairs = mapOf("Aviator" to 2, "Wayfarer" to 1)
+    for ((frame, count) in pairs) {
+        onAction(frame, count)
+    }
+}
+
+// 3. Custom Kotlin Contract enabling smart cast + guaranteed single init
+@OptIn(ExperimentalContracts::class)
+fun requireNonEmptyToken(token: String?): Boolean {
+    contract {
+        returns(true) implies (token != null)
+    }
+    return !token.isNullOrBlank()
+}
+
+@OptIn(ExperimentalContracts::class)
+inline fun <T> measureOnce(block: () -> T): T {
+    contract {
+        callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+    }
+    return block()
+}
+
+fun callerExample(rawToken: String?) {
+    if (requireNonEmptyToken(rawToken)) {
+        println(rawToken.length) // Smart-cast to non-null String via Contract
+    }
+
+    val initializedResult: String
+    measureOnce {
+        initializedResult = "Ready" // Allowed via InvocationKind.EXACTLY_ONCE
+    }
+    println(initializedResult)
+}
+```
+
+## Real-world Compose UI pattern
+In Compose screens, shortening long callback signatures with `typealias FilterSelectCallback = (FilterCategory, List<FilterChip>, Boolean) -> Unit` keeps composables readable, while domain identifiers (`SkuId`, `StoreId`) use `@JvmInline value class` (stable since 1.5) so ID mix-ups fail at compile time.
+
+<Callout type="takeaway" title="Key Summary: Destructuring Pitfalls & typealias vs value class">
+Destructuring (`val (a, b) = user`) compiles positionally to `component1()` and `component2()`, not by variable name—so inserting a constructor property in a `data class` silently shifts bindings. Avoid destructuring multi-field domain models. Remember too that `typealias` (now nestable inside classes/objects in Kotlin 2.3) is a zero-cost alias with no type protection, whereas `@JvmInline value class` enforces compile-time type boundaries.
+</Callout>
+
+## Common mistakes & Best practices
+- **Destructuring multi-field domain `data class`es (`val (id, name, email) = user`)**: Breaks silently if someone inserts or reorders properties. Use `user.email` directly on domain objects with 3+ properties.
+- **Expecting `typealias OrderId = Long` to catch ID mix-ups**: Zero compile error when passing a raw `Long` or `UserId`.
+- **Writing an inaccurate `contract`**: The compiler trusts `contract` claims unconditionally—if your implementation violates the promise, callers crash with runtime NPEs.
+
+## Internals & performance
+- `typealias` generates **zero classes and zero overhead** in `.class` / `.dex`.
+- Skipping unused destructured components with `_` emits **no call** to that `componentN()` function.
+
+## Quick revision
+- Destructuring = positional `component1()`, `component2()` (skip unused with `_`; avoid on big `data class`es).
+- `typealias` = zero-safety readability alias (nestable inside classes/objects stably in Kotlin 2.3); use `@JvmInline value class` for real type safety.
+- `contract { ... }` = compile-time smart casts + `InvocationKind.EXACTLY_ONCE` definite-assignment guarantees.
+
+<QuickCheck
+  question={'A teammate changes `data class Name(val first: String, val last: String)` to `data class Name(val title: String, val first: String, val last: String)`. Existing caller code says `val (first, last) = name`. What happens?'}
+  options={[
+    "Compile error: destructured variable `first` no longer matches property 1",
+    "Runtime ClassCastException",
+    "Compiles silently, and `first` receives `name.title` while `last` receives `name.first`",
+    "Destructuring automatically skips `title` by variable name matching"
+  ]}
+  correctIndex={2}
+  explanation="Destructuring compiles strictly by position (`component1()`, `component2()`), not by variable name—one of the main reasons engineers avoid destructuring large data classes."
+/>
+
+## References
+- [Destructuring Declarations](https://kotlinlang.org/docs/destructuring-declarations.html)
+- [Type Aliases & Kotlin 2.3 Nested Aliases](https://kotlinlang.org/docs/type-aliases.html)
+- [Kotlin Contracts](https://kotlinlang.org/docs/whatsnew13.html#contracts)

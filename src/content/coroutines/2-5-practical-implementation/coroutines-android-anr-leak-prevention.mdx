@@ -1,0 +1,124 @@
+export const meta = {
+  slug: 'coroutines-android-anr-leak-prevention',
+  title: 'Main-Safety, Avoiding ANRs, Memory Leaks & GlobalScope Traps',
+  module: '2-5-practical-implementation',
+  difficulty: 'intermediate',
+  estimatedMinutes: 8,
+  tags: ['android', 'main-safety', 'anr', 'memory-leaks', 'globalscope', 'best-practices'],
+  prerequisites: ['coroutines-android-lifecycle-scopes', 'coroutines-dispatchers-scheduler'],
+  related: ['coroutines-testing-scheduler', 'coroutines-limited-parallelism'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.5',
+  order: 4,
+}
+
+# Main-Safety, Avoiding ANRs, Memory Leaks & `GlobalScope` Traps
+
+## Concept
+Two architectural rules keep Android apps jank-free and leak-free:
+1. **Main-Safety**: Every `suspend` function you expose must be safe to call from `Dispatchers.Main`—delegating heavy CPU or blocking I/O work internally with injected `withContext(...)`.
+2. **Avoid `GlobalScope`**: Bind every coroutine to a structured lifecycle (`viewModelScope`, `lifecycleScope`, or an injected `@ApplicationScope`), preventing `Activity`/`ViewModel` leaks and untestable background execution.
+
+<Callout type="memory" title="Memory Hook: Don't Leak Context, Don't Block Main">
+1. **Main-safe `suspend` function**: Caller launches on `viewModelScope`; repository switches internally with `withContext(ioDispatcher)`.
+2. **Never capture `View`/`Activity` inside `GlobalScope`**: Causes long-lived memory leaks and state-loss crashes.
+3. **Inject `CoroutineDispatcher`s**: Hardcoding `Dispatchers.IO` breaks deterministic virtual-time unit tests.
+</Callout>
+
+## Why
+Using `GlobalScope` for quick background jobs captures `this@ProductActivity` across slow retries, leaking the entire View hierarchy or throwing `IllegalStateException` after `onSaveInstanceState`. Meanwhile, doing heavy JSON parsing or `SharedPreferences.commit()` directly inside `viewModelScope.launch` blocks `Dispatchers.Main.immediate`, causing dropped frames and ANRs.
+
+## How it works
+1. **Main-Safety Ownership**:
+   - ViewModels launch on `viewModelScope` (`Dispatchers.Main.immediate`) and rely on repositories to switch dispatchers internally (`withContext(ioDispatcher)` / `withContext(defaultDispatcher)`).
+   - Retrofit `suspend` functions (OkHttp pool) and Room `@Dao suspend` queries (Room query executor) are already main-safe out of the box—only wrap extra CPU mapping in `Dispatchers.Default`.
+2. **Injected `@ApplicationScope` vs `GlobalScope` vs `WorkManager`**:
+   - Marked `@DelicateCoroutinesApi`, `GlobalScope` has no `Job` parent, cannot cancel on logout, and bypasses `runTest`.
+   - For in-process tasks that should outlive one screen (e.g., cache warmup or analytics), inject an explicit `CoroutineScope(SupervisorJob() + defaultDispatcher)`.
+   - For critical uploads or order syncs that must survive OS **process death**, use **`WorkManager` (`CoroutineWorker`)**.
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+// Bad: GlobalScope leaks Activity + hardcoded dispatchers hinder tests
+class BadRepository {
+    @OptIn(DelicateCoroutinesApi::class)
+    fun fireAndForget(activity: Any) {
+        GlobalScope.launch(Dispatchers.IO) {
+            delay(10_000)
+            println("Leaked $activity for 10 seconds")
+        }
+    }
+}
+
+// Good: injected dispatchers + main-safe repository + injected ApplicationScope
+class CatalogRepository(
+    private val api: ProductApi,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val defaultDispatcher: CoroutineDispatcher,
+    private val externalScope: CoroutineScope
+) {
+    suspend fun searchAndSort(query: String): List<Product> {
+        val raw = withContext(ioDispatcher) { api.search(query) }
+        return withContext(defaultDispatcher) {
+            raw.sortedBy { it.price }
+        }
+    }
+
+    fun trackConversionAsync(productId: Long) {
+        externalScope.launch {
+            api.sendAnalytics(productId)
+        }
+    }
+}
+
+data class Product(val id: Long, val price: Int)
+interface ProductApi {
+    suspend fun search(q: String): List<Product>
+    suspend fun sendAnalytics(id: Long)
+}
+```
+
+## Real-world Android scenario
+When a shopper taps `"Place Order"` and immediately navigates away, `viewModelScope` cancels UI coroutines—so delegating confirmation persistence to an injected `@ApplicationScope` repository ensures in-flight confirmation finishes cleanly while remaining controllable in unit tests, and `WorkManager` handles durable offline retry across process termination.
+
+## Common mistakes & best practices
+- **Launching `GlobalScope` for analytics or cleanup**: Cannot be cancelled cleanly and escapes test schedulers.
+- **Wrapping every Retrofit/Room `suspend` call in redundant `withContext(Dispatchers.IO)`**: Both already run asynchronously off the Main thread internally.
+- **Synchronous fast-path bursts on `Main.immediate`**: Calling 50 cached `suspend` functions back-to-back without yielding runs all 50 inside one UI frame; offload heavy loops to `Dispatchers.Default`.
+
+## Internals & performance
+Injecting `CoroutineDispatcher`s (for instance via `@IoDispatcher` / `@DefaultDispatcher` qualifiers) incurs zero runtime cost while letting unit tests swap in `StandardTestDispatcher` for deterministic millisecond verification.
+
+## Quick revision
+- Main-Safety: repositories own `withContext(ioDispatcher / defaultDispatcher)`, ViewModels stay clean.
+- Never use `GlobalScope`—use `viewModelScope`, `lifecycleScope`, injected `@ApplicationScope`, or `WorkManager`.
+- Inject dispatchers for testability with `runTest`.
+- Retrofit and Room `suspend` functions are already main-safe.
+
+<QuickCheck
+  question={'A ViewModel needs to save a user prescription upload reliably EVEN if the user immediately closes the app and Android kills the process. What should you use?'}
+  options={[
+    'GlobalScope.launch(Dispatchers.IO)',
+    'viewModelScope.launch(NonCancellable)',
+    'WorkManager (CoroutineWorker)',
+    'lifecycleScope.launch(Dispatchers.Unconfined)'
+  ]}
+  correctIndex={2}
+  explanation="All in-process CoroutineScopes (viewModelScope, GlobalScope, ApplicationScope) die when Android kills the app process. Only WorkManager persists work to disk and guarantees execution across process death."
+/>
+
+## References
+- [Coroutines Best Practices on Android](https://developer.android.com/kotlin/coroutines/coroutines-best-practices)
+- [WorkManager CoroutineWorker](https://developer.android.com/topic/libraries/architecture/workmanager/advanced/coroutineworker)

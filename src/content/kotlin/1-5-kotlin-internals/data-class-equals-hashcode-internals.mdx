@@ -1,0 +1,139 @@
+export const meta = {
+  slug: 'data-class-equals-hashcode-internals',
+  title: 'data class Bytecode, copy$default & equals()/hashCode() Internals',
+  module: '1-5-kotlin-internals',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['data-class', 'equals', 'hashcode', 'copy-default', 'hashmap', 'consistent-copy'],
+  prerequisites: ['data-enum-sealed', 'jvm-bytecode-decompilation'],
+  related: ['jvm-art-memory-allocation', 'destructuring-typealias-contracts', 'kotlin-basics-variables'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.5',
+  order: 4,
+}
+
+# `data class` Bytecode, `copy$default` & `equals()`/`hashCode()` Internals
+
+## Concept
+Jetpack Compose `UiState`, Room entities, and network DTOs rely heavily on `data class`. At the bytecode level, senior Android engineers should understand **`copy$default` bitmasks**, the **`equals()` / `hashCode()` contract** (also underlying `==` structural equality from `1.1`), **`IntArray` reference-equality bugs**, **`HashMap` mutable-key corruption**, and Kotlin 2.0.20+/2.1's **`@ConsistentCopyVisibility` constructor guard**.
+
+<Callout type="memory" title="Memory Hook: 5 Synthesized Methods + 4 Senior Traps">
+- **Generated (Primary Constructor ONLY)**: `equals`, `hashCode` (`31 * acc + hash`), `toString`, `componentN`, `copy` + **`copy$default` bitmask**.
+- **Trap 1**: Body `var` properties are excluded from `equals()`/`hashCode()`.
+- **Trap 2**: `IntArray` / `Array<T>` inside `data class` compares references unless overridden with `contentEquals()`.
+- **Trap 3**: Mutating a `var` key inside `HashMap`/`HashSet` strands the entry in the wrong bucket.
+- **Trap 4**: A `private constructor` still emits a `public copy()` unless `@ConsistentCopyVisibility` is applied.
+</Callout>
+
+## Why
+Two silent Android production bugs trace straight back to `data class` internals:
+1. Putting a `ByteArray` or `IntArray` inside a Compose `UiState` breaks `StateFlow` deduplication (`distinctUntilChanged` uses `equals()`), triggering needless recompositions because JVM arrays compare pointer references.
+2. Adding a `private constructor` to enforce validation (`Email private constructor(val raw: String)`) leaves a `public copy()` loophole unless `@ConsistentCopyVisibility` restricts it.
+
+## How it works
+
+### 1. Exact `equals()` and `hashCode()` Contract
+- **`equals()` rules**: Reflexive, Symmetric (`a == b` and `b == a` match), Transitive, Consistent, Non-null (`a == null` is `false`).
+- **`hashCode()` rule**: Whenever `a == b` is `true`, **`a.hashCode() == b.hashCode()` MUST hold** (the reverse isn't required—distinct objects may collide).
+- Generated `hashCode()` accumulates fields as `result = (result * 31) + (prop?.hashCode() ?: 0)` (odd prime `31` spreads buckets cleanly and JIT compiles `31 * x` to `(x shl 5) - x`).
+
+### 2. Array Equality Trap Inside `data class`
+Generated `equals()` calls `Intrinsics.areEqual(this.bytes, other.bytes)` → `Object.equals()` on JVM arrays (pointer comparison!). Two distinct arrays with identical bytes make `Packet(intArrayOf(1, 2)) == Packet(intArrayOf(1, 2))` return **`false`**. Always override `equals` and `hashCode` with `contentEquals()` / `contentHashCode()`, or wrap in an immutable `List`.
+
+### 3. `copy()` & `copy$default` Bitmask Bytecode
+`copy()` compiles to `copy(...)` plus synthetic `copy$default(Frame self, String sku, int price, int mask, Object handler)`. Calling `frame.copy(price = 2500)` passes `mask = 1` (`0b01`), signaling `copy$default` to keep `sku = self.sku` and substitute the new `price`.
+
+### 4. `@ConsistentCopyVisibility` (Kotlin 2.0.20+ / 2.1+)
+Historically, `data class Email private constructor(val address: String)` still leaked a **`public` `copy()`** method allowing callers to bypass validation. Annotating **`@ConsistentCopyVisibility`** (or compiler flag `-Xconsistent-data-class-copy-visibility`) aligns `copy()` visibility with the primary constructor's `private` visibility.
+
+<KotlinDiagram
+  type="data-class-equals-internals"
+  caption="Click through Bytecode Methods, Array == Trap, HashMap Key Trap, and Copy Visibility."
+/>
+
+## Code example
+```kotlin
+// 1. Array property bug + proper contentEquals/contentHashCode override
+data class FrameHistogram(
+    val frameId: String,
+    val bins: IntArray
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is FrameHistogram) return false
+        return frameId == other.frameId && bins.contentEquals(other.bins)
+    }
+
+    override fun hashCode(): Int {
+        var result = frameId.hashCode()
+        result = 31 * result + bins.contentHashCode()
+        return result
+    }
+}
+
+// 2. HashMap corruption when mutating `var` inside a key
+data class MutableBucketKey(var code: Int)
+
+fun hashMapCorruptionDemo() {
+    val map = HashMap<MutableBucketKey, String>()
+    val key = MutableBucketKey(101)
+    map[key] = "Ray-Ban"
+
+    key.code = 202 // Changes hashCode() AFTER insertion!
+    println(map[key])                     // null! Lookup hashes 202 while entry sits in hash(101)
+    println(map.containsValue("Ray-Ban")) // true! Entry orphaned inside map
+}
+
+// 3. Locking validated private constructors with @ConsistentCopyVisibility
+@ConsistentCopyVisibility
+data class ValidatedDiscount private constructor(val percent: Int) {
+    companion object {
+        fun of(raw: Int): ValidatedDiscount {
+            require(raw in 1..80) { "Invalid discount: $raw%" }
+            return ValidatedDiscount(raw)
+        }
+    }
+}
+```
+
+## Real-world Compose & StateFlow deduplication
+When a sensor or camera screen stores raw histogram arrays inside a `data class UiState`, forgetting to override `equals`/`hashCode` prevents `StateFlow` from deduplicating identical frames—triggering continuous Compose recompositions every tick until `contentEquals`/`contentHashCode` or an immutable `List` is used.
+
+<Callout type="takeaway" title="Key Summary: data class Equality & Visibility Traps">
+`data class` generates `equals`, `hashCode`, `toString`, `componentN`, and `copy$default` solely from primary constructor properties. Watch three production traps: arrays inside `data class` compare references unless overridden with `contentEquals`/`contentHashCode`, mutating `var` keys corrupts `HashMap` lookups, and `private constructor` leaks a public `copy()` without `@ConsistentCopyVisibility`.
+</Callout>
+
+## Common mistakes & Best practices
+- **Overriding `equals()` without `hashCode()`**: Breaks `HashMap`, `HashSet`, and `.distinct()` whenever two equal objects produce different hash buckets.
+- **Attempting `open data class`**: Disallowed because subclassing breaks symmetric `equals()` across parent/child types (though a `data class` can inherit a `sealed class` or implement interfaces).
+- **Declaring `var` inside `data class` models**: Breaks Compose stability inference, thread safety, and hash map invariants.
+
+## Internals & performance
+- Note that **`hashCode()` is not cached** on `data class`es—it recomputes across all fields on every map lookup. For large composite keys used frequently in hot maps, consider small primitive/`String` keys or cached hashes on regular classes.
+- `copy$default` inspects bitmask `(mask & (1 shl index)) != 0` to copy omitted properties straight from `this` without allocating wrapper objects.
+
+## Quick revision
+- Synthesizes 5 methods + `copy$default` bitmask from **primary constructor** properties only.
+- `31` in `hashCode()` = odd prime compiling cleanly to `(x << 5) - x`.
+- Array properties require manual `contentEquals()` / `contentHashCode()` overrides.
+- Keep `HashMap` keys immutable (`val`); guard `private constructor` with `@ConsistentCopyVisibility`.
+
+<QuickCheck
+  question={'You put `val k = Key(1)` (`data class Key(var id: Int)`) as a key in a `HashMap`, mutate `k.id = 2`, and call `map[k]`. What happens?'}
+  options={[
+    "HashMap re-hashes keys automatically on property mutation and returns the value",
+    "Throws ConcurrentModificationException",
+    "`map[k]` returns `null` because the lookup hashes `2` while the entry remains orphaned inside bucket `hash(1)`",
+    "Kotlin forbids `var` properties inside `data class` at compile time"
+  ]}
+  correctIndex={2}
+  explanation="`HashMap` stores the entry under `hash(1)`. Mutating `k.id` shifts future `hashCode()` calls to `hash(2)`, stranding the entry in the original bucket."
+/>
+
+## References
+- [Data Classes (Official Kotlin Docs)](https://kotlinlang.org/docs/data-classes.html)
+- [Consistent Copy Visibility](https://kotlinlang.org/docs/whatsnew2020.html#consistent-copy-visibility)
+- [equals & hashCode Contracts](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin/-any/equals.html)

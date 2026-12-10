@@ -1,0 +1,134 @@
+export const meta = {
+  slug: 'process-death-restoration',
+  title: 'Process Death & State Restoration: SavedStateHandle & UDF',
+  module: '9-3-compose-state-management',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['process-death', 'savedstatehandle', 'remembersaveable', 'restoration', 'bundle'],
+  prerequisites: ['remember-saveable', 'mvvm-viewmodel'],
+  related: ['room-datastore-persistence', 'advanced-scenarios'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.3',
+  order: 5,
+}
+
+# Process Death & State Restoration: `SavedStateHandle`, `rememberSaveable` & UDF
+
+## Concept
+**Process death** occurs when Android kills a backgrounded app process to reclaim memory. When the user returns via Recents, Android restarts the process from scratch and hands back the saved `Bundle` to Activities, `SavedStateHandle`s, and `rememberSaveable` registries.
+
+## Why
+Testing only screen rotation hides state-loss bugs because rotation keeps the app process and in-memory singletons alive. Supporting true process-death restoration ensures checkout forms, active filters, and scroll positions survive low-memory background kills.
+
+## How it works
+
+### What Survives Process Death?
+| Component | Survives Process Death? | Mechanism |
+|---|---|---|
+| Plain `remember { ... }` | No | Cleared with composition |
+| `rememberSaveable { ... }` | Yes | `SavedStateRegistry` → `Bundle` |
+| Plain `ViewModel` properties (`StateFlow`) | No | Destroyed with process RAM |
+| `SavedStateHandle` (`getStateFlow` / `saveable`) | Yes | ViewModel `Bundle` persistence |
+| Room / DataStore | Yes | Durable SQLite / disk files |
+
+### `ViewModel` + `SavedStateHandle` (`getStateFlow` & `.saveable`)
+```kotlin
+@HiltViewModel
+class ProductDetailViewModel @Inject constructor(
+    private val repository: ProductRepository,
+    private val savedStateHandle: SavedStateHandle
+) : ViewModel() {
+
+    companion object {
+        private const val KEY_PRODUCT_ID = "productId"
+        private const val KEY_SELECTED_FRAME_COLOR = "selectedColor"
+    }
+
+    // Survives process death automatically as StateFlow
+    val selectedColor: StateFlow<String> = savedStateHandle.getStateFlow(
+        key = KEY_SELECTED_FRAME_COLOR,
+        initialValue = "Matte Black"
+    )
+
+    // Or Compose Saver integration directly inside ViewModel (lifecycle-viewmodel-compose)
+    @OptIn(SavedStateHandleSaveableApi::class)
+    var couponInput by savedStateHandle.saveable { mutableStateOf("") }
+        private set
+
+    val product: StateFlow<UiState> = savedStateHandle
+        .getStateFlow(KEY_PRODUCT_ID, -1L)
+        .flatMapLatest { id -> repository.observeProduct(id) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState.Loading)
+
+    fun selectColor(color: String) {
+        savedStateHandle[KEY_SELECTED_FRAME_COLOR] = color
+    }
+
+    fun updateCoupon(text: String) {
+        couponInput = text
+    }
+}
+```
+
+### Restoring `LazyListState` & Complex Forms
+```kotlin
+@Composable
+fun ProductCatalogRestoration(products: List<Product>) {
+    // rememberLazyListState internally uses rememberSaveable with LazyListState.Saver,
+    // persisting firstVisibleItemIndex + firstVisibleItemScrollOffset automatically!
+    val listState = rememberLazyListState()
+
+    LazyColumn(state = listState) {
+        items(products, key = { it.id }) { product ->
+            ProductCard(product)
+        }
+    }
+}
+```
+
+> **Note:** If `products` starts empty while loading asynchronously after process death, `LazyColumn` only applies restored scroll offsets once items appear—keep stable `key`s and restore/hold loading cleanly until cached Room items emit!
+
+## Lenskart-inspired scenario
+- **Product detail:** User picks `"Matte Gold"`, backgrounds the app for two hours, Android kills the process, user returns → `SavedStateHandle` restores `productId` and `"Matte Gold"` while Room + Retrofit reload product details.
+- **Checkout form:** Small user inputs survive in `rememberSaveable` / `SavedStateHandle`, while cart line items survive in Room so `Bundle` size stays well under 1 MB.
+
+## Common mistakes
+- **Testing only with device rotation:** Always test process death explicitly by pressing **Home** (so `onSaveInstanceState` runs!) and executing `adb shell am kill <packageName>` (or using Android Studio's **Logcat / Device Explorer → Kill Process**).
+- **Saving entire product lists or `Bitmap`s in `SavedStateHandle`:** Causes `TransactionTooLargeException` during backgrounding. Persist only keys/IDs in `SavedStateHandle` and reload lists from Room.
+- **Assuming `Singletons` or `object` caches survive process death:** All static/DI singletons reinitialize cleanly from zero after process death—rehydrate session state from DataStore/Room.
+
+## Internals & performance
+```text
+Process-death restoration sequence:
+  1. OS forks fresh Zygote process -> Application.onCreate() -> Hilt SingletonComponent created
+  2. Activity.onCreate(savedInstanceState) -> SavedStateRegistry restored from disk-backed Parcel
+  3. NavController restores back stack entries + route arguments
+  4. ViewModel recreated with SavedStateHandle holding saved Bundle keys
+  5. Compose restores rememberSaveable slots + renders UI
+```
+
+## Quick revision
+- `remember` and plain `ViewModel` RAM fields do **not** survive OS process death.
+- Persist lightweight IDs, queries, and selections in `rememberSaveable` or `SavedStateHandle` (`getStateFlow` / `saveable`).
+- Persist durable domain records (cart, wishlist, catalog cache) in Room or DataStore.
+- Test process death by backgrounding first (`Home`), then running `adb shell am kill <packageName>`.
+
+<QuickCheck
+  question="Which adb command reliably simulates Android OS background process death while testing state restoration?"
+  options={[
+    "adb reboot",
+    "Background the app first (Home button), then run adb shell am kill <packageName>",
+    "adb uninstall <packageName>",
+    "Rotate the device twice"
+  ]}
+  correctIndex={1}
+  explanation="Pressing Home puts the app in background (saving its SavedState Bundle), and adb shell am kill terminates the cached process so returning via Recents triggers full process-death restoration."
+/>
+
+## References
+- [SavedStateHandle & Compose](https://developer.android.com/topic/libraries/architecture/viewmodel/viewmodel-savedstate)
+- [Saving UI state in Compose](https://developer.android.com/develop/ui/compose/state-saving)
+- [Save UI states](https://developer.android.com/topic/libraries/architecture/saving-states)

@@ -1,0 +1,308 @@
+export const meta = {
+  slug: 'apk-aab-optimization-size-reduction',
+  title: 'APK vs AAB Optimization, Splits, Resources & Size Reduction',
+  module: '10-4-apk-aab-optimization',
+  difficulty: 'advanced',
+  estimatedMinutes: 17,
+  tags: [
+    'apk',
+    'aab',
+    'app-bundle',
+    'size-optimization',
+    'abi-splits',
+    'dynamic-feature',
+    'webp',
+    '16kb-alignment',
+    'apkanalyzer',
+    'q55',
+  ],
+  prerequisites: ['r8-proguard-shrinking-obfuscation-rules', 'android-ndk-jni-native-bridges'],
+  related: [
+    'security-keystore-tink-ssl-owasp',
+    'perf-app-startup-baseline-profiles',
+    'security-apk-interview-prep',
+  ],
+  isImportant: true,
+  interviewQuestions: ['Q55'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 10',
+  guideTopic: '10.4',
+  order: 1,
+}
+
+# APK vs AAB Optimization, Splits, Resources & Size Reduction
+
+## Concept
+Reducing an Android app's download and install size means stripping everything a specific user's phone will never execute or render. Moving from a monolithic **APK** to an **Android App Bundle (`.aab`)** lets Google Play generate tailored **split APKs** per CPU ABI, screen density, and language, while **R8 shrinking**, WebP/AVIF media, dependency trimming, and **Dynamic Feature Modules** cut remaining bloat.
+
+<Callout type="memory" title="Binary Size Optimization Anchors">
+- **Measure before cutting:** Inspect `Raw File Size` vs `Download Size` in **APK Analyzer** or `bundletool get-size total`—never optimize a debug APK.
+- **AAB splits by 3 axes:** ABI (`arm64-v8a`), screen density (`xxhdpi`), and language (`en`/`hi`), cutting user downloads by ~15–35% automatically.
+- **Big four bloat culprits:** Duplicate native `.so` ABIs, uncompressed raster PNG/Lottie assets, unused translations (`resourceConfigurations`), and bloated transitive libraries.
+- **Android 15+ 16 KB alignment:** Native `.so` libraries require **AGP 8.5.1+** + **NDK r28+** + `useLegacyPackaging = false` for 16 KB ELF page alignment (`PAGE_ALIGNMENT_16K`).
+</Callout>
+
+## Why
+Every extra 6 MB in APK download size measurably drops Play Store install conversion rates—especially on cellular networks and budget 32 GB / 64 GB devices where users uninstall heavy apps first. Even more importantly, oversized primary DEX files and unaligned native binaries slow down app startup (`Q52`) and risk Google Play rejections once 16 KB page alignment and target SDK policies take effect.
+
+## How it works
+
+### 1. APK vs AAB (Universal Package vs Play Split APKs)
+- **Universal APK (`.apk`):** A single installable ZIP containing every CPU architecture (`arm64-v8a`, `armeabi-v7a`, `x86_64`), every density bucket (`mdpi`..`xxxhdpi`), and all 70+ library translations. Users download dead binaries meant for other devices.
+- **Android App Bundle (`.aab`):** A publishing archive uploaded to Google Play (or inspected locally with `bundletool`). Play's Dynamic Delivery runs `bundletool` on Google's servers to serve a slim **base APK** plus matching **config split APKs** containing only the user's exact ABI, density, and locale—requiring **Play App Signing**.
+
+### 2. APK Structure (Anatomy of the ZIP Archive)
+Inspecting any generated APK reveals six core components:
+
+| Entry | Purpose | Common Size Culprit |
+| :--- | :--- | :--- |
+| **`classes*.dex`** | Compiled Kotlin/Java bytecode (Dalvik/ART DEX format) | Unused transitive dependencies; R8 disabled |
+| **`resources.arsc`** | Compiled binary lookup table mapping `R.*` IDs to strings/configs | Unfiltered 70+ Material/Play Services locale strings |
+| **`res/`** | Compiled XML layouts, drawables, fonts, raw resources | Multi-density PNGs, large raw JSON/Lottie files |
+| **`assets/`** | Raw uncompiled files accessed via `AssetManager` | Embedded offline videos, fonts, ML models (`shrinkResources` ignores `assets/`!) |
+| **`lib/<abi>/*.so`** | Native C/C++/Rust shared libraries | Unfiltered `x86`/`x86_64` ABIs or unmaintained 3rd-party SDKs |
+| **`META-INF/` + `AndroidManifest.xml`** | Binary manifest + v1 metadata (v2/v3 signing lives in Signing Block) | Negligible (~KB) |
+
+### 3. DEX Files (64K Limit, D8 Desugaring & Multidex)
+A single `.dex` file addresses up to `65,536` (`64K`) method references. Modern **D8/R8** compiles Java 8+/17 bytecode features (like `java.time` via **core library desugaring**) into DEX files using native multidex on Android 5.0+ (`minSdk >= 21`).
+- Enabling **R8 Full Mode** (`isMinifyEnabled = true`) deletes unreachable library methods, merges single-implementation classes, and shrinks `.dex` method counts and string pools—often collapsing 5–6 DEX files down to 1–2.
+- Pairing R8 with **Startup Profiles** (`Q52`) clusters critical startup code tightly into `classes.dex` for faster cold boot.
+
+### 4. Resource Optimization & Image Compression
+- **Locale filtering (`resourceConfigurations`):** Play Services, AppCompat, and Material ship dozens of translations you may not support. Declaring `androidResources { localeFilters += listOf("en", "hi") }` (or `resourceConfigurations += ...`) drops unused strings from `resources.arsc` even in local APKs.
+- **`VectorDrawable` over raster PNGs:** Replace icons and flat illustrations with XML **`VectorDrawable`** (or Compose `ImageVector`) so one tiny `< 2 KB` file scales cleanly across all densities instead of 5 PNG copies.
+- **WebP & AVIF compression:** Convert large opaque/alpha raster illustrations to lossy/lossless **WebP** (~25–35% smaller than PNG/JPEG) or **AVIF** (natively decoded on Android 12+). Move heavy optional onboarding videos, full-bleed promotional banners, and large Lottie animations off the APK to **CDN fetch + Coil disk cache**.
+- **Resource shrinking:** Set `isShrinkResources = true` alongside R8 (`android.r8.optimizedResourceShrinking=true` in AGP 8.12+ / default in AGP 9+). Remember `shrinkResources` does **not** delete unused files in `assets/`—audit `assets/` manually!
+
+### 5. ABI Splits, Packaging & Android 15+ 16 KB Page Alignment
+Native `.so` libraries often dominate app size:
+- **Filter or split ABIs:** Ensure Google Play ships only `arm64-v8a` / `armeabi-v7a` via AAB (`android.bundle.abi.enableSplit = true`), or for sideloaded APKs configure `ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }` (excluding `x86` / `x86_64` emulator ABIs in release). Watch out for **transitive SDKs** bundling stale `.so` files across all four ABIs!
+- **Android 15+ 16 KB memory page alignment:** Android 15+ supports devices with **16 KB kernel memory pages** instead of 4 KB, requiring native `.so` binaries targeting Play (`targetSdk 35+`) to align ELF `PT_LOAD` segments to `16 KB` boundaries:
+  - Upgrade to **AGP `8.5.1+`** and **NDK `r28+`** (or pass `-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON` on NDK r27).
+  - Set `packaging.jniLibs.useLegacyPackaging = false` so AGP keeps `.so` files uncompressed and aligned to 16 KB inside the APK/AAB (`PAGE_ALIGNMENT_16K` in `bundletool dump config`).
+  - **Size vs performance trade-off:** Uncompressed 16 KB-aligned `.so` libraries add tiny zero-padding inside the raw APK (`Download Size` remains small thanks to Google Play's Brotli/gzip compression over the wire), while eliminating APK extraction copies on user flash storage (`Install Size` shrinks!).
+
+### 6. Dynamic Feature Modules (Play Feature Delivery)
+For bulky, infrequently used features—such as AR product try-on, video KYC, document/ID OCR, or merchant admin dashboards—extract them into **Dynamic Feature Modules** (`com.android.dynamic-feature`):
+- Set `deliveryType = install-time` (or **`on-demand`** / `conditional` by country/RAM/API level).
+- Download on demand via **`SplitInstallManager`** (`play:feature-delivery-ktx`) with `SplitCompat.installActivity(context)` so newly downloaded classes and resources become immediately accessible.
+- **Architectural caveat:** Dynamic feature modules invert Gradle dependency direction (`:feature_ar` depends on `:app`), complicating Dagger/Hilt graphs (requiring component dependencies instead of subcomponents). Only extract modules saving **multiple megabytes** (heavy native SDKs, ML models, large assets).
+
+### 7. Dependency Optimization & APK Size Analysis
+- **Eliminate duplicate libraries:** Run `./gradlew :app:dependencies --configuration releaseRuntimeClasspath` to spot overlapping JSON parsers (Gson + Moshi + Kotlinx Serialization), dual image loaders (Glide + Coil), or bloated transitive packages (full `guava` instead of `listenablefuture`, `play-services` umbrella dependency instead of granular `play-services-auth`). Exclude redundant transitives carefully (`exclude(group = ..., module = ...)`).
+- **APK Analyzer & `apkanalyzer` CLI:** Open **Build > Analyze APK...** in Android Studio (or inspect a `.aab` directly, or run `bundletool build-apks` + `bundletool get-size total`) to compare **Download Size** vs **Raw Size** across releases and drill into the largest packages inside `classes*.dex`, `lib/`, and `res/`.
+- **CI Size Gates:** Fail PRs automatically if a release device-specific APK extracted via `bundletool` grows past a threshold (e.g., `+500 KB` unexpected increase), catching accidental 8 MB debug AARs or uncompressed GIFs before merge.
+
+## Code example
+```kotlin
+// app/build.gradle.kts — Production release size, AAB splits, and 16 KB alignment config
+android {
+    compileSdk = 35
+    ndkVersion = "28.0.13004108" // NDK r28+ automatically aligns ELF segments to 16 KB
+
+    defaultConfig {
+        targetSdk = 35
+        // Strip unused translations from third-party libraries (Play Services, Material)
+        androidResources {
+            localeFilters += listOf("en", "hi")
+        }
+    }
+
+    bundle {
+        abi { enableSplit = true }
+        density { enableSplit = true }
+        language { enableSplit = true }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            // Exclude emulator x86/x86_64 binaries if shipping direct release APKs
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Uncompressed 16 KB-aligned .so packaging saves device storage & meets Android 15+ Play rules
+            useLegacyPackaging = false
+        }
+        resources {
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/*.kotlin_module",
+                "DebugProbesKt.bin", // Strip kotlinx-coroutines debug metadata from release
+            )
+        }
+    }
+}
+```
+
+```properties
+# gradle.properties — AGP 8.12+ unified R8 code + resource shrinking graph (default in AGP 9+)
+android.r8.optimizedResourceShrinking=true
+```
+
+## Common mistakes & Best practices
+- **Measuring size on `debug` builds:** Debug APKs disable R8, keep `x86_64` binaries, keep `DebugProbesKt.bin`, and disable resource shrinking—giving numbers 2–4x larger than real Play deliveries. Always measure `bundleRelease` via `bundletool get-size total`.
+- **Ignoring `assets/` and `res/raw/`:** `isShrinkResources = true` ignores `assets/` completely; large stale ML models, fonts, or unused JSON mocks sitting in `assets/` ship forever unless audited manually.
+- **Shipping `x86` / `x86_64` or 4 KB-aligned vendor `.so`s:** Verify third-party native SDKs via APK Analyzer (`4 KB load section alignment` warning) and upgrade dependencies before Android 15+ rollout deadlines.
+- **Forgetting `Download Size` vs `Install Size`:** Compressing `.so` files (`useLegacyPackaging = true`) can shrink raw `.apk` download slightly while **doubling** device install storage because Android has to extract an uncompressed copy onto `/data`!
+
+## Internals & performance
+- **Why `bundletool` AAB splitting shrinks both disk and RAM:** Delivering a device-specific `config.arm64_v8a.apk` and `config.xxhdpi.apk` avoids parsing unused density tables inside `resources.arsc`, keeps unreferenced native libraries off flash, and paired with **R8 class merging + Startup Profiles** reduces both DEX method lookup pressure and primary DEX disk page faults during cold start.
+- **Why Play Store Brotli compression favors uncompressed `.dex`/`.so`:** Leaving `.so` libraries uncompressed inside the APK (`useLegacyPackaging = false`) enables zero-copy `mmap` at runtime while Play Store applies HTTP/Brotli compression over the wire during download—delivering small network transfers and lower device storage simultaneously.
+
+## Interview Q&A
+
+### Q55. How do you reduce APK/AAB size?
+
+I follow a structured **inspect -> shrink -> optimize assets -> split & trim dependencies -> guard in CI** loop, always measuring **release AAB/split APK download and install size** rather than debug builds:
+
+1. **Measure first with APK Analyzer & `bundletool`:** Break down `classes*.dex`, `lib/`, `res/`, `assets/`, and `resources.arsc` using Android Studio APK Analyzer or `bundletool get-size total` to find the biggest byte contributors.
+2. **Enable R8 Full Mode + Unified Resource Shrinking:** Turn on `isMinifyEnabled = true` (`proguard-android-optimize.txt`), `isShrinkResources = true`, and `android.r8.optimizedResourceShrinking=true` (AGP 8.12+) so dead code, unused classes, and unreferenced resources are dropped together, and exclude `DebugProbesKt.bin` / metadata files.
+3. **Optimize resources, locales & media:** Filter supported languages (`localeFilters` / `resourceConfigurations`), replace multi-density PNGs with `VectorDrawable`, convert large photos/illustrations to **WebP/AVIF**, and fetch heavy optional animations/videos lazily over CDN instead of bundling them inside `res/raw` or `assets/`.
+4. **Ship Android App Bundles (`.aab`) + optimize native `.so` packaging:** Split by ABI, density, and language via AAB; ensure `arm64-v8a` / `armeabi-v7a` filtering for direct APKs; keep `.so` libraries uncompressed and **16 KB page-aligned** (AGP 8.5.1+ / NDK r28+, `useLegacyPackaging = false`) for Android 15+ compliance and lower install size; and move bulky optional flows (AR, KYC, offline ML) into **on-demand Dynamic Feature Modules** (`SplitInstallManager`).
+5. **Audit dependencies & enforce CI budgets:** Run `./gradlew :app:dependencies` to eliminate overlapping libraries (dual JSON parsers, full Guava, umbrella Play Services), and add a CI `bundletool` size-diff gate while testing release builds thoroughly to catch missing R8 rules.
+
+#### Simple Example
+```kotlin
+// Quick high-impact wins in app/build.gradle.kts
+android {
+    defaultConfig {
+        androidResources {
+            localeFilters += listOf("en") // Drop 70+ unused Play Services/Material translations
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = true     // Enable R8 code shrinking & obfuscation
+            isShrinkResources = true   // Strip unreferenced XML, drawables, and layouts
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+// Trimming bloated transitive dependencies and unused native/Kotlin metadata
+dependencies {
+    implementation("com.squareup.retrofit2:retrofit:2.11.0") {
+        // Avoid duplicate JSON engines when app standardizes on Kotlinx Serialization
+        exclude(group = "com.google.code.gson", module = "gson")
+    }
+}
+
+android {
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false // Mmap .so directly; avoids double install footprint
+        }
+        resources {
+            excludes += setOf(
+                "DebugProbesKt.bin",
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "kotlin-tooling-metadata.json",
+            )
+        }
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// 1. On-demand Dynamic Feature Delivery for a heavy 18 MB AR/KYC native flow
+class OptionalKycFeatureLoader(
+    private val context: Context,
+) {
+    private val splitInstallManager = SplitInstallManagerFactory.create(context.applicationContext)
+
+    suspend fun ensureKycModuleInstalled(): Boolean = suspendCancellableCoroutine { cont ->
+        if (splitInstallManager.installedModules.contains("feature_video_kyc")) {
+            cont.resume(true)
+            return@suspendCancellableCoroutine
+        }
+
+        val request = SplitInstallRequest.newBuilder()
+            .addModule("feature_video_kyc")
+            .build()
+
+        lateinit var listener: SplitInstallStateUpdatedListener
+        listener = SplitInstallStateUpdatedListener { state ->
+            when (state.status()) {
+                SplitInstallSessionStatus.INSTALLED -> {
+                    splitInstallManager.unregisterListener(listener)
+                    if (cont.isActive) cont.resume(true)
+                }
+                SplitInstallSessionStatus.FAILED, SplitInstallSessionStatus.CANCELED -> {
+                    splitInstallManager.unregisterListener(listener)
+                    if (cont.isActive) cont.resume(false)
+                }
+                else -> Unit
+            }
+        }
+        splitInstallManager.registerListener(listener)
+        splitInstallManager.startInstall(request).addOnFailureListener {
+            splitInstallManager.unregisterListener(listener)
+            if (cont.isActive) cont.resume(false)
+        }
+        cont.invokeOnCancellation { splitInstallManager.unregisterListener(listener) }
+    }
+}
+```
+
+```bash
+# 2. CI Production Verification: measure real arm64 device APK size & 16 KB alignment from AAB
+./gradlew :app:bundleRelease
+
+bundletool build-apks \
+  --bundle=app/build/outputs/bundle/release/app-release.aab \
+  --output=build/release.apks \
+  --mode=default
+
+# Print MIN-MAX download size across real device configs (enforces PR size budget in CI)
+bundletool get-size total --apks=build/release.apks
+
+# Verify PAGE_ALIGNMENT_16K metadata for Android 15+ Play compliance
+bundletool dump config --bundle=app/build/outputs/bundle/release/app-release.aab
+```
+
+<Callout type="interview" title="30-Second Interview Script">
+"To reduce APK and AAB size, I start by inspecting the release build in APK Analyzer and bundletool to see whether DEX, native libraries, resources, or assets dominate. Then I enable R8 Full Mode with unified resource shrinking, strip unused translations via localeFilters, convert raster icons to VectorDrawable and photos to WebP or AVIF, and ship an Android App Bundle so Play splits APKs by ABI, density, and language. For native code I align .so files to 16 KB with uncompressed packaging, move heavy optional flows into on-demand Dynamic Feature Modules, prune duplicate transitive dependencies, and enforce a CI bundletool size gate."
+</Callout>
+
+## Quick revision
+- **APK vs AAB:** AAB delegates split APK creation (ABI + density + language) to Google Play, cutting typical download sizes by 15–35%.
+- **Shrinking & Media:** Enable R8 Full Mode (`isMinifyEnabled = true`) + `isShrinkResources = true` + `localeFilters` + `VectorDrawable` + WebP/AVIF; audit `assets/` manually.
+- **Native & Android 15+:** Use NDK `r28+` / AGP `8.5.1+` + `useLegacyPackaging = false` for **16 KB page alignment** and lower on-device install storage.
+- **Analysis & Guardrails:** Profile release AABs with **APK Analyzer** and **`bundletool get-size total`**, remove overlapping dependencies, and gate size regressions in CI.
+
+<QuickCheck
+  question={'A developer enables isShrinkResources = true, yet the release AAB is still 28 MB because of unused sample videos and offline JSON packs inside src/main/assets/. Why did resource shrinking miss them?'}
+  options={[
+    "assets/ files are raw uncompiled byte streams bypassed by Android resource shrinking and localeFilters",
+    "Resource shrinking only runs on debug builds",
+    "R8 Full Mode converts assets/ files into DEX methods",
+    "Play App Signing injects backup assets into AAB files"
+  ]}
+  correctIndex={0}
+  explanation={'isShrinkResources only analyzes compiled res/ entries tracked through R.java / resources.arsc. Files inside src/main/assets/ are accessed dynamically by filename through AssetManager, so you must audit, move to CDN, or offload them to Dynamic Feature / Play Asset Delivery manually.'}
+/>
+
+## References
+- [Reduce your app size (Android Developers)](https://developer.android.com/topic/performance/reduce-apk-size)
+- [About Android App Bundles & bundletool](https://developer.android.com/guide/app-bundle)
+- [Play Feature Delivery & SplitInstallManager](https://developer.android.com/guide/playcore/feature-delivery)
+- [Support 16 KB page sizes (AGP & NDK alignment)](https://developer.android.com/guide/practices/page-sizes)
+- [Inspect APK with APK Analyzer](https://developer.android.com/studio/debug/apk-analyzer)

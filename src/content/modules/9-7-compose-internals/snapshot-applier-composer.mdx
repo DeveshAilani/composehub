@@ -1,0 +1,220 @@
+export const meta = {
+  slug: 'snapshot-applier-composer',
+  title: 'Compose Runtime: Phases, Snapshot System, Applier & Composer',
+  module: '9-7-compose-internals',
+  difficulty: 'advanced',
+  estimatedMinutes: 12,
+  tags: ['runtime', 'phases', 'snapshot', 'applier', 'composer', 'slot-table', 'gap-buffer', 'q43'],
+  prerequisites: ['positional-memoization'],
+  related: ['compiler-stability-skipping', 'performance-optimization', 'recomposition-skipping'],
+  isImportant: true,
+  interviewQuestions: ['Q43'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 09',
+  guideTopic: '9.7',
+  order: 2,
+}
+
+# Compose Runtime Internals: Phases, Snapshot System, Applier & Composer
+
+## Concept
+Jetpack Compose renders each frame through three sequential phases—**Composition**, **Layout**, and **Drawing**—powered by the Snapshot System (MVCC state tracking), the `Composer` (slot-table orchestration), and the `Applier` (tree mutations).
+
+<Callout type="memory">
+- **Composition (What):** Runs `@Composable` functions via `Composer`, updates the **Slot Table** gap buffer, and queues `Applier` node edits.
+- **Layout (Where):** Measures each `LayoutNode` once (constraints down, sizes up) and places coordinates.
+- **Drawing (Pixels):** Executes `DrawScope` commands onto the `Canvas` / GPU `RenderNode`.
+</Callout>
+
+## Why
+Knowing which engine owns which phase explains *why* Compose scales: changing a visual offset inside `Modifier.offset { }` skips **Composition** completely, and changing alpha inside `Modifier.graphicsLayer { }` skips both **Composition** and **Layout**.
+
+## How it works
+
+### 1. The Three Frame Phases
+1. **Composition:** `Composer` executes invalidated `@Composable` functions, maintains slot-table groups, and builds a list of node tree mutations (`ChangeList`).
+2. **Layout:** Traverses the `LayoutNode` tree top-down in two sub-steps: **Measure** (each child measured once with `Constraints`) and **Place** (`placeRelative(x, y)`).
+3. **Drawing:** Walks `LayoutNode`s to emit recorded `Canvas` commands onto Android's display list / GPU layer.
+
+<ComposeDiagram
+  type="phases"
+  caption="Click each scenario to see which of the 3 Compose phases run vs get skipped when reading State."
+/>
+
+### 2. Snapshot System (MVCC State Isolation)
+- A **`Snapshot`** gives all reads during a frame a consistent, isolated view of every `State<T>` object.
+- Writes inside a `MutableSnapshot` are isolated until committed (`apply()`); concurrent conflicting writes to the same state throw `IllegalStateException` unless merged with an explicit policy or grouped via `Snapshot.withMutableSnapshot { }`.
+- Crucially, **Compose tracks which phase reads a `State`**: reading `scrollState.value` inside Composition invalidates Composition; reading it inside `Modifier.offset { }` invalidates only Layout; reading it inside `graphicsLayer { }` invalidates only Draw!
+
+### 3. `Composer`, Slot Table & `Applier`
+- **Slot Table:** A linear gap-buffer data structure holding composable groups, parameters, `remember`ed values, and `CompositionLocal` maps. Moving the gap to an insertion/removal point takes `O(1)` amortized time.
+- **Change List & `Applier`:** During composition, `Composer` records edits instead of mutating the UI tree mid-flight. Once composition succeeds, `Applier` (such as `UiApplier` for Android `LayoutNode`s) applies batched `insert`, `remove`, and `move` edits cleanly.
+
+<ComposeDiagram
+  type="slot-table"
+  caption="The Composer walks the Slot Table gap buffer and emits tree mutations for the Applier."
+/>
+
+## Code example
+```kotlin
+// Snapshot isolation & atomic multi-state commit
+val firstName = mutableStateOf("Aarav")
+val lastName = mutableStateOf("Sharma")
+
+Snapshot.withMutableSnapshot {
+    // Both writes commit atomically to the global snapshot at once;
+    // observers never see a torn intermediate frame ("Aarav" + old lastName).
+    firstName.value = "Kabir"
+    lastName.value = "Mehta"
+}
+
+// Phase-scoped state reads:
+@Composable
+fun AnimatedHeader(scrollState: ScrollState) {
+    // ✅ Reads scrollState.value inside graphicsLayer -> SKIPS Composition & Layout!
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .graphicsLayer {
+                alpha = (1f - scrollState.value / 300f).coerceIn(0f, 1f)
+            }
+            .background(MaterialTheme.colorScheme.primary)
+    )
+}
+```
+
+## Lenskart-inspired scenario
+During a flash-sale catalog scroll, a sticky discount banner slides and fades with scroll distance:
+- Reading `listState.firstVisibleItemScrollOffset` directly in Composition causes Composition + Layout + Draw to re-run every single frame (60–120 times per second).
+- Deferring the read into `Modifier.graphicsLayer { translationY = ...; alpha = ... }` restricts invalidation strictly to the **Draw** phase on the GPU.
+
+## Common mistakes
+- **Mutating Composition state during Layout or Drawing:** Writing to a `MutableState` inside `onGloballyPositioned` or `Layout` when that same `State` is read during Composition triggers a **backward-write** (a visible 1-frame layout jump or infinite recomposition loop). Use `Layout` / `SubcomposeLayout` instead of bouncing sizes back through Composition state.
+- **Using `Modifier.offset(x = dp)` instead of `offset { }`:** The `Dp` overload reads state during Composition; the lambda overload (`Modifier.offset { IntOffset(...) }`) defers the read to the Layout phase!
+- **Over-optimizing static text into lambda modifiers:** Deferring phase reads is an optimization for *frequently changing* state (scroll, drag, animations), not static labels.
+
+## Internals & performance
+```text
+Choreographer Frame Tick:
+  1. Snapshot.takeMutableSnapshot()
+  2. Composer runs invalidated groups -> records ChangeList
+  3. Applier.apply() mutates LayoutNode tree
+  4. Layout phase: single-pass measure & place
+  5. Draw phase: Canvas / RenderNode GPU recording
+  6. Snapshot commits -> apply notifications schedule next frame if needed
+```
+
+## Interview Q&A
+
+### Q43. Explain Compose's composition, layout and drawing phases.
+
+To render every frame, Jetpack Compose runs three distinct phases in order:
+
+1. **Composition ("What UI should exist?"):**
+   The `Composer` executes invalidated `@Composable` functions, manages `remember`ed state in the **Slot Table** (a gap buffer), and records tree edits applied by the **`Applier`** (`UiApplier` creates/updates `LayoutNode`s).
+2. **Layout ("Where should each element be placed?"):**
+   The `LayoutNode` tree runs a **single-pass** top-down traversal with two steps: **Measure** (parent passes `Constraints` down; child measures once and returns sizes up) and **Place** (`placeRelative(x, y)` positions children).
+3. **Drawing ("How should pixels be rendered?"):**
+   Each placed node runs its `DrawScope` / `Canvas` drawing commands onto Android's hardware-accelerated `RenderNode` display list.
+
+**Why this matters at Senior/Lead level (Phase Skipping & Backward Writes):**
+Compose tracks Snapshot `State` reads **per phase**, not globally. If a frequently changing value (like scroll offset or drag velocity) is read inside Composition, all 3 phases run. If you defer that state read into a **Layout lambda** (`Modifier.offset { IntOffset(...) }`), Compose skips Composition and runs only Layout + Draw. If you defer it into a **Draw / GPU lambda** (`Modifier.graphicsLayer { alpha = ... }` or `drawBehind { }`), Compose skips **both** Composition and Layout!
+
+**Trade-off / Failure mode:** Deferring reads is a targeted optimization for high-frequency state (scroll, gestures, animations), not something to sprinkle blindly everywhere. Conversely, mutating state during Layout (e.g., `onGloballyPositioned`) that was already read in Composition causes a **backward-write**—forcing a second recomposition frame and visible layout flicker.
+
+#### Simple Example
+```kotlin
+@Composable
+fun PhaseOffsetComparison(offsetPxState: State<Int>) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // ❌ Reads state during Composition -> triggers Composition + Layout + Draw every tick
+        Box(Modifier.offset(x = with(LocalDensity.current) { offsetPxState.value.toDp() }))
+
+        // ✅ Lambda reads state inside Placement (Layout phase) -> SKIPS Composition!
+        Box(Modifier.offset { IntOffset(x = offsetPxState.value, y = 0) })
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+@Composable
+fun ScrollFadingToolbar(
+    title: String,
+    scrollState: ScrollState
+) {
+    // Reading scrollState.value inside graphicsLayer defers Snapshot tracking to Draw phase:
+    // scrolling 60fps skips BOTH Composition and Layout for this toolbar!
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val fraction = (scrollState.value / 240f).coerceIn(0f, 1f)
+                alpha = fraction
+                translationY = (1f - fraction) * -12f
+            },
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(16.dp)
+        )
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+// Avoiding the "Backward-Write" 1-frame flicker bug when child size affects sibling layout:
+// ❌ BAD: Reading measured width inside onGloballyPositioned -> writing `measuredWidth = it.size.width`
+// causes frame 1 to render with width=0, then recomposes frame 2 (visible flicker/jump!).
+//
+// ✅ GOOD: Solve it inside the Layout phase directly with custom Layout / Intrinsics,
+// completing both measurement and alignment in a SINGLE frame with zero recomposition!
+@Composable
+fun EqualWidthBadgeRow(
+    primaryLabel: String,
+    secondaryLabel: String,
+    modifier: Modifier = Modifier
+) {
+    // IntrinsicSize.Max queries intrinsic widths before final single-pass measurement—
+    // zero backward-write state, zero extra frame!
+    Row(
+        modifier = modifier.width(IntrinsicSize.Max),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Badge(Modifier.weight(1f)) { Text(primaryLabel) }
+        Badge(Modifier.weight(1f)) { Text(secondaryLabel) }
+    }
+}
+```
+
+<Callout type="interview">
+**30-second spoken script:** "Compose renders frames in three phases: Composition builds or updates the `LayoutNode` tree via `Composer`, the slot table, and `Applier`; Layout measures each child once with `Constraints` and places it; and Drawing records `Canvas` commands to the GPU. Because the Snapshot system tracks state reads per phase, deferring animated or scroll state reads into `Modifier.offset { }` skips Composition, and deferring into `Modifier.graphicsLayer { }` skips both Composition and Layout—while mutating Composition state back inside Layout causes a backward-write frame flicker."
+</Callout>
+
+## Quick revision
+- Frame phases: Composition (what) → Layout (where, single-pass) → Drawing (pixels).
+- Snapshot system provides MVCC isolation and tracks reads per phase.
+- `Composer` writes into the Slot Table gap buffer (`O(1)` edits) and `Applier` applies batched edits to `LayoutNode`s.
+- Defer high-frequency reads into `offset { }` (Layout) or `graphicsLayer { }` / `drawBehind { }` (Draw).
+- Never write Composition-read state back from Layout (`onGloballyPositioned`)—use `Layout` or `Intrinsics` to avoid 1-frame flicker.
+
+<QuickCheck
+  question="What is the role of the Applier in Jetpack Compose's runtime?"
+  options={[
+    "It compiles @Composable bytecode",
+    "It translates Composer's recorded change list into concrete node tree mutations (insert, remove, move)",
+    "It manages Retrofit network retries",
+    "It replaces Snapshot isolation"
+  ]}
+  correctIndex={1}
+  explanation="The Compose runtime is tree-agnostic; Applier (such as UiApplier for LayoutNode) applies the batched insert/remove/move operations produced by the Composer."
+/>
+
+## References
+- [Jetpack Compose phases](https://developer.android.com/develop/ui/compose/phases)
+- [Snapshot system & state internals](https://developer.android.com/develop/ui/compose/mental-model)
+- [Custom layouts & Intrinsics](https://developer.android.com/develop/ui/compose/layouts/intrinsic-measurements)

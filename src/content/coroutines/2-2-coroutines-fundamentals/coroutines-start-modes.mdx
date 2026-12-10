@@ -1,0 +1,120 @@
+export const meta = {
+  slug: 'coroutines-start-modes',
+  title: 'CoroutineStart Modes: DEFAULT, LAZY, ATOMIC & UNDISPATCHED',
+  module: '2-2-coroutines-fundamentals',
+  difficulty: 'advanced',
+  estimatedMinutes: 8,
+  tags: ['coroutinestart', 'default', 'lazy', 'atomic', 'undispatched', 'scheduling'],
+  prerequisites: ['coroutines-context-combined-internals'],
+  related: ['coroutines-builders-launch-async', 'coroutines-job-support-states'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.2',
+  order: 4,
+}
+
+# `CoroutineStart` Modes: `DEFAULT`, `LAZY`, `ATOMIC` & `UNDISPATCHED`
+
+## Concept
+When starting a coroutine with `launch(start = ...)` or `async(start = ...)`, **`CoroutineStart`** controls **when** the body starts running and **whether cancellation before line 1 skips entry**. Choosing the right start mode avoids missed cleanup, prevents sequential `LAZY` stalls, and eliminates unnecessary dispatch hops.
+
+<Callout type="memory" title="Memory Hook: The 4 Launch Timing Modes">
+- **`DEFAULT`**: Schedules immediately on dispatcher; can be cancelled before line 1 runs.
+- **`LAZY`**: Stays in `New` state until `start()`, `join()`, or `await()` triggers it.
+- **`ATOMIC`**: Schedules immediately and **cannot** be cancelled before entering line 1 (guarantees `try/finally` runs).
+- **`UNDISPATCHED`**: Runs **synchronously on caller thread** until the first suspension point, then uses its target `Dispatcher`.
+</Callout>
+
+## Why
+If a coroutine opens a resource inside `try { ... } finally { release() }` and `job.cancel()` fires microseconds after `launch`, `DEFAULT` may skip the body entirely, while `LAZY` async loops accidentally run sequentially if you forget `.start()`. Understanding all four `CoroutineStart` modes prevents both bugs.
+
+## How it works
+1. **`CoroutineStart.DEFAULT`**: Dispatches onto the context's `Dispatcher` right away. If cancelled while waiting in the queue before a worker picks it up, it moves straight to `Cancelled` without running line 1.
+2. **`CoroutineStart.LAZY`**: Instantiates the coroutine in the **`New`** state (`Job.isActive == false`). Execution waits until `start()`, `join()`, or `await()` is called.
+3. **`CoroutineStart.ATOMIC`**: Dispatches like `DEFAULT`, yet refuses cancellation until execution enters the coroutine body. Once inside, `isActive` is `false` if already cancelled, so the first cancellable suspension throws while `finally` still runs.
+4. **`CoroutineStart.UNDISPATCHED`**: Executes immediately on the current thread inside `launch()` up to the **first suspension point** (`delay`, uncached network call, `yield`). After resuming, it executes on its context `Dispatcher`. Unlike `Dispatchers.Unconfined`, `UNDISPATCHED` returns to its configured dispatcher after suspension rather than staying on an arbitrary resuming thread.
+
+<CoroutinesDiagram
+  type="coroutine-start-modes"
+  caption="Compare scheduling, cancellation before line 1, and thread behavior across all 4 CoroutineStart modes."
+/>
+
+## Code example
+```kotlin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+// 1. LAZY parallel pattern: always call start() before awaiting!
+suspend fun loadParallelLazy() = coroutineScope {
+    val a = async(start = CoroutineStart.LAZY) { delay(500); "Frames" }
+    val b = async(start = CoroutineStart.LAZY) { delay(500); "Lenses" }
+
+    a.start()
+    b.start()
+    "${a.await()} + ${b.await()}" // ~500ms instead of 1000ms
+}
+
+// 2. UNDISPATCHED: runs synchronously until 1st suspension, then switches to Dispatchers.IO
+fun demonstrateUndispatched(scope: CoroutineScope) {
+    println("Before launch [${Thread.currentThread().name}]")
+    scope.launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+        println("Line 1 runs before launch returns [${Thread.currentThread().name}]")
+        delay(100)
+        println("After delay runs on IO [${Thread.currentThread().name}]")
+    }
+    println("After launch [${Thread.currentThread().name}]")
+}
+
+// 3. ATOMIC: guarantees try/finally entry even if cancelled immediately
+fun demonstrateAtomic(scope: CoroutineScope) {
+    val job = scope.launch(start = CoroutineStart.ATOMIC) {
+        try {
+            println("Entered body even though cancel() fired immediately")
+            delay(100)
+        } finally {
+            println("Cleanup ran cleanly")
+        }
+    }
+    job.cancel()
+}
+```
+
+## Real-world Android scenario
+When collecting a `StateFlow` in UI observers or `repeatOnLifecycle`, starting collection with `CoroutineStart.UNDISPATCHED` delivers the initial cached `StateFlow` value synchronously on the very first frame before the first suspension—eliminating a 1-frame empty flash caused by posting through `Handler`.
+
+## Common mistakes & best practices
+- **Using `CoroutineStart.LAZY` without calling `.start()`**: Calling `a.await() + b.await()` starts `a`, waits for `a` to finish, and only then starts `b`—running sequentially.
+- **Confusing `UNDISPATCHED` with `Dispatchers.Unconfined`**: `UNDISPATCHED` returns to its context `Dispatcher` after the first suspension; `Unconfined` resumes on whichever thread invoked `Continuation.resume`.
+- **Expecting `ATOMIC` to prevent cancellation throughout the body**: `ATOMIC` only guarantees entry to line 1; the very first cancellable suspension still throws `CancellationException`.
+
+## Internals & performance
+`UNDISPATCHED` avoids allocating a `Runnable` and posting to `Handler` / `CoroutineScheduler` whenever synchronous setup runs before the first suspension point—saving one dispatch cycle in hot UI collectors and test helpers (`UnconfinedTestDispatcher` builds on the same eager-entry idea).
+
+## Quick revision
+- `DEFAULT`: immediate dispatch; cancellable before line 1.
+- `LAZY`: stays `New` until `start()`/`join()`/`await()`.
+- `ATOMIC`: non-cancellable before entering body; guarantees `finally` entry.
+- `UNDISPATCHED`: synchronous until 1st suspension, then switches to target `Dispatcher`.
+
+<QuickCheck
+  question={'You write `val d1 = async(start = CoroutineStart.LAZY) { delay(500); 1 }` and `val d2 = async(start = CoroutineStart.LAZY) { delay(500); 2 }`. How long does `d1.await() + d2.await()` take?'}
+  options={[
+    '~500ms because both async blocks run in parallel',
+    '~1000ms because LAZY coroutines do not start until `.await()` or `.start()` is called, so `d1.await()` finishes before `d2` starts',
+    '0ms because LAZY skips delay()',
+    'Throws IllegalStateException unless start() is called first'
+  ]}
+  correctIndex={1}
+  explanation="LAZY coroutines wait in New state until .start(), .join(), or .await() is called. Calling d1.await() starts and waits for d1 completely before d2.await() even starts d2."
+/>
+
+## References
+- [CoroutineStart API Reference](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-coroutine-start/)
+- [Lazily Started Async](https://kotlinlang.org/docs/composing-suspending-functions.html#lazily-started-async)

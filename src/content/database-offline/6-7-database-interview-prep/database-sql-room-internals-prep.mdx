@@ -1,0 +1,163 @@
+export const meta = {
+  slug: 'database-sql-room-internals-prep',
+  title: 'Database Interview Prep: SQL Patterns, Room Internals & Offline Design Matrices',
+  module: '6-7-database-interview-prep',
+  difficulty: 'advanced',
+  estimatedMinutes: 14,
+  tags: ['sql-interview', 'room-internals', 'database-internals', 'offline-first', 'schema-design', 'troubleshooting'],
+  prerequisites: ['db-fundamentals-sql-joins-normalization', 'sqlite-architecture-wal-optimization', 'room-datastore-persistence', 'datastore-preferences-proto-internals', 'offline-first-ssot-sync-caching'],
+  related: ['database-offline-projects-blueprints', 'process-death-restoration'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 06',
+  guideTopic: '6.7',
+  order: 1,
+}
+
+# Database Interview Prep: SQL Patterns, Room Internals & Offline Design Matrices
+
+## Concept
+Senior Android database interviews test whether you can connect **SQL query fluency**, **Room & SQLite internals**, **offline-first edge cases**, and **mobile schema design** under pressure. This rapid-reference playbook gathers the exact SQL patterns, internal mechanisms, failure matrices, and schema blueprints you need to inspect or white-board during technical rounds.
+
+*(Looking for the canonical `Q47` and `Q48` structured interview answers? Review [Offline-First Architecture: SSOT, Multi-Layer Caching, Outbox Sync & Conflicts](/topics/offline-first-ssot-sync-caching).)*
+
+<Callout type="memory" title="Memory Hook: Five High-Signal Database Checklists">
+- **SQL Fluency**: Anti-joins (`LEFT JOIN ... WHERE right.id IS NULL`), window ranking (`ROW_NUMBER() OVER`), duplicate detection (`GROUP BY ... HAVING COUNT(*) > 1`).
+- **Room Internals**: KSP `_Impl` generation, `InvalidationTracker` table-level triggers (`.distinctUntilChanged()`), `@Upsert` vs cascading `REPLACE`, schema checksum errors.
+- **SQLite Internals**: WAL (`-wal` + `-shm`), checkpoint starvation from open cursors, leftmost index prefix rule, `CursorWindow` blob crashes.
+- **Offline Scenarios**: Logout cache purge across Room + DataStore + OkHttp + Coil, `409 Conflict` version checks, persistent payment idempotency.
+- **Schema Design**: Separate user-owned flags (`bookmarks`) from remote-synced feed tables so refreshes never wipe local state.
+</Callout>
+
+## Why
+Knowing isolated Room annotations isn't enough when an interviewer pastes an N+1 query bug, a corrupted SQLite migration stack trace, or asks you to design the local schema for WhatsApp chat or an e-commerce feed with bookmarks. Having clear diagnostic matrices and proven table layouts turns ambiguous system design prompts into structured wins.
+
+## How it works
+
+### 1. SQL Interview Concepts Matrix
+| Pattern | Canonical SQL Approach | Common Trap to Avoid |
+|---|---|---|
+| **Find unmatched parents (Anti-Join)** | `SELECT c.* FROM categories c LEFT JOIN products p ON p.category_id = c.id WHERE p.id IS NULL` | Putting `p.in_stock = 1` in `WHERE` turns `LEFT JOIN` into `INNER JOIN` |
+| **Find duplicate records** | `SELECT email, COUNT(*) FROM users GROUP BY email HAVING COUNT(*) > 1` | Using `WHERE COUNT(*) > 1` (invalid; aggregates belong in `HAVING`) |
+| **Top-N items per group** | `ROW_NUMBER() OVER (PARTITION BY category_id ORDER BY rating DESC) AS rn` inside CTE, then `WHERE rn <= 3` | Running a correlated subquery per category causing `O(n^2)` scans |
+| **Second highest price** | `SELECT DISTINCT price_paise FROM products ORDER BY price_paise DESC LIMIT 1 OFFSET 1` | Forgetting `DISTINCT` when top two items tie in price |
+| **Safe upsert** | `INSERT INTO ... ON CONFLICT(id) DO UPDATE SET title = excluded.title` | Using `INSERT OR REPLACE`, which silently deletes and cascades children |
+
+### 2. Room Internals Diagnostic Matrix
+| Symptom / Question | Underlying Room Mechanism | Production Fix |
+|---|---|---|
+| `Flow` re-emits even when watched item didn't change | `InvalidationTracker` marks dirty flags at the **table** level via `TEMP TRIGGER`s | Chain `.distinctUntilChanged()` before `.stateIn(...)` |
+| Child rows disappear after parent update | `@Insert(onConflict = REPLACE)` runs SQLite `DELETE` + `INSERT`, firing `ON DELETE CASCADE` | Switch to **`@Upsert`** (`INSERT ... ON CONFLICT DO UPDATE`) |
+| `IllegalStateException: Room cannot verify the data integrity` | Schema changed without incrementing `@Database(version)` or adding a `Migration` | Bump version, export schema JSON, write tested `Migration` / `AutoMigration` |
+| Blank empty frame flashes during catalog refresh | `clearAll()` and `insertAll()` ran as two separate commits | Combine inside **`@Transaction`** or `database.withTransaction {}` |
+| `Cursor` leak / inconsistent `@Relation` children | `@Relation` runs parent query then child `IN` query sequentially | Annotate DAO `@Relation` query with **`@Transaction`** |
+
+### 3. Database & DataStore Internals Matrix
+| Failure Mode | Root Cause | Concrete Fix |
+|---|---|---|
+| `SQLiteDatabaseLockedException` or bloated `-wal` file | Long transaction or unclosed `Cursor` blocks WAL checkpointing | Keep network I/O outside transactions; always close cursors (`use {}`) |
+| `SQLiteBlobTooBigException` on read | Row exceeds Android `CursorWindow` buffer (~2–4 MB) | Store large images/JSON payloads as files; save only `filePath` in Room |
+| `QueuedWork.waitToFinish` ANR in `onStop()` | `SharedPreferences.apply()` waits for pending disk `fsync` on UI thread | Migrate settings to **Jetpack DataStore** (`Preferences` or `Proto`) |
+| Crash when two processes share DataStore | `SingleProcessDataStore` caches state in RAM and locks per-process only | Switch both processes to `MultiProcessDataStoreFactory` |
+| Keystore corruption on legacy encrypted prefs | Deprecated `EncryptedSharedPreferences` hits OEM Keystore bugs | Migrate to **DataStore + Google Tink (`datastore-tink`)** |
+
+### 4. Offline-First Scenario Checklists
+- **User Logout / Account Switch**: Clear memory `LruCache`, `OkHttp` `Cache.evictAll()`, `RoomDatabase.clearAllTables()`, `DataStore.edit { it.clear() }`, and cancel pending `WorkManager` tags (`cancelAllWorkByTag("user_sync")`) so Account B never sees Account A's cached data.
+- **Pull-to-Refresh While Offline**: Keep rendering Room SSOT rows, catch `IOException` silently in background sync, and emit a non-blocking snackbar/banner (`"Showing offline data"`) instead of replacing cached content with a full-screen error state.
+- **Process Death During Write**: Persist pending mutations inside an `OutboxEntity` table atomically with optimistic UI state; store only lightweight navigation/search args (`< 50 KB`) in `SavedStateHandle`.
+
+### 5. Mobile Database Design Blueprints
+When asked to design a local database schema in a senior interview, cover these three classic apps cleanly:
+1. **Chat / Messaging App**:
+   - `conversations(id PK, title, last_message_preview, last_message_at, unread_count)` — denormalized preview avoids joining `messages` on inbox scroll!
+   - `messages(id PK, client_msg_id UNIQUE, conversation_id FK, sender_id, body, sync_state, created_at)` with composite index `(conversation_id, created_at DESC)` for instant paged reverse scroll.
+   - `outbox_messages` (or `sync_state` partial index `WHERE sync_state != 'SENT'`) for reliable retry via `WorkManager`.
+2. **E-Commerce Catalog & Cart**:
+   - `products(id PK, title, price_paise, thumbnail_url, category_id, updated_at, expires_at)` — read-heavy catalog with TTL.
+   - `cart_items(product_id PK FK, quantity, added_at)` + `checkout_attempts(idempotency_key PK, order_id, status)` — durable recovery across payment timeouts and process death.
+3. **Social / News Feed with Bookmarks**:
+   - Keep remote `feed_items(id PK, page_order, title, payload_json, expires_at)` **strictly separate** from `user_bookmarks(item_id PK, bookmarked_at)` and join them in a Room `@Query` (`LEFT JOIN user_bookmarks`)! That way, refreshing `feed_items` never overwrites local bookmark icons.
+
+## Code example
+```kotlin
+// Tricky Senior SQL & Schema Pattern: Feed + Separate Local Bookmarks + Top-N Window Query
+@Entity(tableName = "feed_items", indices = [Index(value = ["category", "rankScore"])])
+data class FeedItemEntity(
+    @PrimaryKey val id: String,
+    val category: String,
+    val title: String,
+    val rankScore: Double,
+    val expiresAtMillis: Long
+)
+
+@Entity(tableName = "user_bookmarks")
+data class UserBookmarkEntity(
+    @PrimaryKey val itemId: String,
+    val savedAtMillis: Long
+)
+
+data class FeedItemWithBookmark(
+    @Embedded val item: FeedItemEntity,
+    val isBookmarked: Boolean
+)
+
+@Dao
+interface FeedPrepDao {
+    // Separate user_bookmarks table preserves local bookmarks even when feed_items clears on refresh!
+    @Query(
+        """
+        SELECT f.*, CASE WHEN b.itemId IS NOT NULL THEN 1 ELSE 0 END AS isBookmarked
+        FROM feed_items AS f
+        LEFT JOIN user_bookmarks AS b ON b.itemId = f.id
+        ORDER BY f.rankScore DESC
+        """
+    )
+    fun observeFeed(): Flow<List<FeedItemWithBookmark>>
+
+    // SQL Interview Classic: Top 3 highest-ranked items per category using Window Function (SQLite 3.25+ / Android API 30+ or BundledSQLiteDriver)
+    @Query(
+        """
+        WITH ranked AS (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY category ORDER BY rankScore DESC) AS rn
+            FROM feed_items
+        )
+        SELECT id, category, title, rankScore, expiresAtMillis
+        FROM ranked
+        WHERE rn <= 3
+        """
+    )
+    suspend fun getTop3PerCategory(): List<FeedItemEntity>
+}
+```
+
+## Common mistakes & Best practices
+- **Using `ROW_NUMBER()` without checking minimum Android SQLite version**: SQLite window functions shipped in SQLite `3.25.0` (Android API 30+). If targeting lower `minSdk` without `BundledSQLiteDriver`, verify SQLite compatibility or compute grouping cleanly in Kotlin or correlated indexes.
+- **Putting user state columns (`isBookmarked`, `isRead`) inside server-overwritten tables**: Replacing cached feed pages silently wipes user state unless preserved carefully with an `UPSERT` skipping local columns or stored in a separate table.
+- **Forgetting `Composite Index` column order**: Placing `(created_at, conversation_id)` instead of `(conversation_id, created_at DESC)` prevents SQLite from jumping straight to one conversation's messages.
+
+## Internals & performance
+- **Why separating `user_bookmarks` from `feed_items` scales better**: Clearing expired `feed_items` stays a single fast `DELETE FROM feed_items WHERE expiresAtMillis < :now`, and `LEFT JOIN user_bookmarks` joins against an indexed primary key in microseconds while guaranteeing zero accidental loss of user bookmarks.
+
+## Quick revision
+- **SQL patterns**: Use `LEFT JOIN ... WHERE right.id IS NULL` for anti-joins, `HAVING` for aggregate filters, and `ROW_NUMBER() OVER` (on SQLite 3.25+) for top-N per group.
+- **Room internals**: `InvalidationTracker` invalidates per table (`.distinctUntilChanged()`), `@Upsert` prevents `REPLACE` cascade wipes, and `@Relation` requires `@Transaction`.
+- **SQLite & DataStore**: Watch WAL checkpoint starvation, `CursorWindow` limits, `QueuedWork` `SharedPreferences` ANRs, and Tink migration.
+- **Schema design**: Separate remote-refreshed tables from local user-state tables (`bookmarks`, `outbox`) so sync refreshes stay clean.
+
+<QuickCheck
+  question={'In a news feed database, remote refreshes frequently clear and re-insert rows in feed_items. How should you store whether a user bookmarked an article so refreshes never wipe bookmarks?'}
+  options={[
+    "Store isBookmarked inside feed_items and hope @Insert(REPLACE) preserves it",
+    "Store bookmarks in a separate user_bookmarks(item_id) table and combine with feed_items via LEFT JOIN in the Room DAO query",
+    "Keep bookmarks only inside a ViewModel MutableSet<String>",
+    "Disable Room migrations"
+  ]}
+  correctIndex={1}
+  explanation="Isolating local user state into user_bookmarks lets background sync purge or overwrite feed_items freely while a LEFT JOIN in the DAO preserves every bookmark across refreshes and process death."
+/>
+
+## References
+- [SQLite Window Functions (`ROW_NUMBER`)](https://www.sqlite.org/windowfunctions.html)
+- [Room Testing & Migration Verification](https://developer.android.com/training/data-storage/room/testing-db)
+- [Offline-First Architecture (Android Developers)](https://developer.android.com/topic/architecture/data-layer/offline-first)

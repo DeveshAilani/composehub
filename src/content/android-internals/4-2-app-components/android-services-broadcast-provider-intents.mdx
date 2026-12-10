@@ -1,0 +1,335 @@
+export const meta = {
+  slug: 'android-services-broadcast-provider-intents',
+  title: 'Services (Android 15/16 FGS), Broadcasts, ContentProviders, Intents & Application',
+  module: '4-2-app-components',
+  difficulty: 'intermediate',
+  estimatedMinutes: 15,
+  tags: ['service', 'foreground-service', 'android-15', 'android-16', 'broadcast-receiver', 'content-provider', 'intent', 'pendingintent', 'Q25'],
+  prerequisites: ['android-os-art-zygote', 'android-activity-lifecycle'],
+  related: ['android-system-services-binder-aidl', 'android-looper-handler-anr', 'android-jetpack-lifecycle-viewmodel-paging'],
+  isImportant: true,
+  interviewQuestions: ['Q25'],
+  interviewCount: 1,
+  guideGroup: 'GROUP 04',
+  guideTopic: '4.2',
+  order: 3,
+}
+
+# Services (Android 15/16 FGS), Broadcasts, `ContentProvider`s, Intents & `Application`
+
+## Concept
+Beyond Activities, Android defines three core application components—**`Service`**, **`BroadcastReceiver`**, and **`ContentProvider`**—connected across apps and system processes via **`Intent`** and **`PendingIntent`**, all orchestrated inside a shared process **`Application`**. Critically, **every component callback runs on the app's main thread by default** unless you explicitly move work onto coroutines, a background thread, or `WorkManager`.
+
+<Callout type="memory" title="Memory Hook: Components, Main Thread & Android 15/16 FGS">
+- **`Service` ≠ Background Thread**: `onCreate()`, `onStartCommand()`, and `onBind()` execute on the **main thread**!
+- **Android 15/16 FGS Limits**: Declare `foregroundServiceType`; `dataSync` & `mediaProcessing` share a **6-hour / 24h timeout** triggering `Service.onTimeout()` (call `stopSelf()` immediately or crash!).
+- **Android 15+ Boot Rule**: Cannot start `dataSync`/`camera`/`mediaPlayback` FGS directly from `BOOT_COMPLETED` (`ForegroundServiceStartNotAllowedException`).
+- **`PendingIntent` Security**: Always pass **`FLAG_IMMUTABLE`** unless inline reply/Action explicitly requires `FLAG_MUTABLE` (with explicit Intent).
+</Callout>
+
+## Why
+A shocking number of production ANRs and Play Console crashes come from component misunderstandings: blocking `Service.onStartCommand()` on the main thread, ignoring `ForegroundServiceStartNotAllowedException` from background/boot receivers, leaking `BroadcastReceiver`s, or failing to stop a `dataSync`/`mediaProcessing` foreground service inside `Service.onTimeout()`.
+
+## How it works
+
+### 1. `Service`: Started, Bound & Foreground Services
+A `Service` runs operations without a UI, **on the main thread by default**:
+- **Started Service (`startService`)**: Runs indefinitely until `stopSelf()` or `stopService()`. `onStartCommand()` returns:
+  - `START_STICKY`: Recreates the service after OS kill with a `null` Intent (good for long-lived media/session monitors).
+  - `START_NOT_STICKY`: Does not restart after OS kill unless new Intents arrive.
+  - `START_REDELIVER_INTENT`: Recreates and redelivers the last Intent.
+- **Bound Service (`bindService`)**: Exposes a client-server interface (`IBinder` local binder, `Messenger`, or AIDL across processes). Lives as long as at least one client remains bound; `onUnbind` / `onDestroy` run when all clients unbind. (If both started and bound, it stays alive until **both** stopped and unbound.)
+- **Foreground Service (FGS)**: Displays an ongoing notification for user-noticeable active work (`startForeground(id, notification, foregroundServiceType)`).
+
+#### Android 14 / 15 / 16 Foreground Service & Job Quota Rules
+- **Mandatory `foregroundServiceType` (Android 14+)**: Every FGS must declare its type in Manifest (`mediaPlayback`, `location`, `camera`, `dataSync`, `mediaProcessing`, `shortService`, etc.) and hold matching runtime permissions.
+- **`mediaProcessing` & 6-Hour Timeouts (Android 15+)**: Android 15 added `FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING` (video transcoding/editing) and enforced a **6-hour cumulative runtime cap per 24 hours** (in background) on **`dataSync`** and **`mediaProcessing`** (reset when the user brings the app to the foreground). When exhausted, the OS invokes **`Service.onTimeout(startId: Int, fgsType: Int)`**—your service has only a few seconds to call **`stopSelf()`**, or Android throws a fatal **`RemoteServiceException`** / ANR!
+- **`BOOT_COMPLETED` FGS Restrictions (Android 15+)**: Apps targeting Android 15+ cannot launch `dataSync`, `camera`, `mediaPlayback`, `phoneCall`, or `mediaProjection` FGS directly from `BOOT_COMPLETED` receivers (`ForegroundServiceStartNotAllowedException`). Use **`WorkManager`** or **`JobScheduler`** instead.
+- **Android 16 Job Quota Enforcement**: Android 16 (API 36) enforces standard runtime job quotas even on jobs running alongside an active FGS or started while the app was visible (`STOP_REASON_QUOTA` / `STOP_REASON_APP_STANDBY`), debuggable via `JobScheduler.getPendingJobReasons()` and `WorkInfo.getStopReason()`. For user-triggered large file transfers, prefer **User-Initiated Data Transfer Jobs** (`setUserInitiated(true)`), which are quota-exempt.
+
+### 2. `BroadcastReceiver`
+Responds to system or intra-app events (`ACTION_BATTERY_LOW`, `CONNECTIVITY_CHANGE`, custom actions):
+- **Static (Manifest-declared)**: Restricted since Android 8.0—most implicit system broadcasts (`CONNECTIVITY_CHANGE`) are blocked to prevent waking dozens of apps simultaneously.
+- **Dynamic (`registerReceiver`)**: Must declare **`Context.RECEIVER_EXPORTED`** or **`Context.RECEIVER_NOT_EXPORTED`** on Android 14+ (API 34+). Unregister in the symmetric lifecycle callback (`onStop()` or `onDestroy()`).
+- **`onReceive()` timeout**: Executes on the main thread and triggers an ANR if it blocks ~10s (foreground) or ~60s (background). Call **`goAsync`**() for brief off-thread work (&lt;10s) and `pendingResult.finish()`, or enqueue `WorkManager`. Never use deprecated `LocalBroadcastManager`—use `SharedFlow` or `Channel`.
+
+### 3. `ContentProvider`
+Shares structured data across processes (`ContactsContract`, `MediaStore`, `FileProvider`) using `content://` URIs and `ContentResolver` IPC. Remember: **Android installs every `ContentProvider` on the main thread BEFORE `Application.onCreate()`**—which is how `WorkManager`, Firebase, and Jetpack App Startup bootstrap automatically without asking developers to edit `Application`.
+
+### 4. `Intent`, `IntentFilter`, Explicit vs Implicit & `PendingIntent`
+- **Explicit Intent**: Targets a concrete `ComponentName` (`Intent(context, DetailActivity::class.java)`). Fast, secure, and required for starting/binding Services since Android 5.0.
+- **Implicit Intent**: Declares an action/category/data (`ACTION_VIEW`, `tel:`, `https:`) matched against `<intent-filter>`s by `PackageManagerService`. On Android 11+ (API 30+), checking `resolveActivity()` requires declaring `<queries>` in Manifest. Any component with an `<intent-filter>` must explicitly specify **`android:exported`** on Android 12+.
+- **`PendingIntent`**: Wraps an `Intent` + security token handed to an external process (`NotificationManager`, `AlarmManager`, `WorkManager`) so that process can fire the Intent later with **your app's identity**.
+  - Always default to **`PendingIntent.FLAG_IMMUTABLE`** (required on Android 12+ unless `FLAG_MUTABLE` is explicitly passed for inline notification replies/bubbles).
+  - Android 14+ blocks creating mutable `PendingIntent`s with implicit Intents to stop Intent hijacking.
+
+### 5. `Application` Class
+Singleton process-level object instantiated once per process (remember: multi-process apps instantiate a separate `Application` per process!). Keep `onCreate()` lean, and observe whole-app foreground/background transitions with `ProcessLifecycleOwner` rather than tracking Activity counts manually.
+
+## Code example
+An Android 15/16-compliant Foreground Service dispatching work off the main thread and handling `onTimeout()` cleanly:
+
+```kotlin
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.ServiceCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+class MediaTranscodeService : Service() {
+    // Service callbacks run on Main Thread -> manage a dedicated CoroutineScope
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val notification = buildProgressNotification()
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        }
+
+        ServiceCompat.startForeground(this, 1001, notification, fgsType)
+
+        serviceScope.launch {
+            transcodeVideoSafely()
+            stopSelf(startId) // Stop safely only for the latest startId
+        }
+        return START_NOT_STICKY
+    }
+
+    // Android 15+: invoked when cumulative 6-hour mediaProcessing / dataSync quota runs out!
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        serviceScope.cancel() // Abort ongoing transcode cooperatively
+        stopSelf(startId)     // Must call quickly or system throws RemoteServiceException
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun buildProgressNotification(): Notification {
+        val openIntent = Intent(this, MediaTranscodeService::class.java)
+        PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return Notification() // Simplified placeholder
+    }
+
+    private suspend fun transcodeVideoSafely() { /* CPU work off Main Thread */ }
+}
+```
+
+## Common mistakes & best practices
+- **Assuming `Service` spawns a background thread**: Performing network or file I/O directly inside `onStartCommand()` blocks the main thread and triggers a Service ANR (20s foreground / 200s background). Always switch to `Dispatchers.IO`/`Default` or use `WorkManager`.
+- **Ignoring `onTimeout()` in `dataSync` / `mediaProcessing` FGS**: On Android 15+, failing to call `stopSelf()` promptly inside `onTimeout()` throws a fatal `RemoteServiceException`.
+- **Starting `dataSync` FGS from `BOOT_COMPLETED` or background state**: Throws `ForegroundServiceStartNotAllowedException`. Schedule a `WorkManager` `CoroutineWorker` (or `setUserInitiated` job) instead.
+- **Calling `stopSelf()` instead of `stopSelf(startId)`**: If two work requests overlap, an earlier finished task calling parameterless `stopSelf()` kills the service while the second request is still running!
+- **Registering `BroadcastReceiver` without `RECEIVER_NOT_EXPORTED` on Android 14+**: Throws `SecurityException` at runtime.
+
+## Internals & performance
+Why does `ServiceCompat.startForeground` matter? Starting a foreground service from background (`startForegroundService`) requires calling `startForeground()` within ~5–10 seconds; otherwise `AMS` crashes the app with `ForegroundServiceDidNotStartInTimeException`. Meanwhile, `Bound` services execute `IBinder` calls from other processes on **Binder worker threads**, NOT the main thread—whereas local same-process bound calls run directly on the caller's thread!
+
+## Interview Q&A
+
+### Q25. What is a Service, and does it run on a background thread?
+A `Service` is an Android component built for long-running or background-initiated operations without a user interface—and **no, it does not run on a background thread**. By default, `onCreate()`, `onStartCommand()`, `onBind()`, and `onDestroy()` all execute on the **application's main thread** (the same thread driving UI frames). Performing blocking network or disk work directly inside a `Service` causes frame drops and triggers an ANR.
+
+A `Service` runs in two modes (or both combined):
+- **Started Service (`startService` / `startForegroundService`)**: Triggered by an Intent; runs until `stopSelf(startId)` or `stopService()`.
+- **Bound Service (`bindService`)**: Acts as a client-server endpoint returning an `IBinder` interface; stays alive only while clients are bound.
+
+In modern Android (14–16), choosing the right background primitive is critical:
+- **Use `WorkManager`** for deferrable, durable work needing retry/constraints across process death and reboots (especially since Android 15 blocks `BOOT_COMPLETED` from starting `dataSync` FGS and Android 16 enforces strict job quotas with `STOP_REASON_QUOTA`).
+- **Use Foreground Services** only for immediate, user-visible active operations (navigation, active audio playback, live recording, short user-watched uploads). Declare exact `foregroundServiceType`, handle **`Service.onTimeout(startId, fgsType)`** on `dataSync`/`mediaProcessing` (6-hour limit in 24h) by calling `stopSelf()` promptly, and consider User-Initiated Data Transfer Jobs for large downloads/uploads.
+- **Use Coroutines (`viewModelScope` / `@ApplicationScope`)** for lightweight in-process async work tied to app memory lifetime.
+
+#### Simple Example
+```kotlin
+import android.app.Service
+import android.content.Intent
+import android.os.IBinder
+
+// Proof that a Service shares the Main Thread by default!
+class MainThreadTrapService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Prints "main" — blocking here blocks the UI and causes an ANR!
+        println("Running Service on thread: ${Thread.currentThread().name}")
+        stopSelf(startId)
+        return START_NOT_STICKY
+    }
+}
+```
+
+#### Mid-Level Example
+```kotlin
+import android.app.Service
+import android.content.Intent
+import android.os.Binder
+import android.os.IBinder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+// Bound + Coroutine Service exposing live playback progress safely off Main Thread
+class AudioSyncService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _progress = MutableStateFlow(0)
+    val progress = _progress.asStateFlow()
+
+    inner class LocalBinder : Binder() {
+        fun getService(): AudioSyncService = this@AudioSyncService
+    }
+
+    private val binder = LocalBinder()
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    fun startSync() {
+        scope.launch {
+            for (pct in 1..100 step 25) {
+                _progress.value = pct
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        scope.cancel() // Always cancel coroutines when Service tears down
+        super.onDestroy()
+    }
+}
+```
+
+#### Complex / Production Example
+```kotlin
+import android.app.ForegroundServiceStartNotAllowedException
+import android.app.Notification
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+// Production-hardened Foreground Service for Android 14–16:
+// 1. Guards startForegroundService against background launch restriction
+// 2. Uses startId tracking so overlapping starts don't prematurely stopSelf()
+// 3. Handles Android 15+ onTimeout() immediately to prevent RemoteServiceException
+class ResilientUploadService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var activeJob: Job? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, NOTIF_ID, Notification(), fgsType)
+
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            try {
+                performChunkedUpload()
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                stopSelf(startId)
+            }
+        }
+        return START_REDELIVER_INTENT
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Exhausted 6-hour dataSync budget -> save checkpoint, cancel, and stopSelf() fast
+        scope.cancel()
+        stopSelf(startId)
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private suspend fun performChunkedUpload() { /* network upload with checkpoints */ }
+
+    companion object {
+        private const val NOTIF_ID = 42
+
+        fun launchSafely(context: Context, fallbackToWorkManager: () -> Unit) {
+            val intent = Intent(context, ResilientUploadService::class.java)
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (e: Exception) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    e is ForegroundServiceStartNotAllowedException
+                ) {
+                    // Background launch denied -> gracefully degrade to WorkManager
+                    fallbackToWorkManager()
+                } else {
+                    throw e
+                }
+            }
+        }
+    }
+}
+```
+
+<Callout type="interview" title="30-Second Spoken Answer (Q25)">
+"A `Service` is an application component for background-capable operations without UI, and **no—it runs on the main thread by default**. You must dispatch blocking work onto Coroutines or a thread pool to avoid ANRs. Started services run via `startService` until `stopSelf(startId)`, while bound services attach via `IBinder`. On Android 14–16, Foreground Services require explicit `foregroundServiceType`s, `dataSync` and `mediaProcessing` enforce a 6-hour/24h timeout via `Service.onTimeout()`, `BOOT_COMPLETED` can't start `dataSync` FGS, and deferrable persistent work belongs in `WorkManager`."
+</Callout>
+
+## Quick revision
+- `Service` callbacks (`onCreate`, `onStartCommand`, `onBind`) run on the **main thread**—always offload blocking work.
+- `START_STICKY` restarts with null Intent; `START_REDELIVER_INTENT` restarts with last Intent; `START_NOT_STICKY` stays stopped.
+- Android 15/16 FGS: declare `foregroundServiceType`, handle `onTimeout()` with quick `stopSelf()`, avoid FGS from `BOOT_COMPLETED`, respect Android 16 job quotas.
+- `BroadcastReceiver` on API 34+ requires `RECEIVER_EXPORTED` or `RECEIVER_NOT_EXPORTED`; keep `onReceive()` fast or use `goAsync()`.
+- `ContentProvider`s initialize before `Application.onCreate()`; use `PendingIntent.FLAG_IMMUTABLE` by default.
+
+<QuickCheck
+  question={'On Android 15+, what happens if a foreground service with foregroundServiceType="mediaProcessing" exhausts its 6-hour runtime limit and fails to call stopSelf() inside Service.onTimeout()?'}
+  options={[
+    'Android silently lowers its priority to a standard background job',
+    'The system resets the 6-hour quota automatically for another 6 hours',
+    'The system forcibly kills the service and throws a fatal RemoteServiceException',
+    'The service automatically converts into a WorkManager CoroutineWorker'
+  ]}
+  correctIndex={2}
+  explanation="Inside Service.onTimeout(startId, fgsType), your service has only a few seconds to clean up and call stopSelf(). Failure triggers a fatal RemoteServiceException and hurts Play Vitals crash/ANR metrics."
+/>
+
+## References
+- [Foreground services overview & Android 15/16 timeouts](https://developer.android.com/develop/background-work/services/fgs)
+- [Services overview](https://developer.android.com/develop/background-work/services)
+- [Behavior changes: Apps targeting Android 15](https://developer.android.com/about/versions/15/behavior-changes-15)
+- [Behavior changes: Apps targeting Android 16](https://developer.android.com/about/versions/16/behavior-changes-16)

@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from 'react'
-import { Link, useLocation, NavLink } from 'react-router-dom'
+import { Link, useLocation, NavLink, useNavigate } from 'react-router-dom'
 import {
   ChevronDown,
   Search,
@@ -9,10 +9,11 @@ import {
   PlayCircle,
   BookOpen,
   ArrowLeft,
+  Star,
 } from 'lucide-react'
 import { SubjectIcon } from './SubjectIcon'
 import type { Module, TopicMeta } from '../utils/content'
-import { formatDurationHHMM, formatTitle, getModuleLabel } from '../utils/content'
+import { formatDurationHHMM, formatTitle, getModuleLabel, isTopicImportant } from '../utils/content'
 import { ACTIVE_SUBJECTS, type ActiveSubjectSlug } from '../utils/subjects'
 import { useProgress } from '../contexts/ProgressContext'
 import { useLayout } from '../contexts/LayoutContext'
@@ -26,23 +27,26 @@ interface SidebarProps {
 }
 
 function getSidebarStorageKey(subject: ActiveSubjectSlug): string {
-  return subject === 'jetpack-compose'
-    ? 'composehub:sidebar-expanded'
-    : `droidhub:sidebar-expanded:${subject}`
+  return `droidhub:sidebar-expanded:v2:${subject}`
 }
 
 function readSidebarExpanded(subject: ActiveSubjectSlug, modules: Module[]): string[] {
   const fallback = modules.slice(0, 3).map((m) => m.slug)
+  const available = new Set(modules.map((m) => m.slug))
   try {
     const saved = localStorage.getItem(getSidebarStorageKey(subject))
-    return saved ? JSON.parse(saved) : fallback
-  } catch {
-    return fallback
-  }
+    if (saved) {
+      const parsed = JSON.parse(saved) as string[]
+      const valid = parsed.filter((slug) => available.has(slug))
+      if (valid.length > 0 || parsed.length === 0) return valid
+    }
+  } catch {}
+  return fallback
 }
 
 export function Sidebar({ modules, activeSubject, hideOnDesktop = false }: SidebarProps) {
   const location = useLocation()
+  const navigate = useNavigate()
   const currentSlug = location.pathname.startsWith('/topics/')
     ? location.pathname.replace('/topics/', '').replace(/\/$/, '')
     : ''
@@ -50,12 +54,12 @@ export function Sidebar({ modules, activeSubject, hideOnDesktop = false }: Sideb
   const { sidebarOpen, closeSidebar } = useLayout()
   const { completed } = useProgress()
   const [filterText, setFilterText] = useState('')
+  const [importantOnly, setImportantOnly] = useState(false)
 
   const [expandedModules, setExpandedModules] = useState<string[]>(() =>
     readSidebarExpanded(activeSubject, modules)
   )
 
-  // Auto-expand the module containing the active topic
   useEffect(() => {
     if (!currentSlug) return
     const activeModule = modules.find((m) => m.topics.some((t) => t.slug === currentSlug))
@@ -96,22 +100,27 @@ export function Sidebar({ modules, activeSubject, hideOnDesktop = false }: Sideb
 
   const normalizedFilter = filterText.trim().toLowerCase()
   const filteredModules = useMemo(() => {
-    if (!normalizedFilter) return modules
+    if (!normalizedFilter && !importantOnly) return modules
     return modules
       .map((m) => {
-        const modMatches = getModuleLabel(m.slug).toLowerCase().includes(normalizedFilter)
-        const matchingTopics = m.topics.filter(
-          (t) =>
+        const modMatches =
+          normalizedFilter.length > 0 &&
+          getModuleLabel(m.slug).toLowerCase().includes(normalizedFilter)
+        const matchingTopics = m.topics.filter((t) => {
+          if (importantOnly && !isTopicImportant(t)) return false
+          if (!normalizedFilter || modMatches) return true
+          return (
             formatTitle(t.title).toLowerCase().includes(normalizedFilter) ||
             t.slug.toLowerCase().includes(normalizedFilter) ||
-            t.tags.some((tag) => tag.toLowerCase().includes(normalizedFilter))
-        )
-        if (modMatches) return m
+            t.tags.some((tag) => tag.toLowerCase().includes(normalizedFilter)) ||
+            (t.interviewQuestions || []).some((q) => q.toLowerCase().includes(normalizedFilter))
+          )
+        })
         if (matchingTopics.length > 0) return { ...m, topics: matchingTopics }
         return null
       })
       .filter((m): m is Module => m !== null)
-  }, [modules, normalizedFilter])
+  }, [modules, normalizedFilter, importantOnly])
 
   const totalMinutes = useMemo(
     () => modules.reduce((sum, m) => sum + m.topics.reduce((s, t) => s + t.estimatedMinutes, 0), 0),
@@ -148,7 +157,7 @@ export function Sidebar({ modules, activeSubject, hideOnDesktop = false }: Sideb
           </button>
         </div>
 
-        {/* Subject Switcher */}
+        {/* 19-Group Switcher */}
         <div className="p-3 border-b border-[var(--color-border)] space-y-2 bg-[var(--color-bg-subtle)]/35">
           <div className="flex items-center justify-between">
             <Link
@@ -157,32 +166,31 @@ export function Sidebar({ modules, activeSubject, hideOnDesktop = false }: Sideb
               className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-fg-muted)] hover:text-[var(--color-accent)] transition-colors"
             >
               <ArrowLeft size={12} />
-              <span>All Subjects</span>
+              <span>All 19 Groups</span>
             </Link>
             <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-fg-subtle)]">
-              Track
+              Topic Group
             </span>
           </div>
 
-          <div className="flex flex-wrap gap-1.5 p-1.5 rounded-xl bg-[var(--color-bg-subtle)] border border-[var(--color-border)]">
-            {ACTIVE_SUBJECTS.map((subj) => {
-              const isSelected = subj.slug === activeSubject
-              return (
-                <Link
-                  key={subj.slug}
-                  to={subj.route || `/subjects/${subj.slug}`}
-                  onClick={closeSidebar}
-                  className={`flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    isSelected
-                      ? 'bg-[var(--color-bg-elevated)] text-[var(--color-accent)] shadow-sm border border-[var(--color-border)]'
-                      : 'text-[var(--color-fg-muted)] hover:text-[var(--color-fg)] hover:bg-[var(--color-bg-hover)]/60'
-                  }`}
-                >
-                  <SubjectIcon slug={subj.slug} size={13} />
-                  <span>{subj.shortTitle}</span>
-                </Link>
-              )
-            })}
+          <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-[var(--color-bg-elevated)] border border-[var(--color-border)]">
+            <SubjectIcon slug={activeSubject} size={15} />
+            <select
+              value={activeSubject}
+              onChange={(e) => {
+                const next = e.target.value as ActiveSubjectSlug
+                closeSidebar()
+                navigate(`/subjects/${next}`)
+              }}
+              aria-label="Switch topic group"
+              className="w-full bg-transparent text-xs font-semibold text-[var(--color-fg)] focus:outline-none cursor-pointer truncate"
+            >
+              {ACTIVE_SUBJECTS.map((subj) => (
+                <option key={subj.slug} value={subj.slug}>
+                  {String(subj.groupNumber).padStart(2, '0')} · {subj.shortTitle}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
@@ -190,7 +198,7 @@ export function Sidebar({ modules, activeSubject, hideOnDesktop = false }: Sideb
         <div className="p-3.5 border-b border-[var(--color-border)] space-y-3">
           <div>
             <div className="flex items-center justify-between text-xs mb-1.5">
-              <span className="font-semibold text-[var(--color-fg)]">Track Progress</span>
+              <span className="font-semibold text-[var(--color-fg)]">Group Progress</span>
               <span className="font-mono text-[var(--color-accent)] font-medium">
                 {completedCount}/{totalTopics} ({overallPercent}%)
               </span>
@@ -214,21 +222,37 @@ export function Sidebar({ modules, activeSubject, hideOnDesktop = false }: Sideb
             </Link>
           )}
 
-          {/* Filter curriculum */}
-          <div className="relative">
-            <Search
-              size={14}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-fg-subtle)]"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
-              placeholder="Filter lessons…"
-              className="w-full pl-8 pr-3 py-1.5 bg-[var(--color-bg-subtle)] border border-[var(--color-border)] rounded-lg text-xs text-[var(--color-fg)] placeholder-[var(--color-fg-subtle)] focus:outline-none focus:border-[var(--color-accent)] transition-colors"
-              aria-label="Filter curriculum lessons"
-            />
+          {/* Filter curriculum + Star Toggle */}
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex-1 min-w-0">
+              <Search
+                size={14}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-fg-subtle)]"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+                placeholder="Filter or Q#…"
+                className="w-full pl-8 pr-2.5 py-1.5 bg-[var(--color-bg-subtle)] border border-[var(--color-border)] rounded-lg text-xs text-[var(--color-fg)] placeholder-[var(--color-fg-subtle)] focus:outline-none focus:border-[var(--color-accent)] transition-colors"
+                aria-label="Filter curriculum lessons"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setImportantOnly((v) => !v)}
+              title="Show only ★ Most-Asked interview topics"
+              aria-label="Filter most-asked starred topics"
+              aria-pressed={importantOnly}
+              className={`px-2 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1 flex-shrink-0 transition-colors ${
+                importantOnly
+                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/40'
+                  : 'bg-[var(--color-bg-subtle)] text-[var(--color-fg-muted)] border-[var(--color-border)] hover:text-[var(--color-fg)]'
+              }`}
+            >
+              <Star size={12} fill={importantOnly ? 'currentColor' : 'none'} />
+            </button>
           </div>
         </div>
 
@@ -236,7 +260,8 @@ export function Sidebar({ modules, activeSubject, hideOnDesktop = false }: Sideb
         <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-1.5" aria-label="Modules">
           {filteredModules.map((module) => {
             const moduleIndex = modules.findIndex((m) => m.slug === module.slug) + 1
-            const isExpanded = normalizedFilter.length > 0 || expandedModules.includes(module.slug)
+            const isExpanded =
+              normalizedFilter.length > 0 || importantOnly || expandedModules.includes(module.slug)
             const hasActiveTopic = module.topics.some((t) => t.slug === currentSlug)
             const moduleCompleted = module.topics.filter((t) => completed.has(t.slug)).length
 
@@ -288,6 +313,7 @@ export function Sidebar({ modules, activeSubject, hideOnDesktop = false }: Sideb
                     {module.topics.map((topic) => {
                       const active = topic.slug === currentSlug
                       const done = completed.has(topic.slug)
+                      const important = isTopicImportant(topic)
 
                       return (
                         <NavLink
@@ -316,6 +342,14 @@ export function Sidebar({ modules, activeSubject, hideOnDesktop = false }: Sideb
                             />
                           )}
                           <span className="flex-1 truncate">{formatTitle(topic.title)}</span>
+                          {important && (
+                            <Star
+                              size={11}
+                              fill="currentColor"
+                              className="text-amber-500 flex-shrink-0"
+                              aria-label="Most Asked Interview Topic"
+                            />
+                          )}
                         </NavLink>
                       )
                     })}

@@ -1,0 +1,128 @@
+export const meta = {
+  slug: 'coroutines-exceptions-channels-flow',
+  title: 'Flow, StateFlow, SharedFlow, Channel & Exception Handling',
+  module: '1-4-advanced-kotlin',
+  difficulty: 'advanced',
+  estimatedMinutes: 10,
+  tags: ['flow', 'stateflow', 'sharedflow', 'channel', 'flowon', 'exception-handling'],
+  prerequisites: ['coroutines-structured-concurrency'],
+  related: ['exceptions-result-runcatching', 'kotlin-unit-testing-mockk'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 01',
+  guideTopic: '1.4',
+  order: 13,
+}
+
+# Flow, `StateFlow`, `SharedFlow`, `Channel` & Exception Handling
+
+## Concept
+While `suspend` computes a single asynchronous value, `Flow<T>` models a **cold stream** of multiple values emitted over time. `StateFlow`, `SharedFlow`, and `Channel` are **hot** primitives built for UI state, broadcast events, and 1-to-1 work queues.
+
+<Callout type="memory" title="Memory Hook: Cold Factory vs Hot Radio">
+- **Cold `Flow`**: Starts executing from scratch only when collected (`collect()`).
+- **`StateFlow`**: Hot UI state holder—requires an initial value, keeps `replay = 1`, skips duplicate values via `equals()`.
+- **`SharedFlow`**: Hot event broadcast—no initial value, configurable `replay` (default `0`) and buffer.
+- **`Channel`**: Hot 1-to-1 queue—each sent element is consumed by a single receiver.
+</Callout>
+
+## Why
+Callbacks and RxJava forced manual `CompositeDisposable` lifecycles and complex backpressure strategies. Kotlin `Flow` binds directly to structured concurrency, cancels upstream producers automatically when collectors stop, and composes cleanly (`debounce`, `flatMapLatest`, `catch`, `stateIn`).
+
+## How it works
+
+### 1. Upstream Context Switching (`flowOn`)
+`flowOn(Dispatchers.IO)` switches the dispatcher **strictly for upstream operators above it**, keeping downstream operators and `collect { }` on the collector's dispatcher. Calling `withContext(...)` directly inside `flow { emit(...) }` violates context preservation and throws `IllegalStateException`.
+
+### 2. Backpressure & Flattening Operators
+- **`buffer()`**: Decouples producer and collector concurrently through a queue.
+- **`conflate()`**: Skips intermediate values when the collector is busy, delivering only the latest.
+- **`flatMapConcat` / `flatMapMerge` / `flatMapLatest`**: Sequential, concurrent, or cancel-previous flattening (`flatMapLatest` cancels stale search calls immediately).
+
+### 3. Cold-to-Hot Conversion (`stateIn` / `shareIn`)
+`flow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initialValue)` keeps upstream DB/sensor flows active while UI is subscribed plus a 5-second rotation grace window, then stops upstream work when backgrounded.
+
+### 4. Exception Propagation Rules
+- **Flow `.catch { }`**: Intercepts **upstream** exceptions only—never exceptions thrown inside `.collect { }`.
+- **`CoroutineExceptionHandler`**: Catches uncaught exceptions only on **root** coroutines (`SupervisorJob` direct children), never inside `async` or child `launch` blocks under a standard `Job`.
+
+*(Note: Full Flow internals and Group 02 interview Q&As are covered in the Coroutines & Flow curriculum.)*
+
+<KotlinDiagram
+  type="flow-streams-matrix"
+  caption="Side-by-side comparison of Cold Flow, StateFlow, SharedFlow, and Channel."
+/>
+
+## Code example
+```kotlin
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+
+class SearchViewModel(
+    private val searchApi: suspend (String) -> List<String>,
+    private val scope: CoroutineScope
+) {
+    private val query = MutableStateFlow("")
+
+    @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+    val searchResults: StateFlow<List<String>> = query
+        .debounce(300)
+        .map { it.trim() }
+        .distinctUntilChanged()
+        .flatMapLatest { q ->
+            if (q.isEmpty()) flowOf(emptyList())
+            else flow { emit(searchApi(q)) }
+                .flowOn(Dispatchers.IO)       // Upstream runs on IO
+                .catch { emit(emptyList()) }  // Catches upstream errors only
+        }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    fun onQueryChange(text: String) {
+        query.value = text
+    }
+}
+```
+
+## Real-world lifecycle-aware Room flow
+Using `SharingStarted.WhileSubscribed(5_000)` on a Room query `Flow` combined with Compose's `collectAsStateWithLifecycle()` lets configuration changes (~200ms recreation) reuse the warm stream without re-querying—while automatically releasing database/sensor listeners 5 seconds after the user leaves the app.
+
+<Callout type="takeaway" title="Key Summary: StateFlow vs SharedFlow vs Channel">
+`StateFlow` is a specialized state holder (`replay = 1`, requires initial value, conflates equal emissions via `equals()`). `SharedFlow` broadcasts events to multiple collectors with configurable `replay` and buffering without an initial value. `Channel` delivers each item to exactly one receiver, suited for buffered one-time effects or producer-consumer pipelines.
+</Callout>
+
+## Common mistakes & Best practices
+- **Calling `withContext` inside `flow { emit(...) }`**: Throws `IllegalStateException` for violating flow context preservation. Use `.flowOn(...)`.
+- **Expecting `.catch { }` to handle exceptions thrown in `.collect { }`**: Move collection work into `.onEach { ... }.catch { ... }.launchIn(scope)` or wrap `collect` in `try/catch`.
+- **Using `SharingStarted.Eagerly` on location/sensor flows**: Keeps hardware sensors active in the background; prefer `WhileSubscribed(5_000)`.
+
+## Internals & performance
+- Kotlin Flow performs **operator fusion**: adjacent `flowOn` and `buffer` operators merge into one channel buffer instead of spawning redundant coroutines.
+- `StateFlow` uses lock-free CAS updates (`.update {}`) and automatically skips duplicate equal values (`==`), avoiding needless Jetpack Compose recompositions.
+
+## Quick revision
+- Cold `Flow` starts per collector; `StateFlow` = state (`replay = 1`, initial value, distinct); `SharedFlow` = broadcast; `Channel` = 1-to-1 queue.
+- Use `.flowOn(Dispatchers.IO)` for upstream thread switching (never `withContext` inside `flow {}`).
+- `.catch` handles upstream only; `flatMapLatest` cancels stale emissions.
+- `WhileSubscribed(5_000)` survives rotation and cleans up in background.
+
+<QuickCheck
+  question={'In `flow { emit(loadFromDb()) }.map { format(it) }.flowOn(Dispatchers.IO).onEach { log(it) }.collect { render(it) }` called from `Dispatchers.Main`, where does `log(it)` run?'}
+  options={[
+    "Dispatchers.IO",
+    "Dispatchers.Default",
+    "Dispatchers.Main",
+    "Throws IllegalStateException"
+  ]}
+  correctIndex={2}
+  explanation="`flowOn` switches the dispatcher strictly for operators upstream (above) it (`flow { }` and `.map { }`). Downstream operators (`.onEach` and `.collect`) run on the collector's `Dispatchers.Main`."
+/>
+
+## References
+- [Asynchronous Flow official docs](https://kotlinlang.org/docs/flow.html)
+- [StateFlow & SharedFlow guide](https://developer.android.com/kotlin/flow/stateflow-and-sharedflow)
+- [Coroutine exceptions handling](https://kotlinlang.org/docs/exception-handling.html)

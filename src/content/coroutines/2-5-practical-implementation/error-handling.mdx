@@ -1,0 +1,177 @@
+export const meta = {
+  slug: 'error-handling',
+  title: 'Error Handling in Flow & ViewModel: Retry, Catch & Offline UI',
+  module: '2-5-practical-implementation',
+  difficulty: 'intermediate',
+  estimatedMinutes: 10,
+  tags: ['error-handling', 'flow', 'retry', 'sealed-interface', 'offline'],
+  prerequisites: ['coroutines-flow-operators-combining', 'coroutines-android-lifecycle-scopes'],
+  related: ['coroutines-practical-api-concurrency', 'coroutines-runcatching-cancellation-trap', 'coroutines-flow-integration'],
+  isImportant: false,
+  interviewQuestions: [],
+  interviewCount: 0,
+  guideGroup: 'GROUP 02',
+  guideTopic: '2.5',
+  order: 5,
+}
+
+# Error Handling in Flow & ViewModel: Retry, Catch, and User-Facing Errors
+
+## Concept
+Production error handling in Coroutines and Flow relies on four coordinated layers: **typed domain errors** (`sealed interface AppError`), **cancellation-safe repository mapping**, **bounded retry policies**, and **lifecycle-aware UI state**—never scattering raw `try/catch` blocks inside composables or swallowing `CancellationException`.
+
+<Callout type="memory" title="Memory Hook: Repository Maps, ViewModel Orchestrates, UI Renders">
+- **Repository**: Catches specific exceptions (`HttpException`, `IOException`), rethrows **`CancellationException`**, and returns `Result<T>`.
+- **ViewModel**: Updates `StateFlow<UiState>` atomically via `.update {}` and emits transient events safely.
+- **UI**: Collects `collectAsStateWithLifecycle()` and renders clean Retry / Offline states.
+</Callout>
+
+## Why
+Uncaught exceptions crash the app, broad `catch (e: Exception)` blocks swallow `CancellationException` and hide real error types, and catching errors inside composables mixes network concerns into rendering logic. Structured error mapping produces predictable degradation, clean retry UX, and seamless offline fallback.
+
+## How it works
+1. **Typed Errors (`sealed interface AppError`)**: Model explicit failure modes (`Offline`, `Network`, `Server(code, message)`, `Auth`, `Unknown`) so UI layers decide cleanly between showing a retry banner, redirecting to login on `401`, or keeping cached data visible.
+2. **Cancellation-Safe Repository Mapping**: Inside `suspend` repository functions, always check `if (e is CancellationException) throw e` before converting failures into `AppResult.Failure(AppError)`.
+3. **Exponential Backoff Retries**: Retry transient `AppError.Network` or `503`/`429` responses up to a bounded cap (`maxRetries = 3`), never retrying deterministic client bugs (`400`, `401`) or cancelled jobs.
+4. **Offline-First & Flow Streams**: Pair cached Room streams with `.catch { ... }` in Flow pipelines or retain `previousProducts` inside `UiState` during pull-to-refresh failures so users still see stale content alongside an inline retry banner.
+
+## Code example
+```kotlin
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import retrofit2.HttpException
+import java.io.IOException
+
+sealed interface AppError {
+    data class Network(val message: String, val cause: Throwable?) : AppError
+    data class Server(val code: Int, val message: String) : AppError
+    data object Offline : AppError
+    data class Unknown(val cause: Throwable) : AppError
+}
+
+sealed interface AppResult<out T> {
+    data class Success<out T>(val value: T) : AppResult<T>
+    data class Failure(val error: AppError) : AppResult<Nothing>
+}
+
+class ProductRepositoryImpl(
+    private val api: ProductApi,
+    private val isConnected: () -> Boolean
+) {
+    suspend fun getProducts(category: String?): AppResult<List<String>> = try {
+        AppResult.Success(api.getProducts(category))
+    } catch (ce: CancellationException) {
+        throw ce // Preserve structured concurrency cancellation
+    } catch (e: HttpException) {
+        AppResult.Failure(AppError.Server(e.code(), e.message()))
+    } catch (e: IOException) {
+        if (!isConnected()) AppResult.Failure(AppError.Offline)
+        else AppResult.Failure(AppError.Network("Network error", e))
+    } catch (t: Throwable) {
+        AppResult.Failure(AppError.Unknown(t))
+    }
+}
+
+sealed interface UiState {
+    data object Loading : UiState
+    data class Success(val products: List<String>, val stale: Boolean = false) : UiState
+    data class Error(val error: AppError) : UiState
+}
+
+sealed interface UiEvent {
+    data class ShowToast(val message: String) : UiEvent
+    data class Navigate(val route: String) : UiEvent
+}
+
+class ProductViewModel(private val repository: ProductRepositoryImpl) : ViewModel() {
+    private val _uiState = MutableStateFlow<UiState>(UiState.Loading)
+    val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+
+    private val _events = Channel<UiEvent>(Channel.BUFFERED)
+    val events: Flow<UiEvent> = _events.receiveAsFlow()
+
+    fun loadProductsWithRetry(category: String?, maxRetries: Int = 3) {
+        viewModelScope.launch {
+            _uiState.value = UiState.Loading
+            var lastError: AppError = AppError.Unknown(IllegalStateException("Unset"))
+
+            for (attempt in 0 until maxRetries) {
+                when (val result = repository.getProducts(category)) {
+                    is AppResult.Success -> {
+                        _uiState.value = UiState.Success(result.value)
+                        return@launch
+                    }
+                    is AppResult.Failure -> {
+                        lastError = result.error
+                        if (attempt < maxRetries - 1 && result.error is AppError.Network) {
+                            delay(1_000L shl attempt) // 1s, 2s backoff
+                        } else if (result.error !is AppError.Network) {
+                            break // Don't retry deterministic 4xx/Offline errors blindly
+                        }
+                    }
+                }
+            }
+
+            _uiState.value = UiState.Error(lastError)
+            _events.send(UiEvent.ShowToast("Failed loading catalog"))
+        }
+    }
+}
+
+interface ProductApi {
+    suspend fun getProducts(category: String?): List<String>
+}
+```
+
+## Real-world Android scenario
+- **Offline mode**: Keep cached Room products visible (`UiState.Success(products, stale = true)`) with an offline banner, and auto-refresh via `ConnectivityManager` wrapped in `callbackFlow`.
+- **Rate limiting (`429` / `503`)**: Retry with exponential backoff and jitter before surfacing `AppError.Server`.
+- **Expired auth (`401`)**: Clear credentials and send `UiEvent.Navigate("login")` once via `Channel(BUFFERED)` or state event.
+
+<PhoneMockup
+  variant="error-retry"
+  title="Graceful Offline & Retry Fallback"
+  caption="When a network call fails, keep cached catalog data available or render a clear actionable Retry state."
+/>
+
+## Common mistakes & best practices
+- **Putting `try/catch` directly inside `@Composable` UI code**: Keep composables pure renderers of `UiState` and move error mapping to Repository/ViewModel.
+- **Swallowing `CancellationException` in repository `catch (e: Exception)` blocks**: Always rethrow `CancellationException` before mapping `AppError.Unknown`.
+- **Retrying non-transient errors (`400`, `401`, `404`)**: Only retry transient `IOException` or `429`/`503` failures.
+- **Using `MutableSharedFlow(replay = 0)` with `tryEmit` during rotation**: Drops events if UI is temporarily `STOPPED`; use `Channel(BUFFERED)` or embed transient messages in `UiState`.
+
+## Internals & performance
+- Using Flow's `.catch { }` upstream keeps stream collection resilient without `try/catch` wrapping `emit()`, preserving Exception Transparency.
+- `StateFlow` automatically deduplicates equal `UiState` errors via `equals()`, preventing unnecessary Compose recompositions when retry fails with the identical state.
+
+## Quick revision
+- Model failures with a typed `sealed interface AppError` + `AppResult<T>`.
+- Rethrow `CancellationException` inside repository `try/catch` blocks.
+- Retry only transient failures with bounded exponential backoff (`1_000L shl attempt`).
+- Keep composables stateless renderers over `StateFlow<UiState>` collected via `collectAsStateWithLifecycle()`.
+
+<QuickCheck
+  question={'Why should you use Flow `.catch { }` or typed `AppResult` wrappers in Repository/ViewModel instead of `try/catch` directly inside a `@Composable`?'}
+  options={[
+    'Kotlin forbids try/catch inside @Composable functions completely',
+    'Composables should remain pure renderers of UiState while ViewModel/Repository map errors safely off the UI layer',
+    'Flow.catch automatically retries failed HTTP calls 10 times',
+    'try/catch disables recomposition'
+  ]}
+  correctIndex={1}
+  explanation="Catching and mapping errors into typed UiState in Repository/ViewModel keeps UI composables stateless, testable, and properly integrated with coroutine cancellation."
+/>
+
+## References
+- [Flow Error Handling (Kotlin Docs)](https://kotlinlang.org/docs/flow.html#catching-exceptions)
+- [Result and UI Error State (Android Developers)](https://developer.android.com/kotlin/flow#result)
+- [SharedFlow & StateFlow](https://kotlinlang.org/docs/shared-flow.html)
