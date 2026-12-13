@@ -6,6 +6,17 @@ A comprehensive, visual, and practical Jetpack Compose learning and interview-pr
 
 ---
 
+## Important Links
+
+- **[NeetCode 150](https://neetcode.io/practice/practice/neetcode150)**
+- **[Outcome School Curriculum topic list](https://outcomeschool.com/program/android)**
+- **[Amit Shekhar Interview Q&A](https://github.com/amitshekhariitbhu/android-interview-questions)**
+- **[DSA by Chintan](https://chintanprajapati-android.github.io/visualalgo-live/)**
+- **[LRU cache](https://leetcode.com/problems/lru-cache/description/)**
+- **[Outcome School Android Program](https://docs.google.com/document/d/14UdD7Gd1j3no583ALx2t2Ggt3G_CECYhenLE-m-bkzA/edit?tab=t.0#heading=h.l5j5153iomkv)**
+
+---
+
 ## Features
 
 - **36 In-Depth MDX Lessons across 18 Modules** — ordered from beginner fundamentals (setup, UI elements, forms, Material 3, Scaffold) through MVVM/MVI, networking/Room, compiler stability, slot table internals, testing, and a Lenskart capstone project.

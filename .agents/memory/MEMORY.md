@@ -530,3 +530,11 @@ Use this file to persist context across tasks. Always read this before making up
   - **0 console errors** and **0 uncaught runtime errors** across mobile (`442x861`) and desktop (`1280x860`) viewports.
   - Verified `/` Home Hub (`19` Topic Groups, `217` lessons, `83 ★ Most-Asked Topics`, priority filters & `Has ★ Q&As` toggle), `/#/subjects/dsa-algorithms` & `/#/subjects/ai-for-android` (`★ Most Asked` filter), 19-Group Sidebar switcher + `★ Important only` toggle, `/#/topics/ai-bff-architecture-streaming-flow` (`AndroidGuideDiagram` interactive steps + `Simple / Mid-Level / Complex` Q&As), `/#/topics/dsa-12-extra-problems-senior-protocol` (`DSA-EXTRAS` + `QuickCheck`), Search Modal (`Q15`, `Q109`, `Q77`), `/#/bookmarks`, and `/#/progress` (`126` module rows).
 - **Pending**: None — all Phases `0–7` of `implementation_plan.md` are 100% complete.
+
+## 2026-12-13 — Add Important Links Section to `README.md` & Commit/Push
+- **Goal**: Add 6 key Android/DSA study links (`NeetCode 150`, `Outcome School Curriculum topic list`, `Amit Shekhar Interview Q&A`, `DSA by Chintan`, `LRU cache`, `Outcome School Android Program`) to `README.md` directly before `## Features`, then commit and push.
+- **Files Modified**:
+  - [`README.md`](file:///Users/devesh/Desktop/web/compose/README.md) — Added `## Important Links` section with all 6 links directly before `## Features`.
+  - `.agents/memory/MEMORY.md` — Recorded this task entry.
+- **Notes**: Pre-existing uncommitted Hindi explanation test changes (`src/`, `public/audio/`, and the `2026-12-10` Hindi memory entry) were left untouched in the working tree and excluded from this commit/push.
+- **Pending**: Commit/push earlier Hindi explanation test feature only if/when explicitly requested by user.
